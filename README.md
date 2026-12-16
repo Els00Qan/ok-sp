@@ -25,7 +25,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 识别错误还可能造成误点击或意外消耗游戏资源。任务运行时按 **F8** 即可停止。
 
-[查看已发布版本](https://github.com/Els00Qan/ok-sp/releases)　·　[使用说明](使用说明.md)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
+[项目主页](https://ok-script.com/ok-sp/)　·　[查看已发布版本](https://github.com/Els00Qan/ok-sp/releases)　·　[使用说明](使用说明.md)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
 ## v0.2.0 标准版
 

@@ -33,6 +33,7 @@ venv/
 /pyappify_release_notes.md
 /release_notes.md
 /build/
+/site/
 /runtime/
 /data/
 /samples.npz
