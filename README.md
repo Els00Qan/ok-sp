@@ -42,14 +42,28 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 ## 📥 下载与使用
 
-1. 在 [Releases](https://github.com/Els00Qan/ok-sp/releases) 下载以下任一文件。无需另装 Python。GitHub 自动生成的 Source code 压缩包供开发者使用。
-   - **`ok-sp-win32-Standard-setup-0.2.0-http-update.exe`** 支持 Mirror 酱和 GitHub 更新，推荐新用户选择。
-   - **`ok-sp-win32-Standard-setup-0.2.0.exe`** 带 PyAppify 启动器，通过 Git 和 pip 更新。
-   - **`ok-sp-win32-Standard-full-v0.2.0.zip`** 为便携包。完整解压到可写目录，双击 `ok-sp/ok-sp.exe`。
-   - [Mirror酱](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-github)：国内直链，需要 CD-KEY。
-2. v0.1.x 的便携包无法自动升级到 PyAppify 版本，请重新下载。旧设置在 `data/config/settings-standard.json`，退出助手后复制到新版的 `data/apps/ok-sp/working/` 下即可保留。
-3. 使用简体中文 PC 客户端和默认键位，窗口至少 1280 × 720，推荐 16∶9 或 16∶10。进入「窗口采集」点「仅识别一次」，核对预览。
-4. 在「任务」中选择手动任务，或打开所需的触发任务后按 **F8**。**Esc** 保留给游戏。
+### 下载哪个文件 / Which file to download
+
+在 [最新正式版 / Latest release](https://github.com/Els00Qan/ok-sp/releases/latest) 选择一种安装方式。无需另装 Python。
+
+| 文件 | 适用场景 | Description |
+| --- | --- | --- |
+| `*-http-update.exe` | **推荐初次安装。** 可用 GitHub 或 Mirror 酱更新。 | Recommended installer with GitHub and MirrorChyan updates. |
+| `*-setup-<版本>.exe` | 需要 PyAppify 启动器和 Git、pip 更新。 | Full installer with the PyAppify launcher. |
+| `*-full-v<版本>.zip` | 便携版，完整解压后双击 `ok-sp/ok-sp.exe`。 | Extract the whole ZIP and run `ok-sp/ok-sp.exe`. |
+| `*-update.json` | 助手自动读取，无需下载。 | Update manifest, read automatically. |
+
+[Mirror 酱下载](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-github) 需要 CD-KEY。GitHub 自动生成的 Source code 压缩包供开发者使用。
+
+### 使用 OK-Manager 启动
+
+先解压便携版。在 [OK 脚本管家](https://github.com/ok-oldking/ok-manager/releases/latest) 的「项目管理 → 添加项目 → [自定义脚本](https://github.com/ok-oldking/ok-manager/blob/main/docs/getting-started.md#添加自定义脚本)」中选择 `ok-sp/ok-sp.exe`。这会打开助手，仍需在 OK-SP 中选择任务和管理版本。
+
+### 开始使用
+
+1. v0.1.x 的便携包无法自动升级到 PyAppify 版本，请重新下载。旧设置在 `data/config/settings-standard.json`，退出助手后复制到新版的 `data/apps/ok-sp/working/` 下即可保留。
+2. 使用简体中文 PC 客户端和默认键位，窗口至少 1280 × 720，推荐 16∶9 或 16∶10。进入「窗口采集」点「仅识别一次」，核对预览。
+3. 在「任务」中选择手动任务，或打开所需的触发任务后按 **F8**。**Esc** 保留给游戏。
 
 ### 助手更新
 

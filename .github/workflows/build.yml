@@ -20,14 +20,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set installer version
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $appVersion = $env:RELEASE_TAG -replace '^v', ''
-          "APP_VERSION=$appVersion" >> $env:GITHUB_ENV
-
       - name: Build with PyAppify Action
         uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
         with:
@@ -35,19 +27,20 @@ jobs:
           add_version_name: true
           package_update: true # HTTP setup and portable ZIP share one update manifest
 
+      - name: Prepare bilingual release notes and verify downloads
+        shell: pwsh
+        run: |
+          python -m unittest discover -s .github/scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python .github/scripts/release_notes.py --repo "$env:GITHUB_REPOSITORY" --tag "$env:GITHUB_REF_NAME" --assets pyappify_dist --output release_notes.md
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-          body: |
-            ### 下载
-              * [OK-SP 安装包](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/ok-sp-win32-Standard-setup-${{ env.APP_VERSION }}-http-update.exe)：推荐。使用 Mirror酱或 GitHub 更新，无需 Git 和 pip。
-              * [OK-SP 完整安装包](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/ok-sp-win32-Standard-setup-${{ env.APP_VERSION }}.exe)：由 PyAppify 启动器通过 Git 和 pip 更新。
-              * ok-sp-win32-Standard-full-${{ github.ref_name }}.zip 便携包：解压后运行 ok-sp.exe。运行 ok-sp-updater.cmd 更新，`ok-sp-updater.cmd --repair` 校验并修复程序文件。
-              * [Mirror酱下载](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-release)：国内直链，需要 CD-KEY。在助手内选择「更新管理器（CD-KEY）」可填写 CD-KEY。
-            ### 更新说明
-              见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)。
+          body_path: release_notes.md
+          fail_on_unmatched_files: true
           files: pyappify_dist/*
 
       - name: Upload to Mirror酱
