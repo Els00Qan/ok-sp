@@ -1,5 +1,5 @@
 """Standard portable updates. Keep this module usable under python -I -S."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
@@ -13,10 +13,11 @@ import tempfile
 import time
 import traceback
 from urllib.parse import urlsplit
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from zipfile import ZipFile
 
-VERSION = "v0.1.2"
+VERSION = "v0.1.3"
 PROJECT = "Els00Qan/ok-sp"
 LATEST = f"https://api.github.com/repos/{PROJECT}/releases/latest"
 RELEASES = f"https://github.com/{PROJECT}/releases"
@@ -55,7 +56,8 @@ def parse_release(data, current=VERSION):
     digest = asset.get("digest") or ""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("GitHub 未提供有效的 SHA-256 校验值")
-    release = Release(tag, asset["size"], digest[7:], (data.get("body") or "")[:700])
+    notes = (data.get("body") or "").replace("\r\n", "\n")
+    release = Release(tag, asset["size"], digest[7:], notes[:700])
     if asset["browser_download_url"] != release.url or not 0 < release.size <= 512 * 2**20:
         raise ValueError("更新包来源或大小异常")
     return release
@@ -78,21 +80,27 @@ def request(url, timeout):
 
 
 def latest():
-    with request(LATEST, 10) as response:
+    with request(LATEST, 5) as response:
         return parse_release(json.loads(response.read(2**20)))
 
 
 def download(release, output, progress):
     checksum = hashlib.sha256()
     total = 0
-    with request(release.url, 30) as response, output.open("xb") as file:
-        while chunk := response.read(512 * 1024):
+    last_report = None
+    with request(release.url, 12) as response, output.open("xb") as file:
+        # read1 reports even small arrivals, so a slow but active link stays alive.
+        read = getattr(response, "read1", response.read)
+        while chunk := read(128 * 1024):
             total += len(chunk)
             if total > release.size:
                 raise ValueError("更新包超出标注大小")
             file.write(chunk)
             checksum.update(chunk)
-            progress(f"正在下载 {release.tag}   {total * 100 // release.size}%")
+            now = time.monotonic()
+            if last_report is None or now - last_report >= 0.15 or total == release.size:
+                progress(total * 100 // release.size)
+                last_report = now
     if total != release.size or checksum.hexdigest() != release.digest:
         raise ValueError("下载不完整或 SHA-256 不匹配，已取消更新")
 
@@ -121,25 +129,55 @@ def unpack(archive, stage, tag):
         z.extractall(stage)
 
 
-def prepare(home, release, progress):
+def new_stage(home):
     cache = home / "cache"
     if cache.resolve().parent != home.resolve() or (home / "data").resolve().parent != home.resolve():
         raise ValueError("请在普通便携目录中更新")
-    stage = Path(tempfile.mkdtemp(prefix="upgrade-", dir=cache))
+    return Path(tempfile.mkdtemp(prefix="upgrade-", dir=cache))
+
+
+def prepare_files(stage, release, progress):
+    home = stage.parent.parent
+    archive = stage / PACKAGE
+    download(release, archive, progress)
+    progress(None)  # The network transfer and SHA-256 check are complete.
+    unpack(archive, stage, release.tag)
+    archive.unlink()
+    # Run from a private copy of the installed stdlib. Windows locks loaded DLLs.
+    shutil.copytree(home / "data/python", stage / "runner",
+                    ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
+    shutil.copyfile(Path(__file__), stage / "apply.py")
+
+
+def worker(args):
+    """Only fetch and stage files. The GUI owns cancellation and the install decision."""
+    def send(**message):
+        print(json.dumps(message, ensure_ascii=True), flush=True)
+
     try:
-        archive = stage / PACKAGE
-        download(release, archive, progress)
-        progress("校验通过，正在解压并准备重启…")
-        unpack(archive, stage, release.tag)
-        archive.unlink()
-        # Run from a private copy of the installed stdlib. Windows locks loaded DLLs.
-        shutil.copytree(home / "data/python", stage / "runner",
-                        ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
-        shutil.copyfile(Path(__file__), stage / "apply.py")
-        return stage
-    except Exception:
-        shutil.rmtree(stage, ignore_errors=True)
-        raise
+        if args == ["--check"]:
+            release = latest()
+            send(release=asdict(release) if release else None)
+        elif len(args) == 4 and args[0] == "--prepare":
+            _, tag, size, digest = args
+            stage = Path.cwd()
+            if (stage.parent.name != "cache" or not stage.name.startswith("upgrade-")
+                    or any(stage.iterdir()) or version(tag) <= version(VERSION)
+                    or not 0 < int(size) <= 512 * 2**20 or not re.fullmatch("[0-9a-f]{64}", digest)):
+                raise ValueError("无效的更新目录或版本信息")
+            prepare_files(stage, Release(tag, int(size), digest, ""), lambda n: send(progress=n))
+            send(ready=True)
+        else:
+            raise ValueError("无效的更新请求")
+        return 0
+    except HTTPError as e:
+        send(error=f"GitHub 返回 {e.code}，请稍后重试。")
+    except (URLError, TimeoutError, ConnectionError):
+        send(error="无法连接 GitHub 或下载中断，请稍后重试。")
+    except Exception as e:
+        send(error=str(e) or "更新失败，请稍后重试。")
+    return 1
+
 
 def start_helper(stage):
     subprocess.Popen([stage / "runner/pythonw.exe", "-I", "-S", "-B", stage / "apply.py",
@@ -216,5 +254,7 @@ def apply(stage, pid):
     return 0
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--apply":
-    sys.exit(apply(Path(__file__).resolve().parent, int(sys.argv[2])))
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--apply":
+        sys.exit(apply(Path(__file__).resolve().parent, int(sys.argv[2])))
+    sys.exit(worker(sys.argv[1:]))

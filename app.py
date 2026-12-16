@@ -471,7 +471,7 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
-        self.updates.prompt_timer.stop()
+        self.updates.shutdown()
         self.active_entry.stop.set()
         self.daily.attack.release()
         if self.active_entry.thread:self.active_entry.thread.join(2)

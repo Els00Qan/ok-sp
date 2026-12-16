@@ -408,14 +408,14 @@ def settings(p,cfg):
     form(box,Icon.VIDEO,'采集与后台运行','查看游戏画面，调整后台运行开关。',control(Icon.SETTING,'打开设置',lambda:p.switchTo(p.pages['capture'])))
     p.auto_update=toggle(cfg['check_updates'],'启动时检查助手更新')
     p.auto_update.checkedChanged.connect(p.save_config)
-    form(box,Icon.SYNC,'启动时检查助手更新','便携版会在后台查询正式版，确认后才下载并安装。',p.auto_update)
+    form(box,Icon.SYNC,'启动时检查助手更新','后台检查，超时自动跳过。确认后才下载，可随时取消。',p.auto_update)
     stack=page(p,'about','关于')
     box=card(stack)
     edition='标准版  '+VERSION
     info='使用本地窗口识别和脚本，采集组件来自 ok-script。https://ok-script.com/'
     form(box,Icon.GAME,'OK-SP    白银之城助手  ·  '+edition,info)
     p.update_button=control(Icon.SYNC,'检查更新',lambda:p.updates.check(),True)
-    form(box,Icon.UPDATE,'版本更新','通过 GitHub Releases 获取标准版。',p.update_button)
+    form(box,Icon.UPDATE,'版本更新','从 GitHub 获取标准版，连接失败仍可离线使用。',p.update_button)
     p.update_status=caption('可在「设置」调整启动检查。')
     box.addWidget(p.update_status)
     form(box,Icon.HISTORY,'版本记录','查看历史版本及下载文件。',control(Icon.DOCUMENT,'查看发布页',lambda:os.startfile(RELEASES)))

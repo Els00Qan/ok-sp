@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("OK-SP 标准版")]
 [assembly: AssemblyDescription("白银之城助手 · 便携启动器")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("0.1.2.0")]
-[assembly: AssemblyInformationalVersion("0.1.2")]
+[assembly: AssemblyFileVersion("0.1.3.0")]
+[assembly: AssemblyInformationalVersion("0.1.3")]
 
 internal static class Launcher
 {

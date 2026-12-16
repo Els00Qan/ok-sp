@@ -1,5 +1,7 @@
 import hashlib
-from io import BytesIO
+import json
+from contextlib import redirect_stdout, chdir
+from io import BytesIO, StringIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -53,6 +55,35 @@ class UpdateTest(unittest.TestCase):
         with patch.object(u, "request", return_value=BytesIO(b"abc")):
             u.download(release, self.stage / "good", lambda _: None)
         self.assertEqual((self.stage / "good").read_bytes(), b"abc")
+
+    def test_network_worker_reports_offline(self):
+        out = StringIO()
+        with patch.object(u, "request", side_effect=u.URLError("offline")), redirect_stdout(out):
+            self.assertEqual(u.worker(["--check"]), 1)
+        self.assertIn("无法连接", json.loads(out.getvalue())["error"])
+
+    def test_worker_stages_only_after_verify(self):
+        archive = self.bundle()
+        content = archive.read_bytes()
+        archive.unlink()
+        (self.root / "data/python").mkdir(parents=True)
+        args = ["--prepare", "v1.10.0", str(len(content)), hashlib.sha256(content).hexdigest()]
+        out = StringIO()
+        with chdir(self.stage), redirect_stdout(out), patch.object(u, "request", return_value=BytesIO(content)):
+            self.assertEqual(u.worker(args), 0)
+        updates = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(updates[-3:], [{"progress":100}, {"progress":None}, {"ready":True}])
+        self.assertTrue((self.stage / "apply.py").is_file())
+        self.assertFalse((self.root / "ok-sp.exe").exists())
+
+    def test_worker_incomplete_download_never_signals_ready(self):
+        out = StringIO()
+        args = ["--prepare", "v1.10.0", "500", "0"*64]
+        with chdir(self.stage), redirect_stdout(out), patch.object(u, "request", return_value=BytesIO(b"abc")):
+            self.assertEqual(u.worker(args), 1)
+        self.assertNotIn("ready", out.getvalue())
+        self.assertIn("error", json.loads(out.getvalue().splitlines()[-1]))
+        self.assertFalse((self.stage / "apply.py").exists())
 
     def bundle(self, extra=None):
         archive = self.stage / u.PACKAGE

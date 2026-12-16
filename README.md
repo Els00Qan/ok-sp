@@ -8,7 +8,7 @@
 基于 [ok-script](https://github.com/ok-oldking/ok-script) 窗口采集和本地中文 OCR。
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows)](https://github.com/Els00Qan/ok-sp/releases)
-[![标准版](https://img.shields.io/badge/标准版-v0.1.2-3C8061)](https://github.com/Els00Qan/ok-sp/releases/tag/v0.1.2)
+[![标准版](https://img.shields.io/badge/标准版-v0.1.3-3C8061)](https://github.com/Els00Qan/ok-sp/releases/tag/v0.1.3)
 [![反馈](https://img.shields.io/github/issues/Els00Qan/ok-sp?label=问题反馈)](https://github.com/Els00Qan/ok-sp/issues)
 
 </div>
@@ -25,15 +25,15 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 识别错误还可能造成误点击或意外消耗游戏资源。任务运行时按 **F8** 即可停止。
 
-**[下载 Windows 便携包](https://github.com/Els00Qan/ok-sp/releases/download/v0.1.2/OK-SP-Standard-win64.zip)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
+**[下载 Windows 便携包](https://github.com/Els00Qan/ok-sp/releases/download/v0.1.3/OK-SP-Standard-win64.zip)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
-## v0.1.2 更新
+## v0.1.3 更新
 
-- **一键地产协助**可在日常一条龙中独立开启。队伍忙碌时跳过，不会召回。
-- **希尔伯特旅馆**新增推荐编队、连续选卡与自动过门。难度 I 在人工辅助下通过 8/8，部分门口仍需调整站位。
-- 修复旅馆跳过辅助化解检查的问题，支持识别英文标题页和收起的快捷栏。
+- **修复「正在连接 GitHub」卡住的问题。** 后台检查最多等待 6 秒。下载窗口可以取消或关闭，助手仍可操作。
+- 连接 10 秒未收到数据或下载连续 15 秒无进度时，自动取消本次更新，保留当前版本。
+- 旧版卡在连接阶段时，可按[手动升级说明](使用说明.md#助手更新)将新包解压到新目录并迁移设置。
 
-[查看完整更新说明和测试范围](CHANGELOG.md)
+[查看完整更新记录](CHANGELOG.md)
 
 ## 📥 下载与使用
 
@@ -44,7 +44,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 ### 助手更新
 
-标准版启动时在后台检查 GitHub 正式版。发现新版后，等任务结束并切回助手再提示。选择「下载并安装」后，助手会校验 SHA-256、替换程序并重启，保留个人设置与日志。选择「稍后再说」可以继续使用当前版本。
+标准版启动时在后台检查 GitHub 正式版。发现新版后，等任务结束并切回助手再提示。选择「下载并安装」后仍可继续使用助手。SHA-256 校验通过后，助手会等任务结束且窗口在前台时安装并重启，保留个人设置与日志。选择「稍后再说」可以继续使用当前版本。
 
 在「设置」可关闭启动检查，在「关于」可随时手动检查。无法联网时，已安装的功能仍可使用。手动更新和回退方法见[使用说明](使用说明.md#助手更新)。
 
