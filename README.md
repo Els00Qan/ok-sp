@@ -53,6 +53,8 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 | `*-full-v<版本>.zip` | 便携版，完整解压后双击 `ok-sp/ok-sp.exe`。 | Extract the whole ZIP and run `ok-sp/ok-sp.exe`. |
 | `*-update.json` | 助手自动读取，无需下载。 | Update manifest, read automatically. |
 
+如果 GitHub 下载较慢，可从 [百度网盘](https://pan.baidu.com/s/1bZzuUSgGQz5lQwk7iECnAQ?pwd=xy6b)（提取码 `xy6b`）或 [夸克网盘](https://pan.quark.cn/s/0c71b7b00bda) 免费下载正式版 HTTP 安装包，文件名为 `ok-sp-v<版本>.exe`。
+
 [Mirror 酱下载](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-github) 需要 CD-KEY。GitHub 自动生成的 Source code 压缩包供开发者使用。
 
 ### 使用 OK-Manager 启动

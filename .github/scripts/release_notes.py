@@ -2,6 +2,9 @@
 import argparse
 from pathlib import Path
 import re
+from urllib.parse import parse_qs, urlsplit
+
+import yaml
 
 FILES = (
     ("ok-sp-win32-Standard-setup-{version}-http-update.exe",
@@ -31,6 +34,20 @@ def changes(tag, changelog):
         if re.fullmatch(rf"(?:OK-SP\s+)?{re.escape(tag)}(?:\s+.*)?", header):
             return "\n".join(line for line in body.splitlines() if line.startswith("- "))
     return ""
+
+
+def netdisk_links():
+    path = Path(__file__).resolve().parents[2] / "netdisk.yml"
+    mirrors = yaml.safe_load(path.read_text(encoding="utf-8"))["mirrors"]
+    links = []
+    for mirror in mirrors:
+        url = mirror["url"]
+        link = f"[{mirror['label']}]({url})"
+        codes = parse_qs(urlsplit(url).query).get("pwd")
+        if codes:
+            link += f" (提取码 / Access code `{codes[0]}`)"
+        links.append(link)
+    return " · ".join(links)
 
 
 def render(repo, tag, assets, changelog):
@@ -65,6 +82,9 @@ def render(repo, tag, assets, changelog):
         sections.extend([f"### {title}", "\n".join(table)])
 
     if "-" not in tag:
+        sections.append("### 其他下载方式 / Alternative downloads")
+        sections.append("正式版 HTTP 安装包（免费下载） / Free mirrors for the stable HTTP installer")
+        sections.append(netdisk_links())
         sections.append("[Mirror 酱下载 / MirrorChyan](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-release) · 需 CD-KEY / CD-KEY required")
     sections.append("### 更新说明 / Changes")
     notes = changes(tag, changelog)

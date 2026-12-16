@@ -1,4 +1,8 @@
 import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import yaml
 
 from release_notes import changes, filenames, render
 
@@ -24,6 +28,21 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertNotIn("内置项目", notes)
         self.assertNotIn("Global", notes)
 
+    def test_netdisk_links_match_readme_and_stable_release(self):
+        root = Path(__file__).resolve().parents[2]
+        mirrors = yaml.safe_load((root / "netdisk.yml").read_text(encoding="utf-8"))["mirrors"]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        notes = render(self.repo, self.tag, self.assets, "")
+        self.assertEqual({urlsplit(m["url"]).hostname for m in mirrors},
+                         {"pan.baidu.com", "pan.quark.cn"})
+        for mirror in mirrors:
+            url = urlsplit(mirror["url"])
+            for text in (readme, notes):
+                self.assertIn(f"[{mirror['label']}]({mirror['url']})", text)
+                if url.hostname == "pan.baidu.com":
+                    code = parse_qs(url.query)["pwd"][0]
+                    self.assertIn(f"`{code}`", text)
+
     def test_missing_asset(self):
         for name in self.assets:
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -35,6 +54,8 @@ class ReleaseNotesTests(unittest.TestCase):
         notes = render(self.repo, tag, assets, "")
         self.assertIn("setup-0.2.0-beta.1-http-update.exe", notes)
         self.assertNotIn("mirrorchyan.com", notes)
+        self.assertNotIn("pan.baidu.com", notes)
+        self.assertNotIn("pan.quark.cn", notes)
         self.assertNotIn("releases/latest/download", notes)
 
     def test_only_current_notes(self):
