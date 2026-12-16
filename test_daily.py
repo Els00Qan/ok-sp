@@ -55,6 +55,48 @@ class Budgets(unittest.TestCase):
         r.click.assert_called_once_with(754,510)
         self.assertIn('60 点待核对',r.book.summary())
 
+    def test_daily_auto_combat_default(self):
+        r=Mock(plan=Plan(budget=60),h=1,shape=(720,1280))
+        self.assertTrue(r.plan.auto_combat)
+        with patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True):
+            guard.return_value.observe.side_effect=[
+                ('战斗中',(),''),('战斗中',(),''),('黄光',(),'guard'),('红光',(),'dodge'),None,None]
+            Route.battle(r)
+        self.assertEqual(r.attack.update.call_count,2)
+        r.attack.update.assert_called_with(r.h,False,r.valid,r.shape)
+        self.assertEqual([c.args[0] for c in r.send.call_args_list],['guard','dodge','F'])
+        self.assertTrue(r.attack.release.called)
+
+    def test_daily_background_only_during_combat(self):
+        self.assertFalse(Plan().combat_background)
+        r=Mock(plan=Plan(budget=60,combat_background=True),h=1,shape=(720,1280),stamp=0)
+        with patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True) as prompt, \
+             patch('daily.clock',return_value=0),patch('daily.w') as window,patch('daily.background_input') as bg:
+            window.GetForegroundWindow.side_effect=[2,2,2,2,2,1,1,1]
+            guard.return_value.observe.side_effect=[
+                ('战斗中',(),''),('战斗中',(),''),('黄光',(),'guard'),None,None,None]
+            Route.battle(r)
+        self.assertEqual(prompt.call_count,2)
+        self.assertEqual(r.attack.update.call_count,2)
+        self.assertTrue(all(c.args[1] for c in r.attack.update.call_args_list))
+        self.assertEqual(bg.call_args.args[1],'guard')
+        r.send.assert_called_once_with('F')
+
+    def test_manual_combat_skips_setup_and_inputs(self):
+        plan=Plan(budget=60,auto_combat=False)
+        r=Mock(plan=plan,free=0,book=Ledger(plan))
+        r.payout.return_value=False
+        r.battle.side_effect=lambda:Route.battle(r)
+        with patch('daily.Guard') as guard,patch('daily.active',side_effect=[True,True,False,False]), \
+             patch('daily.dv.prompt',return_value=True):
+            Route.execute(r)
+        guard.assert_not_called()
+        r.setup.assert_not_called()
+        r.attack.update.assert_not_called()
+        r.send.assert_called_once_with('F')
+        r.payout.assert_called_once()
+        r.gifts.assert_called_once()
+
     def test_no_spend_default_route(self):
         r=Mock(plan=Plan(),free=0,book=Ledger(Plan()))
         Route.execute(r)

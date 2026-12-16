@@ -35,6 +35,8 @@ class Plan:
     guard:bool=True
     dodge:bool=True
     dodge_ms:int=200
+    auto_combat:bool=True
+    combat_background:bool=False
 
     @property
     def unit(self):

@@ -111,7 +111,7 @@ def trigger_pages(p,cfg):
             else:
                 item=toggle(cfg[name],title)
                 p.buttons[name]=item
-                item.checkedChanged.connect(p.sync)
+                item.checkedChanged.connect(p.choose_combat_background if name=='combat_background' else p.sync)
             field(formbox,title,hint,item)
         info=caption(details)
         body.addWidget(info)
@@ -119,9 +119,10 @@ def trigger_pages(p,cfg):
 
     p.delay=number(0,600,cfg['dodge_ms'],25,' ms')
     p.combat_state=add('auto_combat',
-        '在大世界检查设置，进入战斗才长按普攻。切出松开，F8 停止。游戏设置会保留。',[
-        ('guard','黄光自动化解','仅前台。识别黄光后松开普攻，短按右键。'),
-        ('dodge','红光自动闪避','仅前台。识别红光后松开普攻，短按 Shift。'),
+        '在前台检查简化模式，进入战斗后长按普攻。最小化暂停，F8 停止。游戏设置会保留。',[
+        ('combat_background','允许后台自动战斗','默认关闭。需先打开「窗口采集 → 后台运行」。确认风险后仅本次有效，也适用于历练战斗。'),
+        ('guard','黄光自动化解','识别黄光后松开普攻，短按右键。'),
+        ('dodge','红光自动闪避','识别红光后松开普攻，短按 Shift。'),
         ('dodge_ms','闪避延时','太早就调大，太晚就调小。')],p.delay)
     field(tasks.forms['auto_combat'],'游戏内简化模式',
           '启用任务会检查游戏设置，关闭辅助化解，开启进攻辅助、自动处决、大招和切人。上面的化解和闪避可独立使用。')
@@ -147,6 +148,7 @@ def daily_page(p,cfg):
     def reset():
         for option in (p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_double):
             option.setChecked(True)
+        p.daily_auto_combat.setChecked(True)
         p.daily_spend.setChecked(False)
         p.daily_group.setCurrentIndex(0)
         p.daily_name.setCurrentIndex(0)
@@ -177,6 +179,8 @@ def daily_page(p,cfg):
 
     area=card(content)
     area.addWidget(label('历练副本',16,True))
+    p.daily_auto_combat=toggle(cfg['daily_auto_combat'],'历练自动战斗')
+    form(area,Icon.GAME,'历练自动战斗','后台权限沿用「自动战斗」设置。关闭此项后由你战斗，结束后助手继续领奖。',p.daily_auto_combat)
     last=cfg.get('daily_name',DEFAULT_NAME)
     idx=next((i for i,names in enumerate(GROUPS.values()) if last in names),0)
     p.daily_group=combo(GROUPS,idx)
@@ -190,9 +194,9 @@ def daily_page(p,cfg):
     form(area,Icon.GAME,'难度','未解锁时停止。',p.daily_tier)
     form(area,Icon.SETTING,'本次体力上限','余额不足时不补充体力。',p.daily_budget)
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
-    area.addWidget(caption('清体力会检查简化模式，关闭辅助化解并开启四项进攻辅助。设置会保留，黄光化解和红光闪避沿用自动战斗配置。'))
+    area.addWidget(caption('开启历练自动战斗后，进本前会检查简化模式、关闭辅助化解并开启四项进攻辅助。游戏设置会保留。黄光化解和红光闪避沿用「自动战斗」的配置。'))
     p.daily_options=(p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_spend,
-                     p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double)
+                     p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat)
 
     def summary(*_):
         group=p.daily_group.currentText()
@@ -201,6 +205,7 @@ def daily_page(p,cfg):
         budget=p.daily_budget.value()
         if p.daily_spend.isChecked():
             text=f'{group}  /  {name}  /  {p.daily_tier.currentText()}    ·    每份 {unit} 点，最多 {budget} 点'
+            text+='  ·  '+('自动战斗' if p.daily_auto_combat.isChecked() else '手动战斗')
             if budget%unit:text+=f'，请输入 {unit} 的倍数'
         else:text='清体力已关闭  ·  本次消耗 0 点'
         p.daily_fee.setText(text)
@@ -225,6 +230,7 @@ def daily_page(p,cfg):
     p.daily_tier.currentIndexChanged.connect(summary)
     p.daily_budget.valueChanged.connect(summary)
     p.daily_spend.checkedChanged.connect(summary)
+    p.daily_auto_combat.checkedChanged.connect(summary)
     for option in (p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_double):
         option.checkedChanged.connect(p.save_config)
     change_group(initial=True)
@@ -351,7 +357,7 @@ def capture(p,cfg):
     p.buttons['background']=background
     background.checkedChanged.connect(p.sync)
     form(side,Icon.VIDEO,'后台运行',widget=background)
-    side.addWidget(caption('优先使用 WGC。后台输入只发给游戏窗口，部分操作可能被忽略。自动战斗仅在前台运行。'))
+    side.addWidget(caption('优先使用 WGC。游戏可能忽略后台输入。后台战斗需要在「自动战斗」里单独确认。'))
     rule(side)
     side.addWidget(label('当前任务',14,True))
     p.goal=caption()
@@ -380,7 +386,7 @@ def shortcuts(p):
     stack=page(p,'keys','游戏快捷键')
     box=card(stack)
     form(box,Icon.POWER_BUTTON,'F8    启动或暂停','在助手或游戏窗口启动。运行中可从任意窗口暂停，也可停止手动任务或中止战斗设置检查。')
-    stack.addWidget(caption('Esc 保留给游戏。切出窗口后，自动战斗会松开普攻并暂停。'))
+    stack.addWidget(caption('Esc 保留给游戏。自动战斗默认切出暂停，最小化始终暂停。'))
 
 
 def settings(p,cfg):

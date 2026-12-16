@@ -1,8 +1,8 @@
 """Foreground daily route. No arbitrary popup confirmation and no stamina refills."""
 import time
 import cv2
-from actions import BasicAttack, down, perform
-from combat import Guard
+from actions import BasicAttack, down, perform, background_input, background_combat
+from combat import Guard, active
 import daily_vision as dv
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, is_game, locate, read_only, w
@@ -71,9 +71,9 @@ class Route:
         self.shape=None
         self.stamp=0
 
-    def valid(self):
+    def valid(self,allow_background=False):
         return (not self.stop.is_set() and not down(0x77) and is_game(self.h)
-                and owner(self.h)==self.identity and w.GetForegroundWindow()==self.h
+                and owner(self.h)==self.identity and (allow_background or w.GetForegroundWindow()==self.h)
                 and not w.IsIconic(self.h))
 
     def wait(self,seconds):
@@ -81,13 +81,13 @@ class Route:
             self.stop.set()
             raise RuntimeError('已停止日常')
 
-    def frame(self):
-        if not self.valid():
+    def frame(self,allow_background=False):
+        if not self.valid(allow_background):
             self.attack.release()
             self.epoch+=1
             self.note('日常暂停 · 请切回游戏窗口')
             limit=clock()+90
-            while not self.valid():
+            while not self.valid(allow_background):
                 self.wait(.12)
                 if clock()>limit or not is_game(self.h) or owner(self.h)!=self.identity:
                     raise RuntimeError('游戏窗口变化或长时间未返回')
@@ -98,7 +98,7 @@ class Route:
         height,width=self.shape=raw.shape[:2]
         if width<1280 or abs(width/height-16/9)>.016:
             raise RuntimeError('请使用 16:9 窗口，至少 1280 × 720')
-        if not self.valid():
+        if not self.valid(allow_background):
             self.attack.release()
             raise RuntimeError('窗口切换，已取消本次输入')
         return cv2.resize(raw,(1280,720),interpolation=cv2.INTER_AREA)
@@ -338,28 +338,55 @@ class Route:
         raise RuntimeError('指定难度未解锁或切换失败，未进本')
 
     def battle(self):
-        self.note('历练 · 等待战斗界面，切出自动松开普攻')
-        guard=Guard()
+        auto=self.plan.auto_combat
+        self.note('历练 · 等待战斗界面，自动战斗已开启' if auto else '历练 · 请手动战斗，结束后将继续领奖')
+        guard=Guard() if auto else None
+        cfg=dict(auto_combat=auto,background=self.plan.combat_background,
+                 combat_background=self.plan.combat_background,guard=self.plan.guard,dodge=self.plan.dodge)
+        permit=background_combat(cfg)
+        def allowed():
+            return permit and self.valid(True) and w.GetForegroundWindow()!=self.h
+        previous_bg=False
         end=clock()+270
         seen=0
         last=0
         moves=turns=scans=0
         prior=None
         while clock()<end:
-            img=self.frame()
+            img=self.frame(True) if permit else self.frame()
             now=clock()
-            cue=guard.observe(img,now,self.plan.dodge_ms)
-            if cue:
+            bg=permit and w.GetForegroundWindow()!=self.h
+            if previous_bg!=bg:
+                previous_bg=bg
+                self.attack.release()
+                guard.reset()
+                prior=None
+                self.note('历练 · 后台战斗，领奖时需切回游戏' if bg else '历练 · 已切回前台')
+                continue
+            cue=guard.observe(img,now,self.plan.dodge_ms if self.plan.dodge else 0) if auto else None
+            fighting=cue is not None if auto else active(img)
+            if fighting:
                 seen+=1
                 last=now
                 prior=None
-                if seen==2:self.note('历练战斗中 · 简化模式')
+                if seen==2:self.note('历练 · 自动战斗中 · 简化模式' if auto else '历练 · 手动战斗中')
+                if not auto:
+                    self.wait(.12)
+                    continue
                 status,_,move=cue
                 if move and getattr(self.plan,move):
                     self.attack.release()
-                    self.send(move,delay=.04)
+                    if bg:
+                        if clock()-self.stamp<.16:
+                            background_input(self.h,move,None,cfg,allowed,self.shape)
+                    else:
+                        self.send(move,delay=.04)
                 elif status=='战斗中':
-                    self.attack.update(self.h,False,self.valid,self.shape)
+                    if bg:
+                        if clock()-self.stamp<.16:self.attack.update(self.h,True,allowed,self.shape,cfg)
+                        else:self.attack.release()
+                    else:
+                        self.attack.update(self.h,False,self.valid,self.shape)
                 else:self.attack.release()
                 self.wait(.033)
                 continue
@@ -367,6 +394,14 @@ class Route:
             if seen<2:
                 if now>end-225:raise RuntimeError('未进入战斗，已停止')
                 self.wait(.12)
+                continue
+            if bg:
+                # No background navigation, game settings or spending.
+                if now-last>.8:
+                    self.note('历练 · 请切回前台确认战斗结果和领奖')
+                    self.frame()
+                    last=clock()
+                else:self.wait(.1)
                 continue
             if now-last>65:raise RuntimeError('未能靠近历练奖励点')
             if dv.prompt(img,'take'):
@@ -429,7 +464,7 @@ class Route:
             if self.plan.events:self.events()
             if self.plan.stages:self.stages()
             if self.plan.budget:
-                self.setup()
+                if self.plan.auto_combat:self.setup()
                 if self.select():
                     self.enter()
                     while True:

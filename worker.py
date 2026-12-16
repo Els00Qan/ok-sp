@@ -3,7 +3,7 @@ from vision import Vision,Seen
 from combat import Guard
 from hotel import Hotel, room
 from quest import Quest, LABELS, MOVES
-from actions import Gate, perform, background_input, DEFAULTS, BasicAttack
+from actions import Gate, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup
 import threading
 import time
@@ -54,7 +54,7 @@ class Worker(QObject):
         if self.combat_paused==bg:return
         self.combat_paused=bg
         self.event.emit('游戏已切至后台 · 自动战斗已暂停' if bg else
-                        '游戏回到前台 · 重新确认战斗画面')
+                        '自动战斗恢复 · 重新确认战斗画面')
 
     def cancel_setup(self):
         self.preparing=False
@@ -169,7 +169,9 @@ class Worker(QObject):
                             continue
                     observing=read_only(h)
                     bg=w.GetForegroundWindow()!=h
-                    self.combat_focus(bg)
+                    bg_combat=(bg and self.live and not self.preparing and self.checked==h and
+                               not observing and not probe and background_combat(cfg))
+                    self.combat_focus(bg and not bg_combat)
                     if bg!=last_bg:
                         attack.release()
                         setup.suspend()
@@ -219,7 +221,7 @@ class Worker(QObject):
                     task_seen=None
                     auto=cfg.get('auto_combat',False)
                     hotel_on=cfg.get('hotel',False)
-                    if bg and not probe and (hotel_on or battle or (auto and (self.preparing or self.checked!=h))):
+                    if bg and not probe and (hotel_on or (battle and not bg_combat) or (auto and (self.preparing or self.checked!=h))):
                         attack.release()
                         guard.reset()
                         hotel.interrupt()
@@ -248,7 +250,7 @@ class Worker(QObject):
                         else:
                             self.check_combat(setup,cam,h,bg,raw,small,version)
                         continue
-                    basic=bool(auto and not bg and battle and battle[0]=='战斗中')
+                    basic=bool(auto and (not bg or bg_combat) and battle and battle[0]=='战斗中')
                     if not basic or observing or probe:attack.release()
                     quest_on=cfg.get('quest',False) and not hotel_on
                     controller=quest
@@ -326,7 +328,7 @@ class Worker(QObject):
                         continue
                     if basic:
                         gate=Gate()
-                        if CLOCK()-stamp<.16:attack.update(h,bg,allowed,raw.shape[:2])
+                        if CLOCK()-stamp<.16:attack.update(h,bg,allowed,raw.shape[:2],cfg)
                         else:attack.release()
                         continue
                     if hotel_on:
@@ -339,7 +341,7 @@ class Worker(QObject):
                     else:
                         move=gate.choose(seen,cfg,CLOCK())
                     dispatch=background_input if bg else perform
-                    if bg and move in ('attack','guard','dodge'):continue
+                    if bg and move in ('attack','guard','dodge') and not (bg_combat and battle):continue
                     if move and dispatch(h,move,seen,cfg,allowed,raw.shape[:2]):
                         if task_seen:controller.record(seen,CLOCK())
                         else:gate.record(seen,move,CLOCK())

@@ -8,7 +8,7 @@ import win32process
 from screen import u, w, is_game
 
 DEFAULTS=dict(background=True, talk=True, skip=False,
-              auto_combat=False, guard=True, dodge=True, dodge_ms=200, hold=1150,
+              auto_combat=False, combat_background=False, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
               hotel=False, hotel_start=False)
 class Gate:
@@ -84,10 +84,21 @@ def send(key,up):
 def down(vk):
     return bool(u.GetAsyncKeyState(vk)&0x8000)
 
+def background_combat(cfg):
+    return bool(cfg and cfg.get('auto_combat') and cfg.get('background')
+                and cfg.get('combat_background') and not cfg.get('hotel'))
+
+def same_target(h,owner):
+    try:
+        return w.IsWindow(h) and win32process.GetWindowThreadProcessId(h)==owner
+    except Exception:
+        return False
+
 class BasicAttack:
     """One held attack, released on HUD loss, intervention or focus change."""
     def __init__(self):
         self.held=None
+        self.posted=None
         self.hits=0
         self.lock=threading.RLock()
         self.last=0.
@@ -95,6 +106,11 @@ class BasicAttack:
     def release(self):
         with self.lock:
             self.hits=0
+            if self.posted:
+                h,owner,pos=self.posted
+                if same_target(h,owner):
+                    w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
+                self.posted=None
             if not self.held:return
             send('attack',True)
             self.held=None
@@ -102,14 +118,49 @@ class BasicAttack:
     def watch(self):
         # The independent UI timer keeps polling even if the next WGC frame stalls.
         with self.lock:
-            if self.held and (self.held[0]!=w.GetForegroundWindow() or down(wc.VK_F8)
-                              or time.monotonic()-self.last>.32):
+            if not (self.held or self.posted):return
+            if down(wc.VK_F8) or time.monotonic()-self.last>.32:
                 self.release()
+            elif self.held and self.held[0]!=w.GetForegroundWindow():
+                self.release()
+            elif self.posted:
+                h,owner,_=self.posted
+                if not same_target(h,owner) or w.GetForegroundWindow()==h or w.IsIconic(h):
+                    self.release()
 
-    def update(self,h,bg,allowed,shape):
+    def update(self,h,bg,allowed,shape,cfg=None):
         with self.lock:
             self.last=time.monotonic()
+            if bg:
+                if self.held or not background_combat(cfg):
+                    self.release()
+                    return False
+                return self._background(h,allowed,shape)
+            if self.posted:
+                self.release()
+                return False
             return self._update(h,bg,allowed,shape)
+
+    def _background(self,h,allowed,shape):
+        # A separate window message pair. Never move, activate or inject desktop input.
+        if not allowed() or not is_game(h) or down(wc.VK_F8) or w.IsIconic(h) or w.GetForegroundWindow()==h:
+            self.release()
+            return False
+        _,_,width,height=w.GetClientRect(h)
+        owner=win32process.GetWindowThreadProcessId(h)
+        pos=((height//2)<<16)|(width//2)
+        if (height,width)!=shape or (self.posted and self.posted!=(h,owner,pos)):
+            self.release()
+            return False
+        if self.posted:return True
+        self.hits+=1
+        if self.hits<2:return False
+        if not allowed() or not same_target(h,owner) or w.GetForegroundWindow()==h or w.IsIconic(h):
+            self.release()
+            return False
+        w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+        self.posted=(h,owner,pos)
+        return True
 
     def _update(self,h,bg,allowed,shape):
         if (bg or not allowed() or not is_game(h) or down(wc.VK_F8) or
@@ -220,12 +271,13 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh):
 def background_input(h, move, seen, cfg, allowed, shape):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
     if move in ('menu','todo') or move in WHEEL or cfg.get('prepare_combat'):return False
-    if cfg.get('hotel') or move in ('attack','guard','dodge'):return False
+    if cfg.get('hotel') or move=='attack':return False
+    if move in ('guard','dodge') and not (background_combat(cfg) and cfg.get(move)):return False
     if not cfg.get('background') or not is_game(h) or not allowed():
         return False
     owner=win32process.GetWindowThreadProcessId(h)
     def target_exists():
-        return w.IsWindow(h) and win32process.GetWindowThreadProcessId(h)==owner
+        return same_target(h,owner)
     def safe():
         return (allowed() and target_exists() and not w.IsIconic(h)
                 and w.GetForegroundWindow()!=h and not down(wc.VK_F8))
@@ -237,6 +289,10 @@ def background_input(h, move, seen, cfg, allowed, shape):
         flags=(win32api.MapVirtualKey(vk,0)<<16)|1
         press=(wc.WM_KEYDOWN,vk,flags)
         release=(wc.WM_KEYUP,vk,flags|0xC0000000)
+    elif move=='guard':
+        pos=((height//2)<<16)|(width//2)
+        press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON,pos)
+        release=(wc.WM_RBUTTONUP,0,pos)
     elif move in ('click','hold'):
         # Grabbing uses the existing aim. Story buttons use client coordinates.
         x,y=seen.point if move=='click' else (1280,720)

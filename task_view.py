@@ -21,7 +21,7 @@ TASKS = {
     'coffee': Task('咖啡工坊', '日常营业与峰值营业，自动制作咖啡', Icon.CAFE, 'manual'),
     'race': Task('皇家骑术竞技赛', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
     'enter': Task('启动并进入游戏', '打开官方启动器，处理更新并进入大世界', Icon.POWER_BUTTON, 'manual'),
-    'auto_combat': Task('自动战斗', '简化模式进攻，切到后台自动暂停', Icon.GAME, 'trigger', 'battle'),
+    'auto_combat': Task('自动战斗', '简化模式进攻，默认仅前台，可选后台战斗', Icon.GAME, 'trigger', 'battle'),
     'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
     'hotel': Task('希尔伯特旅馆', '自动靠近沙漏，触发并协助房间战斗', Icon.HOME, 'trigger', 'battle'),

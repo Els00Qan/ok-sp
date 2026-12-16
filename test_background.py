@@ -2,7 +2,7 @@
 import time,unittest
 from unittest.mock import patch
 from screen import w,win32api,win32con as wc
-from actions import background_input, DEFAULTS, perform
+from actions import background_input, DEFAULTS, perform, BasicAttack
 from vision import Seen
 
 class Background(unittest.TestCase):
@@ -46,11 +46,67 @@ class Background(unittest.TestCase):
                     self.assertEqual([(m,v) for m,v,_ in events[-2:]],[(256,vk),(257,vk)])
                 self.assertFalse(op('turn_right',dict(DEFAULTS,quest=True)))
                 self.assertFalse(op('attack',dict(DEFAULTS,quest=True,quest_fight=True)))
+                # Explicit background combat never uses the physical input route.
+                cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
+                attack=BasicAttack()
+                def hold(opts):
+                    return attack.update(h,True,lambda:True,(720,1280),opts)
+                with patch('actions.down',return_value=False):
+                    for disabled in ('background','auto_combat','combat_background'):
+                        off=dict(cfg,**{disabled:False})
+                        self.assertFalse(hold(off))
+                        self.assertFalse(hold(off))
+                        self.assertFalse(op('guard',off))
+                        self.assertFalse(op('dodge',off))
+                    n=len(events)
+                    self.assertFalse(hold(cfg))
+                    self.assertTrue(hold(cfg))
+                    self.assertTrue(hold(cfg))
+                    attack.last-=1
+                    attack.watch()
+                    self.assertTrue(op('guard',cfg))
+                    self.assertTrue(op('dodge',cfg))
+                    self.assertEqual([m for m,_,_ in events[n:]],
+                                     [wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_RBUTTONDOWN,
+                                      wc.WM_RBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP])
+                    self.assertEqual(events[-2][1],wc.VK_SHIFT)
+                    self.assertIsNone(attack.posted)
+                    self.assertFalse(op('dodge',dict(cfg,dodge=False)))
+                    self.assertFalse(op('guard',dict(cfg,hotel=True)))
                 physical.assert_not_called()
                 cursor.assert_not_called()
         finally:
             w.DestroyWindow(h)
             w.UnregisterClass(atom,window.hInstance)
+
+    def test_background_release_and_no_foreground_fallback(self):
+        cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
+        with patch('actions.w') as win,patch('actions.send') as physical,patch('actions.is_game',return_value=True), \
+             patch('actions.win32process.GetWindowThreadProcessId',return_value=(2,3)) as pid, \
+             patch('actions.down',return_value=False) as key:
+            win.IsWindow.return_value=True
+            win.GetForegroundWindow.return_value=30
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            attack=BasicAttack()
+            def hold():return attack.update(10,True,lambda:True,(720,1280),cfg)
+            for stop in ('focus','minimized','F8','new owner'):
+                self.assertFalse(hold())
+                self.assertTrue(hold())
+                if stop=='focus':win.GetForegroundWindow.return_value=10
+                if stop=='minimized':win.IsIconic.return_value=True
+                if stop=='F8':key.return_value=True
+                if stop=='new owner':pid.return_value=(2,5)
+                attack.watch()
+                self.assertIsNone(attack.posted)
+                if stop!='new owner':self.assertFalse(hold())
+                self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                                 [513] if stop=='new owner' else [513,514])
+                win.PostMessage.reset_mock()
+                key.return_value=False
+                win.GetForegroundWindow.return_value=30
+                win.IsIconic.return_value=False
+            physical.assert_not_called()
 
     def test_cursor_returns_to_original_location(self):
         from actions import cursor_message

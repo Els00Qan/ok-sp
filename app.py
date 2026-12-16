@@ -54,11 +54,14 @@ class Panel(Shell):
         self.cfgpath=CONFIG/'settings-standard.json'
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_events=True,daily_stages=True,daily_gifts=True,
-                 daily_pass=True,daily_double=True,daily_budget=60)
+                 daily_pass=True,daily_double=True,daily_budget=60,daily_auto_combat=True)
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
             cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
         except Exception:pass
+        # Consent is limited to this session. Never load it from a copied configuration.
+        self.combat_consent=False
+        cfg['combat_background']=False
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         self.launcher_path=cfg['launcher_path']
         dashboard.setup(self,cfg)
@@ -148,6 +151,26 @@ class Panel(Shell):
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
+    def choose_combat_background(self,checked):
+        option=self.buttons['combat_background']
+        self.combat_consent=False
+        if checked and self.buttons['background'].isChecked():
+            warning=QMessageBox(self)
+            warning.setWindowTitle('允许后台自动战斗？')
+            warning.setIcon(QMessageBox.Warning)
+            warning.setText('模拟键鼠操作可能被游戏检测，导致账号警告、限制或封禁。前台运行也有风险。')
+            warning.setInformativeText('本次运行中，切出游戏后，普通自动战斗和历练自动战斗仍会向游戏窗口发送普攻、化解或闪避操作。游戏可能忽略这些操作。\n\n最小化游戏会暂停，按 F8 可停止。是否继续？')
+            confirm=warning.addButton('了解风险，允许后台战斗',QMessageBox.AcceptRole)
+            cancel=warning.addButton('保持仅前台',QMessageBox.RejectRole)
+            warning.setDefaultButton(cancel)
+            warning.setEscapeButton(cancel)
+            warning.exec()
+            self.combat_consent=warning.clickedButton()==confirm
+        if not self.combat_consent and checked:
+            with dashboard.QSignalBlocker(option):option.setChecked(False)
+        self.sync()
+        self.note('已允许后台战斗 · 仅本次运行有效' if self.combat_consent else '自动战斗仅在前台运行')
+
     def sync(self,*_):
         if self.entering:return
         modes=[self.buttons[k] for k in ('hotel','quest') if k in self.buttons]
@@ -161,6 +184,12 @@ class Panel(Shell):
                 other.blockSignals(False)
         cfg=self.worker.edition_config(DEFAULTS)
         cfg.update({k:v.isChecked() for k,v in self.buttons.items()})
+        option=self.buttons['combat_background']
+        option.setEnabled(cfg['background'] and not self.brewing)
+        if not cfg['background'] or not cfg['combat_background']:
+            self.combat_consent=False
+            with dashboard.QSignalBlocker(option):option.setChecked(False)
+        cfg['combat_background']=self.combat_consent and option.isChecked()
         cfg['dodge_ms']=self.delay.value()
         self.delay.setEnabled(cfg['dodge'] and not self.brewing)
         for key in ('navigate','quest_fight'):
@@ -179,7 +208,7 @@ class Panel(Shell):
         self.worker.configure(cfg,self.running,prepare)
         if prepare:
             self.note('检查简化模式 · 辅助化解关 · 四项进攻辅助开 · F8 中止')
-            self.status.setText('自动战斗仅前台 · 请切回游戏大世界或设置页')
+            self.status.setText('战斗设置检查需要前台 · 请切回游戏大世界或设置页')
         self.input_mode.setText('允许后台' if cfg['background'] else '仅前台')
         self.tasks.refresh()
         self.refresh_power()
@@ -193,7 +222,9 @@ class Panel(Shell):
                  daily_launch=self.daily_launch.isChecked(),daily_events=self.daily_events.isChecked(),
                  daily_stages=self.daily_stages.isChecked(),daily_gifts=self.daily_gifts.isChecked(),
                  daily_pass=self.daily_pass.isChecked(),daily_double=self.daily_double.isChecked(),
+                 daily_auto_combat=self.daily_auto_combat.isChecked(),
                  daily_budget=self.daily_budget.value())
+        cfg.pop('combat_background',None)
         cfg['quest_fight']=self.buttons['quest_fight'].isChecked()
         self.cfgpath.write_text(json.dumps(cfg,indent=2),encoding='utf8')
 
@@ -236,6 +267,8 @@ class Panel(Shell):
                            group=self.daily_group.currentText(),name=self.daily_name.currentText(),
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
                            budget=self.daily_budget.value() if self.daily_spend.isChecked() else 0,
+                           auto_combat=self.daily_auto_combat.isChecked(),
+                           combat_background=self.worker.cfg.get('combat_background',False),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value())
         except ValueError as exc:
@@ -418,7 +451,7 @@ class Panel(Shell):
         if paused!=getattr(self,'combat_was_paused',False):
             self.combat_was_paused=paused
             self.combat_state.setText('自动战斗已暂停 · 切回游戏并确认战斗画面后继续。' if paused else
-                                      '在大世界检查设置，进入战斗才长按普攻。切出松开，F8 停止。游戏设置会保留。')
+                                      '在前台检查简化模式，进入战斗后长按普攻。最小化暂停，F8 停止。游戏设置会保留。')
         for vk in (0x77,):
             now=down(vk)
             edge=now and not self.prev.get(vk,False)
