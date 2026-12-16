@@ -15,8 +15,8 @@ from actions import down, DEFAULTS
 from worker import Worker
 from coffee import Coffee
 from daily import Daily
-from daily_vision import Plan as DailyPlan, DEFAULT_NAME
-from entry import AUTH
+from daily_vision import Plan as DailyPlan, DEFAULT_NAME, DEFAULT_BUDGET
+from entry import AUTH,STOP
 import launcher_ui
 from race import RacePlan
 from vine import VinePlan
@@ -42,6 +42,7 @@ class Panel(Shell):
         self.entering=False
         self.coffee=Coffee()
         self.brewing=False
+        self.advice_only=False
         self.racing=False
         self.running=False
         self.hotel_active=False
@@ -50,7 +51,8 @@ class Panel(Shell):
         self.cfgpath=CONFIG/'settings-standard.json'
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,vine_restore=True,
-                 daily_double=True,daily_budget=60,daily_auto_combat=True,vine_auto_enter=True)
+                 daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
+                 daily_auto_combat=True,vine_auto_enter=True,cafe_entry_restore=False)
         legacy=False
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
@@ -217,7 +219,7 @@ class Panel(Shell):
                 if key in self.buttons and key!='auto_combat':cfg[key]=False
         self.worker.configure(cfg,self.running,prepare)
         if prepare:
-            self.note('检查简化模式 · 辅助化解关 · 四项进攻辅助开 · F8 中止')
+            self.note('检查简化模式 · 辅助化解开 · 四项进攻辅助开 · F8 中止')
             self.status.setText('战斗设置检查需要前台 · 请切回游戏大世界或设置页')
         self.input_mode.setText('PostMessage' if cfg['background'] else 'SendInput')
         self.tasks.refresh()
@@ -229,14 +231,16 @@ class Panel(Shell):
         cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
                  entry_record=self.entry_record.isChecked(),
-                 daily_name=self.daily_name.currentText(),daily_tier=self.daily_tier.currentIndex(),
+                 daily_name=self.daily_name.currentData(),daily_tier=self.daily_tier.currentIndex(),
                  daily_launch=self.daily_launch.isChecked(),daily_estate=self.daily_estate.isChecked(),
+                 daily_spend=self.daily_spend.isChecked(),
                  daily_rewards=self.daily_rewards.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_auto_enter=self.vine_enter.isChecked(),vine_restore=self.vine_cursor.isChecked(),
-                 daily_budget=self.daily_budget.value())
+                 cafe_entry_restore=self.cafe_entry_restore.isChecked(),
+                 daily_budget=self.daily_budget_preference)
         cfg.pop('combat_background',None)
         cfg.pop('hotel',None)
         if self.hotel_active:
@@ -290,6 +294,10 @@ class Panel(Shell):
         return self.daily_spend.isChecked() or self.daily_exit.isChecked() or (self.daily_rewards.isChecked() and
                 (self.daily_coffee.isChecked() or self.daily_food.isChecked()))
 
+    def daily_limit(self):
+        if not self.daily_spend.isChecked():return 0
+        return self.daily_budget.value()
+
     def start_daily(self):
         if self.hotel_active:return
         if self.entering:
@@ -300,15 +308,15 @@ class Panel(Shell):
                            rewards=self.daily_rewards.isChecked(),
                            coffee=self.daily_coffee.isChecked(),consumable=self.daily_food.isChecked(),
                            exit_after=self.daily_exit.isChecked(),monthly_prompt=self.monthly_prompt.isChecked(),
-                           group=self.daily_group.currentText(),name=self.daily_name.currentText(),
+                           group=self.daily_group.currentText(),name=self.daily_name.currentData(),
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
-                           budget=self.daily_budget.value() if self.daily_spend.isChecked() else 0,
+                           budget=self.daily_limit(),
                            auto_combat=self.daily_auto_combat.isChecked(),
                            combat_background=self.worker.cfg.get('combat_background',False),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value())
         except ValueError as exc:
-            self.daily_status.setText(str(exc))
+            self.entry_note(str(exc))
             return
         if self.brewing:return
         if self.running:self.toggle()
@@ -321,38 +329,52 @@ class Panel(Shell):
         self.daily_go.setText('停止任务    F8')
         self.refresh_power()
         self.tasks.refresh()
-        self.entry_note('正在检查官方启动器和游戏窗口' if plan.launch else '正在连接游戏窗口')
+        self.entry_note(' → '.join(name for enabled,name in (
+            (plan.launch,'登录'),(plan.budget,f'历练上限 {plan.budget} 点'),
+            (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
-        self.daily.begin(plan,self.launcher_path,folder)
+        if self.daily.begin(plan,self.launcher_path,folder) is False:
+            self.entry_done('上一轮日常正在结束，请稍后再点「运行任务」')
 
     def entry_note(self,text):
+        print(time.strftime('%Y-%m-%d %H:%M:%S'),'每日任务',text,flush=True)
         self.daily_status.setText(text)
         self.status.setText(text)
         self.summary.setText(text)
         self.note('日常 · '+text)
 
+    def task_stopped(self,manual=False):
+        # A worker can see F8 before the panel's next hotkey poll. Consume
+        # that edge here so it cannot start the assistant all over again.
+        if down(0x77):
+            self.prev[0x77]=True
+            return
+        if not manual and (self.isMinimized() or not self.isActiveWindow()):
+            QApplication.alert(self,15000)
+
     def entry_done(self,text):
+        was_running=self.entering
         self.entering=False
         for control in self.entry_controls:control.setEnabled(True)
         self.daily_go.setText('运行任务')
         self.daily_exit.setChecked(False)
-        self.daily_spend.setChecked(False)
         self.sync()
         self.entry_note(text)
         if self.daily.close_assistant and not self.daily.stop.is_set():
             self.close()
             return
-        if text==AUTH or '需要手动' in text:
-            QApplication.alert(self,15000)
-            QApplication.beep()
+        if was_running:
+            self.task_stopped(self.daily.stop.is_set() or text==STOP)
+            if not self.daily.stop.is_set() and (text==AUTH or '需要手动' in text):
+                QApplication.beep()
 
     def cafe_hint(self,*_):
         claim=self.cafe_claim.isChecked()
         self.budget.setEnabled(claim and not self.brewing and not self.entering)
         if not claim:
             count=self.rounds.value()
-            replay='中途跳过奖励并重新挑战，' if count>1 else ''
-            self.fee_hint.setText(f'制作 {count} 局，{replay}最后停在结算页，不消耗空闲行程。')
+            replay='中途成功则跳过奖励，失败则退出重开。' if count>1 else ''
+            self.fee_hint.setText(f'制作 {count} 局，{replay}从待领奖页启动会跳过旧奖励。最后停在结算页，不消耗空闲行程。')
             return
         peak=self.cafe_mode.currentData()=='peak'
         self.budget.setMinimum(2 if peak else 20)
@@ -364,17 +386,21 @@ class Panel(Shell):
 
     def vine_hint(self,*_):
         paid=self.vine_claim.isChecked()
-        self.vine_budget.setEnabled(paid and not self.brewing)
-        self.vine_rounds.setEnabled(not paid and not self.brewing)
+        rounds=self.vine_rounds.value()
+        self.vine_budget.setEnabled(paid and rounds>0 and not self.brewing)
+        self.vine_rounds.setEnabled(not self.brewing)
         total=self.vine_budget.value()
         if paid:
             retry='失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。'
+            if rounds==0:
+                self.vine_fee.setText('开局次数为 0，忽略体力预算。胜负都领，空闲行程不足 5 点时自动暂停。'+retry)
+                return
             text=(f'本次最多消耗 {total} 点空闲行程，最多 {total//5} 份。不限制开局次数，余额不足一份时停止。'+retry
                   if total%5==0 else '体力预算必须为 5 的倍数，请调整后再开始。')
             self.vine_fee.setText(text)
             return
-        count=self.vine_rounds.value()
-        fee='跳过体力奖励，消耗 0 点空闲行程。'
+        count=rounds or VinePlan.MAX_ROUNDS
+        fee='输赢都算一次，跳过体力奖励，消耗 0 点空闲行程。'
         retry=('失败后用剩余次数重试。' if self.vine_retry.isChecked() else '失败即停止。') if count>1 else '只打一次，结束即停。'
         self.vine_fee.setText(f'{self.vine_mode.currentText()}，最多 {count} 次。'+retry+fee)
 
@@ -383,20 +409,22 @@ class Panel(Shell):
             self.coffee.stop.set()
             return
         paid=self.vine_claim.isChecked() and not advice
-        if paid and self.vine_budget.value()%5:
+        rounds=1 if advice else self.vine_rounds.value()
+        budget=self.vine_budget.value() if paid and rounds else 0
+        if budget%5:
             self.vine_status.setText('体力预算必须为 5 的倍数，尚未启动')
             return
-        job=VinePlan(rounds=1 if advice or paid else self.vine_rounds.value(),
+        job=VinePlan(rounds=rounds,
                      shop=not advice,claim=paid,advice=advice,
                      cursor_sync=self.vine_cursor.isChecked() and not advice,
                      advance=self.vine_mode.currentData()=='advance' and not advice,
                      retry_loss=self.vine_retry.isChecked(),
                      auto_enter=self.vine_enter.isChecked() and not advice,
-                     budget=self.vine_budget.value() if paid else 0)
+                     budget=budget)
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.hotel_go,self.monthly_prompt,self.vine_restore,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
+        items=[self.hotel_go,self.monthly_prompt,self.vine_restore,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
         return items
 
     def toggle_coffee(self,*,race=None,vine=None):
@@ -428,25 +456,32 @@ class Panel(Shell):
         self.cafe_log.clear()
         plan=vine or race
         self.vine_active=bool(vine)
+        self.advice_only=bool(vine and vine.advice)
         self.coffee_note("正在识别当前进度 · F8 可随时停止" if vine and not vine.advice
                          else "等待游戏画面 · F8 可随时停止")
         if vine:
-            plan_text=(f'体力预算 {vine.budget} 点 · 胜负都领' if vine.budget else
-                       f'最多开局 {vine.rounds} 次 · 不消耗体力')
+            plan_text=('忽略体力预算 · 胜负都领 · 不足 5 点暂停' if vine.until_empty else
+                       f'体力预算 {vine.budget} 点 · 胜负都领' if vine.budget else
+                       f'最多开局 {vine.max_starts} 次 · 不消耗体力')
             self.note('仅分析当前手牌' if vine.advice else
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
         elif self.racing:
             self.coffee_note(self.race_course.currentText()+" · 一场 · "+("领奖消耗 25 点体力" if race.claim else "不自动领取"))
         else:
             budget=self.budget.value() if self.cafe_claim.isChecked() else 0
-            plan=Plan(self.cafe_mode.currentData(),self.rounds.value(),budget)
+            plan=Plan(self.cafe_mode.currentData(),self.rounds.value(),budget,
+                      retry_cursor=self.cafe_entry_restore.isChecked())
             fee=f'体力上限 {budget} 点' if budget else '不领取奖励'
             self.note(f'{self.cafe_mode.currentText()} · 最多 {plan.rounds} 局 · {fee}')
         self.coffee.start(self.buttons["background"].isChecked(),plan)
 
     def coffee_note(self,text):
         self.note(text)
+        if PACKAGED and text.startswith(('入口复核','制作复核','点击复核','中途接手')):
+            print(time.strftime('%Y-%m-%d %H:%M:%S'),'咖啡工坊',text,flush=True)
         if getattr(self,'vine_active',False) and '仅提示 ·' not in text:
+            if PACKAGED and text.startswith(('桌边服务','选牌复核','识别复核','印章复核','回合 ')):
+                print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
             self.vine_status.setText(text)
         self.cafe_log.insertItem(0,time.strftime("%H:%M:%S")+"    "+text)
         if self.cafe_log.count()>80:self.cafe_log.takeItem(80)
@@ -455,6 +490,11 @@ class Panel(Shell):
         self.refresh_power()
 
     def coffee_done(self,text):
+        if PACKAGED and not self.vine_active and not self.racing:
+            print(time.strftime('%Y-%m-%d %H:%M:%S'),'咖啡工坊',text,flush=True)
+        if PACKAGED and self.vine_active:
+            print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
+        was_running=self.brewing
         self.brewing=False
         self.vine_go.setText('自动闯关')
         self.vine_go.setEnabled(True)
@@ -472,13 +512,16 @@ class Panel(Shell):
         self.coffee_note(text)
         self.vine_active=False
         self.racing=False
+        if was_running:self.task_stopped(self.coffee.stop.is_set() or self.advice_only)
 
     def halt(self,msg):
+        was_running=self.running
         hotel=self.hotel_active
         if self.running:self.toggle()
         if hotel:self.hotel_status.setText(msg)
         self.status.setText(msg[:110])
         self.note(msg[:65])
+        if was_running:self.task_stopped()
 
     def keys(self):
         if self.updates.installing or (QApplication.activeModalWidget() and not self.updates.busy()):return
@@ -488,7 +531,7 @@ class Panel(Shell):
         if paused!=getattr(self,'combat_was_paused',False):
             self.combat_was_paused=paused
             self.combat_state.setText('自动战斗已暂停 · 切回游戏并确认战斗画面后继续。' if paused else
-                                      '在前台检查简化模式，进入战斗后长按普攻。最小化暂停，F8 停止。游戏设置会保留。')
+                                      dashboard.COMBAT_HINT)
         for vk in (0x77,):
             now=down(vk)
             edge=now and not self.prev.get(vk,False)

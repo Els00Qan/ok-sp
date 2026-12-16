@@ -17,8 +17,8 @@ class Task:
 
 TASKS = {
     'vine': Task('红藤秘弈', '自动进桌或中途接手，重复本关或逐关挑战', Icon.LIBRARY, 'manual'),
-    'daily': Task('每日任务', '启动游戏、领月卡、刷历练、补活跃、领日常奖励', Icon.CALENDAR, 'manual'),
-    'coffee': Task('咖啡工坊', '日常营业与峰值营业，自动制作咖啡', Icon.CAFE, 'manual'),
+    'daily': Task('每日任务', '登录领月卡、刷历练、一键派遣、补活跃领奖', Icon.CALENDAR, 'manual'),
+    'coffee': Task('咖啡工坊', '日常与峰值营业，可从导航、制作或结算页接手', Icon.CAFE, 'manual'),
     'race': Task('皇家骑术竞技赛（暂未实现）', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
     'auto_combat': Task('自动战斗', '简化模式进攻，默认仅前台，可选后台战斗', Icon.GAME, 'trigger', 'battle'),
     'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
@@ -167,7 +167,7 @@ class Tasks(QWidget):
         if key=='daily':
             titles=layout(None,gap=4)
             titles.addWidget(label(t.name,20,True))
-            titles.addWidget(caption(t.hint))
+            titles.addWidget(self.p.daily_status)
             heading.addLayout(titles,1)
         else:
             heading.addWidget(label(t.name,20,True))
@@ -224,10 +224,11 @@ class Tasks(QWidget):
         self.select(key)
         # Paid runs require the named action in the details pane.
         if key=='daily' and self.p.daily_uses_items() and not self.p.entering:
-            self.p.daily_status.setText('请核对任务设置，再点右上角「运行任务」。')
+            self.p.entry_note('尚未启动，核对预算后点右上角「运行任务」')
             return
         if key=='vine' and self.p.vine_claim.isChecked() and not self.p.brewing:
-            self.p.vine_status.setText('已开启体力领奖，请核对预算后点击右上角「自动闯关」。')
+            notice='将忽略体力预算，领到不足 5 点' if self.p.vine_rounds.value()==0 else '已开启体力领奖，请核对预算'
+            self.p.vine_status.setText(notice+'。确认后点击右上角「自动闯关」。')
             return
         if key=='coffee' and self.p.cafe_claim.isChecked() and not self.p.brewing:
             return
@@ -244,6 +245,7 @@ class Tasks(QWidget):
             button.symbol = Icon.PAUSE if stop else Icon.VIEW if paid else Icon.PLAY_SOLID
             button.refresh()
             name = ('停止' if stop else '查看消耗预算' if paid else action.text())
+            if k=='vine' and paid and not stop:name='查看领奖设置'
             button.setToolTip(self.spec[k].name+' · '+name)
             button.setAccessibleName(button.toolTip())
         for k, action in self.actions.items():

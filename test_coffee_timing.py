@@ -68,6 +68,53 @@ class CoffeeTiming(TestCase):
             self.assertEqual(events[1],('down',delay))
         self.assertEqual(actions.duration('Space',{'coffee_click':True},.058),.058)
 
+    def test_only_coffee_retry_moves_and_restores_after_idle(self):
+        old,goal=(82,97),(524,766)
+        with patch('coffee.Capture'),patch('actions.w') as win, \
+             patch('actions.win32process.GetWindowThreadProcessId',return_value=(1,2)), \
+             patch('actions.is_game',return_value=True),patch('actions.down',return_value=False), \
+             patch('actions.win32api.SetCursorPos') as move,patch('actions.time.sleep') as sleep:
+            b=coffee.Bridge(1,Mock(baseline=(2560,1440)),Mock(),True,Mock())
+            b.check=b.valid=Mock(return_value=True)
+            b.dims=(1440,2560)
+            b.coffee_click=True
+            win.GetForegroundWindow.return_value=2
+            win.GetClientRect.return_value=(0,0,2560,1440)
+            win.IsIconic.return_value=False
+            win.ClientToScreen.return_value=goal
+            # Initial mouse movement postpones even the final check.
+            win.GetCursorPos.side_effect=[(0,1),old,old,old,old,goal,goal]
+            guard=Mock(return_value=True)
+            b.click(goal,retry_check=guard)
+            guard.assert_called_once_with()
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[6,512,513,514])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list[-3:]],
+                             [actions.COFFEE_SETTLE,actions.COFFEE_PRESS,actions.COFFEE_SETTLE])
+            self.assertFalse(b.cursor_sync)
+            move.reset_mock()
+            win.PostMessage.reset_mock()
+            win.GetCursorPos.side_effect=[old,old]
+            # The first click landed late or the new frame is unavailable.
+            b.click(goal,retry_check=lambda:False)
+            move.assert_not_called()
+            self.assertNotIn(513,[c.args[1] for c in win.PostMessage.call_args_list])
+            with patch('coffee.background_input',return_value=True) as post:
+                b.click((600,800))
+                self.assertFalse(post.call_args.args[3]['cursor_sync'])
+                self.assertFalse(post.call_args.args[3]['coffee_retry'])
+
+    def test_cursor_does_not_fight_user_or_click_when_interrupted(self):
+        initial,goal=(60,120),(525,767)
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+             patch('actions.down',return_value=False),patch('actions.time.sleep'):
+            win.ClientToScreen.return_value=goal
+            win.GetCursorPos.side_effect=[initial,initial,initial,(999,999),(999,999)]
+            ok=actions.cursor_message(1,525,767,123,lambda:True,lambda:True,None,coffee_retry=True)
+            self.assertFalse(ok)
+            move.assert_called_once_with(goal)
+            self.assertNotIn(513,[c.args[1] for c in win.PostMessage.call_args_list])
+
     def test_bridge_pause_is_scoped(self):
         for slow,delay in ((True,.100),(False,.05)):
             with patch('coffee.Capture'),patch('coffee.win32process.GetWindowThreadProcessId'):

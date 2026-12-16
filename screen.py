@@ -16,6 +16,10 @@ from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMet
 from ok.device.capture_methods.windows_graphics_hdr import WindowsGraphicsCaptureHDRMethod
 from ok.device.capture_methods import bitblt
 
+class CaptureUnavailable(RuntimeError):
+    """All capture methods failed on this request."""
+
+
 class StaleFrame(RuntimeError):
     """No safe new frame. Keep the session open, withhold actions."""
 
@@ -149,7 +153,7 @@ class Capture:
             except Exception as exc:
                 logging.warning("Capture %s: %s",name,exc)
                 self.close()
-        raise RuntimeError("窗口画面不可用，等待游戏恢复")
+        raise CaptureUnavailable("窗口画面不可用，等待游戏恢复")
 
     def _open(self,h,width,height,sig,name,ctor):
             window = SimpleNamespace(hwnd=h, width=width, height=height, exists=True,

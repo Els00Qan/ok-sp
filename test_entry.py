@@ -54,6 +54,23 @@ class TestEntry(unittest.TestCase):
             self.assertFalse(classify(menu+tokens+[('验证码',640,387)]).point)
         for rows in (parts,menu,menu+parts[1:],menu[:-1]+parts):self.assertFalse(classify(rows).point)
 
+    def test_local_caption_retry_requires_menu_and_complete_text(self):
+        rows=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('CLICK',554,508),('START',728,508)]
+        local=Mock(return_value=[('CLICKTOSTART',640,509)])
+        for extra in ('确认','登录','用户协议','正在检查资源完整性'):
+            self.assertFalse(classify(rows+[(extra,640,310)],read_title=local).point)
+        self.assertFalse(classify(rows[1:],read_title=local).point)
+        local.assert_not_called()
+        self.assertEqual(classify(rows,read_title=local),Cue('enter',(640,509)))
+        local.return_value=[('CLICK',554,508),('START',728,508)]
+        self.assertFalse(classify(rows,read_title=local).point)
+
+    def test_new_loading_labels(self):
+        for text in ('资源下载并解压中.', '校验资源完整性','正在检查资源完整性·'):
+            self.assertEqual(classify([('适龄提示',1232,76),(text,634,612)]),Cue('resources'))
+        self.assertEqual(classify([('重归白银城',80,630)]),Cue('loading'))
+        self.assertFalse(classify([('剩余时间：61天23小时',94,658)]).point)
+
     def test_collapsed_world_controls(self):
         from daily_vision import T
         reader=Mock()
@@ -71,12 +88,30 @@ class TestEntry(unittest.TestCase):
             if key=='mini_alt':self.assertEqual(step.action,'menu')
             else:self.assertIsNone(step)
 
+    def test_folded_world_on_bright_paving(self):
+        import daily_vision as dv
+        from simple_combat import Setup
+        img=np.full((720,1280,3),233,np.uint8)
+        reader=Mock()
+        reader.words.return_value=[]
+        for k,(l,t,r,b) in [('mini_h',(40,5,53,19)),('mini_alt',(5,4,37,15)),('mini_tab',(58,4,84,16))]:
+            x,y=dv.T['xy_'+k]
+            img[y+t:y+b,x+l:x+r]=dv.T[k][t:b,l:r,None]
+            expected=k=='mini_tab'
+            self.assertEqual(entry.recognize(img,False,reader).kind=='world',expected)
+            self.assertEqual(dv.navigation(img)=='world',expected)
+        self.assertFalse(dv.has(dv.gray(img),'mini_tab',.70))
+        self.assertEqual(Setup().propose(img).action,'menu')
+        self.assertFalse(dv.compact(img//3))
+        with patch('entry.reward_label',return_value=((650,600),.92)):
+            self.assertEqual(entry.recognize(img,False,reader).kind,'reward')
+
     def test_monthly_overlay(self):
         hint=[('点击空白处继续',640,632)]
         cue=Cue('reward',(640,632))
         self.assertEqual(classify(hint),cue)
         self.assertFalse(classify(hint,True).point)
-        for other in ('账号登录','验证码','用户协议','支付','购买','确认','充值','选择奖励'):
+        for other in ('账号登录','验证码','用户协议','支付','购买','确认','充值','选择奖励','营业完成','经营评分','营业失败'):
             self.assertFalse(classify(hint+[(other,640,357)],reward=cue.point).point)
         self.assertFalse(classify([('点击空白处关闭',640,632)]).point)
         self.assertFalse(classify(hint,reward=(640,514)).point)
@@ -108,7 +143,7 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((1,3),s))
         self.assertFalse(f.can_send((6,4),s))
 
-    def replay(self,sequence,folder=None,denied=False):
+    def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
         tick=[-1]
@@ -118,7 +153,7 @@ class TestEntry(unittest.TestCase):
             tick[0]+=1
             return tick[0]>=len(sequence)
         def state():return sequence[tick[0]]
-        def clock():return tick[0]*1.3+100
+        def clock():return tick[0]*step+100
         def game():return state()[0] if state()[0]>=10 else 0
         def detect(*args):return state()[1]
         def dispatch(who,p,*args):
@@ -129,7 +164,8 @@ class TestEntry(unittest.TestCase):
                 return stack.enter_context(patch('entry.'+name,**kwargs))
             stub('time',monotonic=clock)
             stub('down',return_value=False)
-            stub('game_pids',side_effect=lambda:{game()} if game() else set())
+            stub('game_pids',side_effect=lambda:{21,22} if tick[0]<overlap else ({game()} if game() else set()))
+            stub('multiple_game_windows',return_value=multiple)
             stub('locate',side_effect=game)
             stub('launcher_window',side_effect=lambda _:state()[0])
             stub('is_launcher',return_value=True)
@@ -150,7 +186,7 @@ class TestEntry(unittest.TestCase):
 
     def test_cold_start_update_to_world(self):
         trace=[(0,None)]+[(1,classify(LAUNCH,True))]*4+[(10,classify(UPDATE))]*4+[(0,None)]*9
-        trace+=[(1,classify(LAUNCH,True))]*3+[(12,classify(TITLE))]*5+[(12,Cue('loading'))]*2+[(12,Cue('world'))]*2
+        trace+=[(1,classify(LAUNCH,True))]*3+[(12,classify(TITLE))]*5+[(12,Cue('loading'))]*2+[(12,Cue('world'))]*9
         with tempfile.TemporaryDirectory() as d:
             result,events,count=self.replay(trace,Path(d))
             self.assertIn('已进入大世界',result)
@@ -160,11 +196,44 @@ class TestEntry(unittest.TestCase):
             self.assertEqual({p.name for p in Path(d).iterdir()},{'confirm.jpg','loading.jpg'})
 
     def test_visible_launcher_is_reused(self):
-        trace=[(10,classify(UPDATE))]*4+[(1,classify(LAUNCH,True))]*14+[(12,Cue('world'))]*3
+        trace=[(10,classify(UPDATE))]*4+[(1,classify(LAUNCH,True))]*14+[(12,Cue('world'))]*10
         result,events,count=self.replay(trace)
         self.assertIn('已进入大世界',result)
         self.assertEqual(events,[(10,(642,474)),(1,(1100,575))])
         self.assertEqual(count,0)
+
+    def test_pending_monthly_after_several_seconds_of_world(self):
+        title=(11,classify(TITLE))
+        world=(11,Cue('world'))
+        reward=(11,classify([('点击空白处继续',640,667)]))
+        trace=[title]*3+[(11,Cue('loading'))]*2+[world]*4
+        self.assertEqual(self.replay(trace+[reward]*2+[world]*2),
+                         (entry.READY,[(11,(642,575)),(11,(640,667))],0))
+        self.assertEqual(self.replay(trace+[(11,Cue('idle'))]+[world]*4)[0],entry.STOP)
+        self.assertEqual(self.replay(trace+[world]*5),(entry.READY,[(11,(642,575))],0))
+        self.assertIn('已关闭',self.replay(trace+[(11,Cue('manual_reward'))])[0])
+        self.assertEqual(self.replay([(11,Cue('resume'))]*3),(entry.READY,[],0))
+
+    def test_wait_for_closed_clients_and_update_restart(self):
+        overlap=[(0,None)]*6
+        launch=[(1,classify(LAUNCH,True))]*3
+        trace=overlap+launch+[(10,Cue('resources'))]*25+[(10,classify(UPDATE))]*3
+        trace+=[(0,None)]+[(11,Cue('loading'))]*3+[(11,classify(TITLE))]*2+[(11,Cue('world'))]*4
+        self.assertEqual(self.replay(trace,overlap=6,step=12),
+                         (entry.READY,[(1,(1100,575)),(10,(642,474)),(11,(642,575))],0))
+        result,events,count=self.replay(trace,overlap=6,multiple=True)
+        self.assertIn('多个游戏窗口',result)
+        self.assertEqual((events,count),([],0))
+        result,events,count=self.replay(trace,overlap=12,step=12)
+        self.assertIn('未退出',result)
+        self.assertEqual((events,count),([],0))
+
+    def test_long_loading_has_a_limit(self):
+        trace=[(10,classify(TITLE))]*3+[(10,Cue('loading'))]*15
+        self.assertEqual(self.replay(trace+[(10,Cue('world'))]*2,step=22)[0],entry.READY)
+        result,events,_=self.replay(trace+[(10,Cue('loading'))]*48,step=22)
+        self.assertIn('超时',result)
+        self.assertEqual(events,[(10,(642,575))])
 
     def test_auto_restart_and_auth(self):
         trace=[(10,classify(UPDATE))]*4+[(0,None)]*2+[(11,Cue('auth'))]*2

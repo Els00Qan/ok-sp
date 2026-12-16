@@ -17,12 +17,50 @@ def hud_scores(img):
     return np.array([cv2.matchTemplate(r,ANCHORS[k],cv2.TM_CCOEFF_NORMED).max()
                      for k,r in zip(('guard','dash','e','q','hp','task'),rois)],dtype='f')
 
+def defense_keys(img):
+    """Verify both the action label and its binding on the combat HUD."""
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
+    roi=g[330:477,1110:]
+    keys={}
+    for name,move,key in (('guard','guard','鼠标右键'),('dash','dodge','Shift')):
+        t=ANCHORS[name]
+        _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
+        if score<.58:continue
+        h,w=t.shape
+        patch=roi[y:y+h,x:x+w]
+        if (cv2.matchTemplate(patch[:,:28],t[:,:28],cv2.TM_CCOEFF_NORMED)[0,0]>.58 and
+                cv2.matchTemplate(patch[:,30:],t[:,30:],cv2.TM_CCOEFF_NORMED)[0,0]>.65):
+            keys[move]=key
+    return keys
+
+def defense_prompt(img):
+    """The transient key and caption are stacked below the player at 720p.
+    The legend on the right is always present and cannot trigger an action.
+    """
+    center=img[449:508,604:676]
+    g=cv2.cvtColor(center,cv2.COLOR_BGR2GRAY) if center.ndim==3 else center
+    matches=[]
+    for move in ('guard','dodge'):
+        # Match the growing keycap and its caption at the same animation scale.
+        for icon,text in zip(ANCHORS['key_'+move],ANCHORS['text_'+move]):
+            h,w=icon.shape
+            _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(g[:34],icon,cv2.TM_CCOEFF_NORMED))
+            if score<.72 or g[y:y+h,x:x+w].std()<18:continue
+            cx=x+w//2
+            if abs(cx-36)>12:continue
+            label=g[y+20:y+37,cx-13:cx+13]
+            if cv2.matchTemplate(label,text,cv2.TM_CCOEFF_NORMED).max()>=.53:
+                matches.append((move,(604+cx,449+y+h//2)))
+                break
+    return matches[0] if len(matches)==1 else ('',())
+
+
 def active(img):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
     guard,dash,e,q,hp,task=hud_scores(gray)
     # The simplified HUD dims skills while the preset combo is playing.
     if hp>.70 and max(guard,dash)>.49:
-        label=cv2.matchTemplate(gray[310:367,1110:1260],SIMPLE_HUD,cv2.TM_CCOEFF_NORMED).max()
+        label=cv2.matchTemplate(gray[310:388,1110:1260],SIMPLE_HUD,cv2.TM_CCOEFF_NORMED).max()
         if label>.70 and (min(guard,dash)>.46 or
                 cv2.matchTemplate(gray[140:215,:235],SIMPLE_TRAINING,cv2.TM_CCOEFF_NORMED).max()>.68):
             return True
@@ -103,6 +141,8 @@ class Guard:
         self.pending=None
         self.latched=''
         self.last_seen=0
+        self.prompt=''
+        self.prompt_seen=0
 
     def is_red(self,f):
         return bool(f[3]>.21 and f[4]>.52 and predict(f,self.red_model)>=.53)
@@ -121,11 +161,27 @@ class Guard:
             return 'guard',xy
         return '',()
 
-    def observe(self,img,now,delay_ms=200):
+    def observe(self,img,now,delay_ms=200,*,prompts_only=False):
         """Return status, point and a one-shot action. Never sleep on a pending dodge."""
         if not active(img):
-            self.reset()
+            # A single obscured HUD frame must not re-arm a held prompt.
+            self.pending=None
+            self.previous=None
+            self.latched=''
             return None
+        move,xy=defense_prompt(img)
+        if move:
+            fire=move!=self.prompt or now-self.prompt_seen>.30
+            self.prompt=move
+            self.prompt_seen=now
+            self.pending=None
+            self.ready=now+.45
+            title='按键提示 · 右键化解' if move=='guard' else '按键提示 · Shift 闪避'
+            return title,tuple(i*2 for i in xy),move if fire else ''
+        if prompts_only:
+            self.pending=None
+            return '战斗中',(),''
+        # Standalone assists can still run in classic mode without a QTE.
         if self.previous is not None and now-self.previous>.24:
             self.pending=None
         self.previous=now
@@ -133,7 +189,7 @@ class Guard:
             due,point=self.pending
             if now<due:return '红光 · 等待闪避',point,''
             self.pending=None
-            if now-due<=.14:
+            if now-due<=.14 and 'dodge' in defense_keys(img):
                 return '红光 · 闪避',point,'dodge'
             return '战斗中',(),''
         kind,xy=self.cue(img)
@@ -144,6 +200,9 @@ class Guard:
         fire=kind!=self.latched and now>=self.ready
         self.latched=kind
         self.last_seen=now
+        if fire and kind not in defense_keys(img):
+            self.latched=''
+            return '战斗中',(),''
         if fire:
             self.ready=now+.88
             if kind=='dodge' and delay_ms>0:

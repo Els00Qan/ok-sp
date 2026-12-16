@@ -1,13 +1,14 @@
 """Silver Palace window backend for Qian0318/sp-auto-coffee (MIT, spcoffee/LICENSE)."""
 import logging,threading,time
 from pathlib import Path
-from screen import Capture,w,locate,read_only,is_game,cv2,win32api,win32process,win32con
-from actions import down,perform,background_input,send
-from viewport import Viewport, task_frame
+from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con
+from actions import InputAttempt,down,perform,background_input,send
+from vine_entry import marker,world
+from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
-from affairs import Affairs,CafeBot
+from affairs import Affairs,CafeBot,CoffeeInputBusy
 from race import Race,RacePlan
-from vine import Vine,VinePlan
+from vine import Vine,VinePlan,delayed_click_check,RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE
 from spcoffee import coffee_bot as core
 from PySide6.QtCore import QObject,Signal
 import pythoncom
@@ -20,6 +21,12 @@ class CoffeeLog(logging.Handler):
         self.notify=notify
     def emit(self,record):
         self.notify(record.getMessage().replace('Esc','F8')[:95])
+
+def stop_requested(stop):
+    # Remember a short F8 press even if it ends before the UI gets the result.
+    if down(0x77):stop.set()
+    return stop.is_set()
+
 
 class Bridge:
     def __init__(self,h,config,stop,background,preview):
@@ -36,35 +43,51 @@ class Bridge:
         self.owner=win32process.GetWindowThreadProcessId(h)
         self.dims=None
         self.last_frame=None
+        self.last_background=None
         self.payment_check=None
+        self.vine_report=None
         self.bg_clicked=False
         self.coffee_click=False
+        self.card_retry=None  # Optional predicate for a late card toggle.
 
     def valid(self):
-        return (not self.stop.is_set() and not down(0x77)
+        return (not stop_requested(self.stop)
                 and (not self.deadline or time.monotonic()<self.deadline))
 
-    def check(self):
-        if not self.valid() or not is_game(self.h) or self.owner!=win32process.GetWindowThreadProcessId(self.h):
+    def window_background(self):
+        if stop_requested(self.stop):
             raise core.AbortRequested('事务已停止')
-        if self.deadline and time.monotonic()>self.deadline:
+        if self.deadline and time.monotonic()>=self.deadline:
             raise core.AbortRequested('本次事务超时，已停止')
-        bg=w.GetForegroundWindow()!=self.h
+        if w.IsIconic(self.h):raise core.AbortRequested('游戏已最小化，已暂停事务')
+        if not is_game(self.h) or self.owner!=win32process.GetWindowThreadProcessId(self.h):
+            raise core.AbortRequested('游戏窗口已关闭或更换，已停止事务')
+        return w.GetForegroundWindow()!=self.h
+
+    def check(self):
+        bg=self.window_background()
         if bg and not self.background:
-            raise core.AbortRequested('游戏已切出，事务停止')
+            if self.vine_report is None:raise core.AbortRequested('游戏已切出，事务停止')
+            self.vine_report('仅前台交互 · 等待切回游戏，F8 可停止')
+            self.last_background=True
+            while bg:
+                if self.stop.wait(.12):raise core.AbortRequested('事务已停止')
+                bg=self.window_background()
         if self.held is not None and self.held!=bg:
             raise core.AbortRequested('长按期间窗口焦点变化，已松开空格')
         return bg
 
     def raw(self):
-        self.check()
+        bg=self.check()
         img=self.cam.grab(self.h)
         layout=Viewport.detect(img)
         if self.dims is not None and layout!=self.dims:
             raise core.AbortRequested('游戏画面布局变化，请重新启动事务')
         self.dims=layout
         img=layout.frame(img)
-        if self.cursor_sync:self.last_frame=img
+        if self.cursor_sync or self.vine_report is not None:
+            self.last_frame=img
+            self.last_background=bg
         if time.monotonic()>=self.next_preview:
             pic=cv2.resize(img,(640,360),interpolation=cv2.INTER_AREA)
             pic[337:,:139]=0
@@ -84,54 +107,224 @@ class Bridge:
             out.append(cv2.resize(box,(r.w,r.h),interpolation=cv2.INTER_AREA))
         return tuple(out)
 
-    def click(self,point):
+    def click(self,point,*,retry_check=None,entry_check=None):
         x,y=point
         pixel=(round(x*2560/self.config.baseline[0]),round(y*1440/self.config.baseline[1]))
-        bg=self.check()
-        self.bg_clicked |= bg
-        method=background_input if bg else perform
-        since=time.monotonic()
-        def refreshed():
-            if time.monotonic()-since<.7:return True
-            before=self.last_frame
-            self.check()
-            after=self.raw()
-            if before is None or before.shape!=after.shape:return False
-            a,b=(task_frame(pic) for pic in (before,after))
-            if self.payment_check is not None and not self.payment_check(b):return False
-            from vine import stage,gray,lifted,read_hand
-            ga,gb=gray(a),gray(b)
-            from vine_entry import entrance
-            page=stage(ga)
-            if pixel==(1280,1292) and page in ('interlude','begin','win'):
-                from vine import same_round_prompt
-                return same_round_prompt(ga,gb)
-            if (page or entrance(ga))!=(stage(gb) or entrance(gb)):return False
-            if pixel==(1604,1292) and page=='shop':
-                from vine import same_shop_next
-                return same_shop_next(ga,gb)
-            if pixel==(2236,1320) and page=='start':
-                from vine import same_start_target
-                return same_start_target(ga,gb)
-            if page=='table':
-                if lifted(ga)!=lifted(gb):return False
-                if read_hand(a,allow_selected=True)!=read_hand(b,allow_selected=True):return False
-            x0,y0=pixel[0]//2,pixel[1]//2
-            crop=(slice(max(0,y0-18),y0+18),slice(max(0,x0-45),x0+45))
-            return cv2.absdiff(ga[crop],gb[crop]).mean()<14
-        opts=dict(background=self.background,cursor_sync=self.cursor_sync,refresh=refreshed,
-                  coffee_click=self.coffee_click)
-        if not method(self.h,'click',Seen('事务','click',pixel),opts,self.valid,self.dims):
-            raise core.AbortRequested('点击条件变化，已暂停事务')
+        result=self._input('click',pixel,retry_check=retry_check,entry_check=entry_check)
         self.stop.wait(.100 if self.coffee_click else .05)
+        return result
 
     def interact(self,move='F'):
         if move not in ('F','near','menu'):
             raise ValueError('未知交互')
-        method=background_input if self.check() else perform
-        opts=dict(background=self.background,vine_entry=move=='menu')
-        if not method(self.h,move,Seen('事务',move),opts,self.valid,self.dims):
-            raise core.AbortRequested('交互中止')
+        self._input(move)
+
+    def _entry_ready(self,pixel,entry_check,end,*,sample=.18):
+        """Wait for idle before a refused coffee click, never repeat a sent press here."""
+        height,width=physical_shape(self.dims)
+        point=client_point(self.dims,pixel)
+        previous=None
+        probe_at=time.monotonic()+.8
+        notice_at=probe_at+4
+        while time.monotonic()<end:
+            bg=self.check()
+            old=w.GetCursorPos()
+            if self.stop.wait(sample):raise core.AbortRequested('事务已停止')
+            if w.GetClientRect(self.h)!=(0,0,width,height):
+                raise core.AbortRequested('游戏窗口尺寸变化，已停止事务')
+            if (self.check()!=bg or old!=w.GetCursorPos()
+                    or any(down(k) for k in (1,2,4,5,6,9,17,18,32,70,91,92))
+                    or (not bg and w.WindowFromPoint(w.ClientToScreen(self.h,point))!=self.h)):
+                previous=None
+                # The game can still accept the original message while the user
+                # moves the cursor. Observe progress without moving it back.
+                now=time.monotonic()
+                if now>=probe_at:
+                    probe_at=now+.8
+                    try:
+                        if not entry_check():return None
+                    except (StaleFrame,CaptureUnavailable):
+                        continue
+                if now>=notice_at:
+                    notice_at=now+5
+                    core.log.info('点击复核 · 等待鼠标空闲或窗口恢复，仍在识别画面，F8 可停止')
+                continue
+            try:
+                if not entry_check():return None
+            except (StaleFrame,CaptureUnavailable):
+                previous=None
+                continue
+            if self.check()!=bg or old!=w.GetCursorPos():
+                previous=None
+                continue
+            if time.monotonic()>=end:break
+            if previous==(bg,old):return bg
+            previous=(bg,old)
+        raise CoffeeInputBusy('咖啡点击位置仍被遮挡或输入忙，未点击')
+
+    def _input(self,move,pixel=(),*,retry_check=None,entry_check=None):
+        bg=self.check()
+        # Only one verified entry or ingredient retry may borrow the cursor.
+        # A later input, especially a reward action, never inherits permission.
+        coffee_retry=self.coffee_click and move=='click' and retry_check is not None
+        entry=self.coffee_click and move=='click' and entry_check is not None
+        recoveries=0
+        interrupted_moves=0
+        recovery_end=None
+        notice_at=0.
+        since=time.monotonic()
+        # Always compare to the frame that authorized the action. A fresh
+        # capture updates last_frame, including while waiting for mouse idle.
+        before=self.last_frame
+        vine=self.vine_report is not None
+        issue=''
+        skip_retry=False
+        recovering=False
+        def refreshed(switched=False):
+            nonlocal issue,skip_retry,recovering
+            if coffee_retry:
+                # User activity may have delayed us while the first click took effect.
+                try:skip_retry=not retry_check()
+                except (StaleFrame,CaptureUnavailable):skip_retry=True
+                return not skip_retry
+            if not switched and time.monotonic()-since<.7 and not self.card_retry:return True
+            if before is None:
+                issue='缺少点击前的画面'
+                return False
+            a=task_frame(before)
+            # Only the original click may be sent. A delayed retry compares
+            # two fresh frames to its original authorization, never each other.
+            checks=(0,.12,.18,.24)
+            if vine and self.payment_check is None and not recovering:
+                checks+=(RECHECK_DELAY,.12,.18,.24)
+            hits=0
+            for delay in checks:
+                if delay==RECHECK_DELAY:
+                    recovering=True
+                    self.vine_report(RECHECK_NOTE)
+                if delay and self.stop.wait(delay):raise core.AbortRequested('事务已停止')
+                if self.check()!=bg:
+                    attempt.switched=True
+                    issue='' if vine else '游戏前后台切换'
+                    return False
+                try:after=self.raw()
+                except StaleFrame:
+                    issue='游戏画面未刷新'
+                    hits=0
+                    continue
+                if before.shape!=after.shape:
+                    issue='游戏画面尺寸变化'
+                    return False
+                b=task_frame(after)
+                if self.payment_check is not None and not self.payment_check(b):
+                    issue='领奖账单变化或未能核实'
+                    return False
+                # The first toggle may have arrived while waiting for the
+                # mouse. Suppress the click and let Vine verify two frames.
+                if self.card_retry and self.card_retry(b):
+                    skip_retry=True
+                    return False
+                if move=='click':
+                    issue,retry=delayed_click_check(a,b,pixel)
+                else:
+                    g=cv2.cvtColor(b,cv2.COLOR_BGR2GRAY)
+                    ok=world(g) if move=='menu' else marker(g)==('close' if move=='F' else 'near')
+                    issue,retry=('' if ok else '牌桌入口状态变化'),True
+                if not issue:
+                    if not (recovering or switched):return True
+                    hits+=1
+                    if hits>=2:
+                        self.vine_report(RESUME_NOTE)
+                        return True
+                    issue='等待第二帧核实'
+                    continue
+                hits=0
+                if not retry or self.payment_check is not None:return False
+            return False
+        seen=Seen('事务',move,pixel)
+        opts=dict(background=self.background,cursor_sync=self.cursor_sync or coffee_retry,
+                  refresh=refreshed,coffee_retry=coffee_retry,
+                  coffee_click=self.coffee_click,card_retry=bool(self.card_retry),vine_entry=move=='menu')
+        switching=vine and self.last_background is not None and self.last_background!=bg
+        notified=False
+        while True:
+            attempt=InputAttempt()
+            if vine or entry:opts['attempt']=attempt
+            if switching:
+                if not notified:
+                    self.vine_report('识别复核 · 前后台切换，等待画面稳定后继续')
+                    notified=True
+                if self.stop.wait(.15):raise core.AbortRequested('事务已停止')
+                bg=self.check()
+                if not bg and any(down(k) for k in (1,2,9,17,18,91,92)):continue
+                if not refreshed(switched=True):
+                    if skip_retry:return
+                    if attempt.switched:continue
+                    break
+            if pixel:self.bg_clicked |= bg
+            method=background_input if bg else perform
+            if method(self.h,move,seen,opts,self.valid,self.dims):return
+            if skip_retry:return False
+            if issue:break
+            current=self.check()
+            if entry:
+                height,width=physical_shape(self.dims)
+                if w.GetClientRect(self.h)!=(0,0,width,height):
+                    raise core.AbortRequested('游戏窗口尺寸变化，已停止事务')
+                if attempt.pressed:return False
+                if bg and coffee_retry and not attempt.switched and current==bg and not attempt.cursor_busy:
+                    issue='补点时窗口或输入状态变化，未按下鼠标'
+                    break
+                now=time.monotonic()
+                if recovery_end is None:recovery_end=now+30
+                sample=.18
+                if attempt.cursor_busy:
+                    # A busy check before SetCursorPos costs time, not a move or press.
+                    # Keep a single deadline across short idle gaps. If the user took
+                    # back the cursor, wait longer and cap actual repositioning.
+                    if attempt.cursor_moved:interrupted_moves+=1
+                    if interrupted_moves>=3:
+                        mode='后台' if bg else '前台'
+                        raise CoffeeInputBusy(f'{mode}点击暂停 · 鼠标或按键持续被占用，未补点 · 位置 {pixel}')
+                    sample=(.12,.30,.50)[interrupted_moves]
+                    if now>=notice_at or attempt.cursor_moved:
+                        phase='定位后' if attempt.cursor_moved else '定位前'
+                        core.log.info('点击复核 · %s%s，尚未按下，等待空闲后重新核对目标',phase,attempt.cursor_busy)
+                        notice_at=now+3
+                else:
+                    if recoveries>=2:
+                        issue='点击持续被打断，未按下鼠标'
+                        break
+                    recoveries+=1
+                bg=self._entry_ready(pixel,entry_check,recovery_end,sample=sample)
+                if bg is None:return False
+                continue
+            if vine and not bg and not current and not attempt.switched and not attempt.pressed:
+                # The foreground overlay may cover the cursor just before focus transfers.
+                if self.stop.wait(.12):raise core.AbortRequested('事务已停止')
+                current=self.check()
+            waited_for_focus=not self.background and self.last_background is True
+            if vine and (attempt.switched or current!=bg or waited_for_focus):
+                if attempt.pressed:
+                    # The backend released in finally. Let the caller check the
+                    # result, even if focus changed before the release.
+                    height,width=physical_shape(self.dims)
+                    if w.GetClientRect(self.h)!=(0,0,width,height):
+                        raise core.AbortRequested('游戏窗口尺寸变化，已停止事务')
+                    self.vine_report('识别复核 · 切窗前已按下，核对结果，不重复操作')
+                    return
+                switching=True
+                continue
+            if not pixel:raise core.AbortRequested('交互中止')
+            height,width=physical_shape(self.dims)
+            if current!=bg:issue='游戏前后台切换'
+            elif w.GetClientRect(self.h)!=(0,0,width,height):issue='游戏窗口尺寸变化'
+            else:issue='点击时窗口或输入状态变化'
+            break
+        mode='后台' if bg else '前台'
+        issue=issue or '窗口或输入状态变化'
+        detail=f'{mode}点击暂停 · {issue} · 位置 {pixel} · 等待 {time.monotonic()-since:.2f} 秒'
+        raise core.AbortRequested(detail)
 
     def key_down(self,key):
         if key.lower()!='space' or self.held is not None:
@@ -195,7 +388,7 @@ class Coffee(QObject):
         # Only the embedded coffee engine uses this callback. Standalone
         # spcoffee keeps its own hotkey when run without OK-SP.
         original_stop=core.esc_pressed
-        core.esc_pressed=lambda: self.stop.is_set() or down(0x77)
+        core.esc_pressed=lambda: stop_requested(self.stop)
         core.log.addHandler(handler)
         core.log.setLevel(logging.INFO)
         message='事务已停止'
@@ -218,9 +411,9 @@ class Coffee(QObject):
                 return
             # Only the coffee paths use the slower click cadence.
             bridge.coffee_click=True
-            bot=CafeBot(cfg)
+            bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.exact_ten else None)
             bot.screen=bot.input=bridge
-            message=Affairs(bridge,bot,self.event.emit,plan,Vision() if plan else None).run()
+            message=Affairs(bridge,bot,self.event.emit,plan,Vision()).run()
         except core.BotError as exc:
             message=str(exc).replace('Esc','F8')
         except Exception as exc:

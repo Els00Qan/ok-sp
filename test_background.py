@@ -10,7 +10,7 @@ class Background(unittest.TestCase):
         events=[]
         def listener(h,msg,wp,lp):
             if msg in (wc.WM_ACTIVATE,wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP,
-                       wc.WM_RBUTTONDOWN,wc.WM_RBUTTONUP):
+                       wc.WM_RBUTTONDOWN,wc.WM_RBUTTONUP,wc.WM_MBUTTONDOWN,wc.WM_MBUTTONUP):
                 events.append((msg,wp,lp & 0xffffffff))
                 return 0
             return w.DefWindowProc(h,msg,wp,lp)
@@ -67,7 +67,7 @@ class Background(unittest.TestCase):
                     self.assertTrue(op('guard',cfg))
                     self.assertTrue(op('dodge',cfg))
                     self.assertEqual([m for m,_,_ in events[n:]],
-                                     [wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_RBUTTONDOWN,
+                                     [wc.WM_MBUTTONDOWN,wc.WM_MBUTTONUP,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_RBUTTONDOWN,
                                       wc.WM_RBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP])
                     self.assertEqual(events[-2][1],wc.VK_SHIFT)
                     self.assertIsNone(attack.posted)
@@ -91,6 +91,7 @@ class Background(unittest.TestCase):
             attack=BasicAttack()
             def hold():return attack.update(10,True,lambda:True,(720,1280),cfg)
             for stop in ('focus','minimized','F8','new owner'):
+                attack.end_battle()
                 self.assertFalse(hold())
                 self.assertTrue(hold())
                 if stop=='focus':win.GetForegroundWindow.return_value=10
@@ -101,12 +102,49 @@ class Background(unittest.TestCase):
                 self.assertIsNone(attack.posted)
                 if stop!='new owner':self.assertFalse(hold())
                 self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
-                                 [513] if stop=='new owner' else [513,514])
+                                 [519,520,513] if stop=='new owner' else [519,520,513,514])
                 win.PostMessage.reset_mock()
                 key.return_value=False
                 win.GetForegroundWindow.return_value=30
                 win.IsIconic.return_value=False
             physical.assert_not_called()
+
+    def test_lock_once_per_fight_and_keep_hold_through_prompts(self):
+        with (patch('actions.w') as win,patch('actions.send') as send,
+              patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(1,2))):
+            win.GetForegroundWindow.return_value=win.WindowFromPoint.return_value=10
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            attack=BasicAttack()
+            def frame():return attack.update(10,False,lambda:True,(720,1280))
+            self.assertFalse(frame())
+            send.assert_not_called()
+            self.assertTrue(frame())
+            with patch.object(win,'GetCursorInfo',return_value=(0,0,(0,0))):
+                def sustain():return attack.sustain(10,False,lambda:True,(720,1280),{})
+                self.assertTrue(sustain())
+                attack.last_combat-=6
+                self.assertFalse(sustain())
+            for move in ('guard','dodge'):
+                self.assertTrue(frame())
+                self.assertTrue(perform(10,move,Seen('提示',move,()),{},lambda:True,(720,1280)))
+            self.assertEqual([c.args for c in send.call_args_list],
+                [('lock_on',False),('lock_on',True),('attack',False),('guard',False),
+                 ('guard',True),('dodge',False),('dodge',True)])
+            win.GetForegroundWindow.return_value=20
+            attack.watch()
+            send.assert_called_with('attack',True)
+            win.GetForegroundWindow.return_value=10
+            frame()
+            frame()
+            self.assertEqual(sum(c.args==('lock_on',False) for c in send.call_args_list),1)
+            attack.end_battle()
+            frame()
+            frame()
+            attack.end_battle()
+            self.assertEqual(sum(c.args==('lock_on',False) for c in send.call_args_list),2)
+            send.assert_called_with('attack',True)
 
     def test_cursor_returns_to_original_location(self):
         from actions import cursor_message
@@ -140,6 +178,12 @@ class Background(unittest.TestCase):
             waits=[call.args[0] for call in delay.call_args_list]
             self.assertAlmostEqual(waits[0],.03)
             self.assertAlmostEqual(sum(waits),.10)
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
+            move.reset_mock()
+            delay.reset_mock()
+            win.GetCursorPos.side_effect=[old,old,old,goal,goal]
+            self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None,card_retry=True))
+            self.assertAlmostEqual(sum(c.args[0] for c in delay.call_args_list),.18)
             self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
             win.GetCursorPos.side_effect=[old,old]
             move.reset_mock()

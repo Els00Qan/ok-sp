@@ -1964,12 +1964,9 @@ class CoffeeBot:
                         clicked_indices.update(
                             match.candidate_index for match in clickable
                         )
-                        if self._wait_for_target_markers(
-                            observation.target_matches,
-                            config.marker_settings.click_confirm_timeout_seconds,
-                        ):
+                        if self._confirm_selection(observation, clickable):
                             log.info(
-                                "%s 的目标标记已点亮（快速轮询），立即推进。",
+                                "%s 的目标标记已点亮，立即推进。",
                                 detected.name,
                             )
                             self._advance(detected)
@@ -2025,16 +2022,25 @@ class CoffeeBot:
                 match.candidate.click,
             )
             self.input.click(match.candidate.click)
-        log.info(
-            "已发送点击，等待选中标记点亮；本次步骤内不会重复点击同一候选。"
+        log.info("已发送点击，等待选中标记点亮。")
+
+    def _confirm_selection(
+        self, order: Observation, clicked: tuple[TargetMatch, ...]
+    ) -> bool:
+        """Confirm the current order before advancing to the next step."""
+        return self._wait_for_target_markers(
+            order.target_matches,
+            self.config.marker_settings.click_confirm_timeout_seconds,
         )
 
     def _wait_for_target_markers(
         self,
         matches: tuple[TargetMatch, ...],
         timeout_seconds: float,
+        *,
+        poll_interval_seconds: float = 0.0,
     ) -> bool:
-        """点击后只轮询目标标记区域；全部点亮时立即返回。"""
+        """点击后只轮询目标标记区域，全部点亮时立即返回。"""
 
         assert self.screen is not None
         if not matches:
@@ -2059,8 +2065,11 @@ class CoffeeBot:
                     break
             if all_lit:
                 return True
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return False
+            if poll_interval_seconds > 0:
+                time.sleep(min(poll_interval_seconds, remaining))
 
     def _run_hold_step(
         self,

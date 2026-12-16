@@ -18,9 +18,11 @@ The stable HTTP installer is also available as `ok-sp-vVERSION.exe` on [Baidu](h
 
 ## Check the window preview
 
-1. Open **窗口采集** (window capture). Use the default key bindings and a window of at least 1280 × 720, preferably 16∶9 or 16∶10.
+1. Open **窗口采集** (window capture). Use the default key bindings and a 16∶9 game window of at least 1280 × 720.
 2. Select **仅识别一次** to check recognition once. Check the controls at both edges of the preview before continuing.
 3. Select a task name to inspect its settings. During a task, **F8** pauses or stops it. Esc stays assigned to the game.
+
+**Before running daily tasks**, check 按预算清体力 (spend stamina). It is off by default and remembers your last choice. When enabled, it uses whole runs up to a default limit of 210 stamina. To collect rewards only, turn off stamina spending and both activity options for coffee and green consumables.
 
 ![Daily task list, stamina budget and reward settings](../images/daily.png)
 

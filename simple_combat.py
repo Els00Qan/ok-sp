@@ -8,7 +8,7 @@ from vision import Seen
 with np.load(Path(__file__).with_name('simple_hud.npz'),allow_pickle=False) as src:
     T={k:src[k] for k in src}
 NAMES=('操作模式','辅助化解','进攻辅助','自动释放处决','自动释放大招','自动释放切人')
-VERIFIED='简化模式已确认 · 辅助化解关 · 进攻与自动释放开'
+VERIFIED='简化模式已确认 · 辅助化解开 · 进攻与自动释放开'
 
 
 def find(g,name,x,y,dx=5,dy=5,threshold=.76,contrast=.34):
@@ -24,11 +24,25 @@ def find(g,name,x,y,dx=5,dy=5,threshold=.76,contrast=.34):
     return 0
 
 
+def menu_gear(g):
+    # A centred 16:10 menu can shift both top decorations together.
+    title=find(g,'menu',238,202,dx=16,dy=55)
+    gear=find(g,'gear',1039,217,dx=16,dy=55)
+    if not title or not gear or abs(gear-title-15)>6:return 0
+    return gear
+
+
+def combat_tab(g,name):
+    # The number of tabs changes between the world and an instance.
+    matches=[x for x in (795,726) if find(g,name,x,43)]
+    return matches[0] if len(matches)==1 else 0
+
+
 def page(g):
     if find(g,'config',50,43) and find(g,'close',1230,42):
-        if find(g,'combat',91,51) and find(g,'tab_on',795,43):return 'combat'
-        if find(g,'tab',795,43):return 'settings'
-    if find(g,'menu',238,202) and find(g,'gear',1039,217):return 'menu'
+        if find(g,'combat',91,51) and combat_tab(g,'tab_on'):return 'combat'
+        if combat_tab(g,'tab'):return 'settings'
+    if menu_gear(g):return 'menu'
     if find(g,'esc',1225,69,threshold=.69) and find(g,'f1',889,69,threshold=.67):return 'world'
     return ''
 
@@ -66,33 +80,37 @@ def inspect_settings(g):
         if find(g,'shut',1221,y):return Step('展开操作模式','click',1087,y)
         return None
     if not find(g,'shut',1221,y):return None
-    if y>319:return Step('下滚检查自动释放切人','scroll_down',686,412)
-    rows=[row_y(g,i) for i in range(1,6)]
+    # Handle an already open dropdown before scrolling. At the top of
+    # the list the last row is still below the bottom of the viewport.
+    rows=[row_y(g,i) for i in range(1,6) if y+65*i<=643]
     if any(abs(r-y-65*i)>4 for i,r in enumerate(rows,1)):return None
-    # The game handles offense. The assistant reacts to the original warning timing.
     # A dropdown can also open above its row, near the bottom of the list.
     opened=[i for i,r in enumerate(rows,1) if find(g,'open',1221,r)]
     if opened:
         if len(opened)!=1:return None
         idx=opened[0]
         r=rows[idx-1]
-        turn_off=idx==1
-        if not find(g,'on' if turn_off else 'off',1087,r):return None
+        on,off=find(g,'on',1087,r),find(g,'off',1087,r)
+        if bool(on)==bool(off):return None
         for offset in (58,-107):
             up=find(g,'on',1087,r+offset,dy=10,threshold=.76,contrast=.24)
             if not up:continue
             down=find(g,'off',1087,up+49,dy=6,contrast=.24)
-            if down and find(g,'selected',1220,up if turn_off else down,dy=7):
-                if turn_off:return Step('关闭辅助化解','click',1087,down)
-                return Step('开启'+NAMES[idx],'click',1087,up)
+            if not down:continue
+            selected_on=find(g,'selected',1220,up,dy=7)
+            selected_off=find(g,'selected',1220,down,dy=7)
+            if bool(selected_on)!=bool(on) or bool(selected_off)!=bool(off):continue
+            if on:return Step('收起'+NAMES[idx],'click',1087,r)
+            return Step('开启'+NAMES[idx],'click',1087,up)
         return None
+    if y>319 or len(rows)<5:return Step('下滚检查自动释放切人','scroll_down',686,412)
     # Verify defense last so opening its dropdown cannot cover unverified rows.
     for idx in (2,3,4,5,1):
         r=rows[idx-1]
         if not find(g,'shut',1221,r):return None
         on,off=find(g,'on',1087,r),find(g,'off',1087,r)
         if bool(on)==bool(off):return None
-        if bool(on)!=(idx!=1):return Step('展开'+NAMES[idx],'click',1087,r)
+        if not on:return Step('展开'+NAMES[idx],'click',1087,r)
     return Step(VERIFIED,'click',1230,42)
 
 
@@ -124,8 +142,8 @@ class Setup:
             if state=='menu' and find(g,'close',1230,42):return Step('返回大世界','click',1230,42)
             return None
         if state=='world':return Step('打开游戏菜单','menu')
-        if state=='menu':return Step('打开游戏设置','click',1039,217)
-        if state=='settings':return Step('切换战斗设置','click',795,43)
+        if state=='menu':return Step('打开游戏设置','click',1039,menu_gear(g))
+        if state=='settings':return Step('切换战斗设置','click',combat_tab(g,'tab'),43)
         if state=='combat':return inspect_settings(g)
         return None
 

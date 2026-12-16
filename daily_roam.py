@@ -7,7 +7,7 @@ import numpy as np
 import daily_vision as dv
 
 
-TARGETS={'累计消耗150点精力':('energy',150),'累计消耗10点空闲行程':('leisure',10),
+TARGETS={f'累计消耗{dv.ENERGY_TARGET}点精力':('energy',dv.ENERGY_TARGET),'累计消耗10点空闲行程':('leisure',10),
          '使用任意1个消耗品':('item',1),'领取1次房产证券':('estate',1)}
 
 
@@ -55,8 +55,27 @@ def tasks(a,v):
     return parse_rows(nums[0],rows,buttons)
 
 
+def finished_task(img,reader):
+    """Match a completed row before spending any time on optional activities."""
+    if dv.scene(img)!='roam':return None
+    g=dv.gray(img)
+    # A "前往" button occupies the same position as "领取" before completion.
+    scores=cv2.matchTemplate(g[193:575,990:1066],dv.T['roam_claim'],cv2.TM_CCOEFF_NORMED)
+    hits=np.where(scores.max(axis=1)>=.83)[0]
+    if not len(hits):return ()
+    y=int(hits[0])+193+dv.T['roam_claim'].shape[0]//2
+    if not 231<=y<=532 or g[y-13:y+14,1004:1052].mean()<140:return None
+    if not dv.locate(g,'roam_pts',(815,y-23,872,y+24),.80):return None
+    rows=reader.words(img,354,y-48,697,y+48,.78,2.5)
+    names=[s for s,x,v in rows if 12<=y-v<=32 and 362<=x<636]
+    progress=[dv.number(s) for s,x,v in rows if 17<=v-y<=38 and 365<=x<530]
+    if len(names)!=1 or len(progress)!=1:return None
+    if not re.fullmatch(r'进度([1-9]\d{0,2})/\1',progress[0]):return None
+    return names[0],1028,round(y/4)*4
+
+
 def needs_coffee(score,found):
-    return (0<=score<100 and 0<=found.get('energy',-1)<150 and 0<=found.get('leisure',-1)<10)
+    return (0<=score<100 and 0<=found.get('energy',-1)<dv.ENERGY_TARGET and 0<=found.get('leisure',-1)<10)
 
 
 def next_task(route,coffee,item):
@@ -75,12 +94,14 @@ def next_task(route,coffee,item):
         for k,n in page.entries:
             if k in seen and seen[k]!=n:return ''
             seen[k]=n
+        energy=seen.get('energy')
+        if energy is not None and energy>=dv.ENERGY_TARGET:return ''
         if coffee and needs_coffee(score,seen):return 'coffee'
-        if item and page.go:
+        if item and energy is not None and page.go and dict(page.entries).get('item')==0:
             route.note('城中漫游 · 使用任意 1 个消耗品 · 前往背包')
             route.click(*page.go)
             return 'item'
-        if (not coffee or seen.get('energy')==150 or seen.get('leisure')==10) and (
+        if (not coffee or seen.get('leisure')==10) and (
                 not item or seen.get('item')==1):return ''
         if page.position==previous:
             if direction=='scroll_down':break

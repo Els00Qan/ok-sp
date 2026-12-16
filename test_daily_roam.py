@@ -22,6 +22,28 @@ class Roam(unittest.TestCase):
         self.assertFalse(roam.parse_rows(80,rows,[('前往',1028,358)]).go)
         self.assertFalse(roam.parse_rows(80,rows[:3]+rows[4:],[]).go)
 
+    def test_collect_only_ready_activity_rows(self):
+        a=np.zeros((720,1280,3),np.uint8)
+        for key in ('roam','todo','levels','roam_pts','roam_claim'):
+            x,y=dv.T['xy_'+key]
+            t=dv.T[key]
+            h,w=t.shape
+            a[y:y+h,x:x+w]=t[:,:,None]
+        reader=Mock()
+        reader.words.return_value=[('登录游戏',397,223),('进度1/1',408,271)]
+        self.assertEqual(roam.finished_task(a,reader),('登录游戏',1028,244))
+        for val in ('进度0/1','进度120/150','1/1'):
+            reader.words.return_value=[('登录游戏',397,223),(val,408,271)]
+            self.assertIsNone(roam.finished_task(a,reader))
+        a[224:270,990:1066]=0
+        self.assertEqual(roam.finished_task(a,reader),())
+
+    def test_collect_completed_tasks_before_gifts(self):
+        r=Mock()
+        r.stable.side_effect=[('登录游戏',1028,244),(),(20,219,459),True,'complete']
+        self.assertTrue(Route.collect_tiers(r))
+        self.assertEqual(r.click.call_args_list,[call(1028,244),call(219,459)])
+
     def test_guard_conditions(self):
         for score,energy,leisure,expected in ((0,0,0,True),(99,149,9,True),(100,0,0,False),
                 (240,0,0,False),(80,150,0,False),(60,0,10,False),(-1,0,0,False)):
@@ -39,15 +61,35 @@ class Roam(unittest.TestCase):
     def test_priority_and_finish_even_below_100(self):
         plan=dv.Plan(estate=True,budget=60)
         r=Mock(plan=plan,free=0,book=Ledger(plan))
-        r.gifts.return_value=False
+        r.page.return_value='world'
         r.select.return_value=False
         Route.execute(r)
         self.assertEqual([c[0] for c in r.method_calls if c[0] not in ('page','setup')],
-                         ['gifts','estate','select','gifts','battle_pass','stages','attack.release','cam.close'])
-        self.assertEqual(r.gifts.call_args_list,[call(supplement=False),call()])
+                         ['select','estate','gifts','battle_pass','stages','attack.release','cam.close'])
+        r.gifts.assert_called_once_with()
+
+    def test_no_optional_spending_after_training_target(self):
+        for spent in (150,180,210):
+            plan=dv.Plan(budget=210)
+            r=Mock(plan=plan,book=Ledger(plan))
+            r.book.confirmed=spent
+            r.collect_tiers.return_value=False
+            with patch.object(roam,'next_task') as optional:
+                Route.gifts(r)
+                optional.assert_not_called()
+            r.collect_tiers.assert_called_once()
+            r.home.assert_called_once()
+
+    def test_food_also_requires_verified_energy_shortfall(self):
+        for energy,expect in ((150,''),(None,''),(120,'item')):
+            entries=(('item',0),) if energy is None else (('item',0),('energy',energy))
+            r=Mock()
+            r.stable.return_value=roam.Tasks(80,entries,(1028,360),('a',))
+            self.assertEqual(roam.next_task(r,True,True),expect)
+            self.assertEqual(r.click.called,expect=='item')
 
     def test_checked_100_no_extra(self):
-        r=Mock(plan=dv.Plan())
+        r=Mock(plan=dv.Plan(),book=Ledger(dv.Plan()))
         r.collect_tiers.return_value=True
         with patch('daily_roam.run_coffee') as coffee,patch('daily_roam.use_food') as food:
             self.assertTrue(Route.gifts(r))
@@ -58,12 +100,12 @@ class Roam(unittest.TestCase):
     def test_once_each_and_recheck(self):
         r=Mock(plan=dv.Plan(),book=Ledger(dv.Plan()))
         r.collect_tiers.return_value=False
-        with patch('daily_roam.next_task',side_effect=['coffee','item','']) as next_task, \
+        with patch('daily_roam.next_task',side_effect=['coffee','item']) as next_task, \
              patch('daily_roam.run_coffee',return_value=10) as coffee,patch('daily_roam.use_food') as food:
             self.assertFalse(Route.gifts(r))
             coffee.assert_called_once()
             food.assert_called_once()
-            self.assertEqual(next_task.call_args_list,[call(r,True,True),call(r,False,True),call(r,False,False)])
+            self.assertEqual(next_task.call_args_list,[call(r,True,True),call(r,False,True)])
             self.assertEqual(r.collect_tiers.call_count,3)
             self.assertEqual((r.book.leisure,r.book.confirmed),(10,0))
 

@@ -2,6 +2,7 @@ from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame
 from vision import Vision,Seen
 from viewport import Viewport, task_frame
 from combat import Guard
+from daily_vision import navigation, weekly_complete
 from hotel import Hotel, room
 from hotel_route import roster
 from quest import Quest, LABELS, MOVES
@@ -83,7 +84,7 @@ class Worker(QObject):
         if setup.ready:
             self.checked=h
             self.preparing=False
-            message='已关闭游戏辅助化解，简化进攻已开启 · '+('战斗时长按普攻' if self.live else '按 F8 启动助手')
+            message='已开启游戏辅助化解，简化进攻已开启 · '+('战斗时长按普攻' if self.live else '按 F8 启动助手')
             self.status.emit(message)
             self.event.emit(message)
             return
@@ -232,7 +233,8 @@ class Worker(QObject):
                         # Explicit, one-shot OCR. Exclude the UID strip, never log the text.
                         rows=vision.words(small,0,0,1280,673,.78,1.25)
                         self.ocr_text.emit('  ·  '.join(s for s,_,_ in rows) or '当前画面未识别出文字')
-                    battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0)
+                    battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0,
+                                         prompts_only=cfg.get('auto_combat',False))
                     task_seen=None
                     auto=cfg.get('auto_combat',False)
                     hotel_on=cfg.get('hotel',False)
@@ -265,7 +267,16 @@ class Worker(QObject):
                         else:
                             self.check_combat(setup,cam,h,bg,layout,small,version)
                         continue
-                    basic=bool(auto and (not bg or bg_combat) and battle and battle[0]=='战斗中')
+                    allowed=lambda: not observing and self.live and version==self.version and not self.exit.is_set()
+                    basic=bool(auto and (not bg or bg_combat) and battle)
+                    if not battle and attack.locked:
+                        state=navigation(small)
+                        stage=room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)) if hotel_on else ''
+                        if state=='world' or (stage and stage!='lobby') or weekly_complete(small):
+                            attack.end_battle()
+                        elif (auto and not state and not probe and not observing and CLOCK()-stamp<.16
+                              and attack.sustain(h,bg,allowed,layout,cfg)):
+                            continue
                     if not basic or observing or probe:attack.release()
                     quest_on=cfg.get('quest',False) and not hotel_on
                     controller=quest
@@ -280,12 +291,14 @@ class Worker(QObject):
                             continue
                         # Keep the hotel objective, progress and warning checks even
                         # when the game's simplified rotation handles skills.
-                        basic=basic and seen.action=='attack'
+                        basic=basic and (seen.action=='attack' or
+                                         (attack.held and battle[0].startswith('按键提示')
+                                          and seen.label.endswith(battle[0])))
                         if not basic:attack.release()
                     elif auto and battle:
                         title,point,react=battle
                         quest.interrupt()
-                        seen=Seen('简化模式 · 长按普攻' if basic else title,
+                        seen=Seen('简化模式 · 长按普攻' if title=='战斗中' else title,
                                   react if react and cfg.get(react) else '',point)
                     elif battle:
                         title,point,react=battle
@@ -316,7 +329,6 @@ class Worker(QObject):
                         if prev_task!=current:
                             self.objective.emit(current)
                             prev_task=current
-                    allowed=lambda: not observing and self.live and version==self.version and not self.exit.is_set()
                     mode=("后台" if bg else "前台")+("仅识别" if observing or probe else "运行")
                     self.status.emit(f"{mode} · {cam.method} · {seen.label} / {layout.label}")
                     if probe or stamp>=update:
@@ -348,9 +360,12 @@ class Worker(QObject):
                         continue
                     if basic:
                         gate=Gate()
-                        if CLOCK()-stamp<.16:attack.update(h,bg,allowed,layout,cfg)
-                        else:attack.release()
-                        continue
+                        if CLOCK()-stamp>=.16:
+                            attack.release()
+                            continue
+                        holding=attack.update(h,bg,allowed,layout,cfg)
+                        if seen.action not in ('guard','dodge'):continue
+                        cfg=dict(cfg,holding_attack=holding)
                     if hotel_on:
                         move=seen.action if CLOCK()-stamp<(.16 if battle else .4) else None
                     elif battle:
@@ -363,8 +378,10 @@ class Worker(QObject):
                     dispatch=background_input if bg else perform
                     if bg and move in ('attack','guard','dodge') and not (bg_combat and battle):continue
                     if move and dispatch(h,move,seen,cfg,allowed,layout):
-                        if task_seen:controller.record(seen,CLOCK())
-                        else:gate.record(seen,move,CLOCK())
+                        # Prompt reactions are already debounced by Guard.
+                        if not basic:
+                            if task_seen:controller.record(seen,CLOCK())
+                            else:gate.record(seen,move,CLOCK())
                         name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
                         if move not in MOVES and move!='attack':
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+'    →    '+name)

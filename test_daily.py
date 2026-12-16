@@ -2,8 +2,8 @@
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
-from daily import Daily, Ledger, Route
-from daily_vision import Plan, Bill, GROUPS, ALL_NAMES
+from daily import Daily, Ledger, Route, RewardApproach
+from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
 
 class Budgets(unittest.TestCase):
@@ -12,9 +12,231 @@ class Budgets(unittest.TestCase):
         self.assertEqual(len(set(ALL_NAMES)),26)
         self.assertEqual(Plan().budget,0)
         for p in (dict(name='燃烧实验'),dict(tier=7),dict(budget=-1),dict(budget=270),
-                  dict(budget=40),dict(launch=False,rewards=False),
+                  dict(budget=40),dict(budget=240),dict(launch=False,rewards=False),
                   dict(group='重案回顾',name='永恒与瞬息',budget=30)):
             with self.assertRaises(ValueError):Plan(**p)
+
+    def test_auto_budget_by_initial_balance(self):
+        for group,amounts in (('日常筹备',[(240,210),(211,210),(180,180),(150,150),(149,120),(120,120),(29,0)]),
+                              ('重案回顾',[(240,180),(210,180),(150,120),(59,0)])):
+            plan=Plan(group=group,name=GROUPS[group][0],budget=budget_limit(group))
+            for balance,expected in amounts:
+                with self.subTest(group=group,balance=balance):
+                    book=Ledger(plan)
+                    book.cap_to_balance(balance)
+                    self.assertEqual(book.left,expected)
+                    while book.left:
+                        n=book.choice(Bill(balance,plan.unit,1,2))
+                        book.reserve(Bill(balance,plan.unit,n,2))
+                        balance-=n*plan.unit
+                        again=book.settle((plan.unit,n))
+                        self.assertEqual(again,book.confirmed<expected)
+                    self.assertEqual(book.confirmed,expected)
+                    self.assertEqual(book.choice(Bill(balance+1,plan.unit,1,2)),0)
+
+    def test_low_balance_goes_home_without_travel(self):
+        plan=Plan(budget=210)
+        r=Mock(plan=plan,book=Ledger(plan))
+        r.stable.return_value=((223,276),18)
+        self.assertFalse(Route.select(r))
+        r.home.assert_called_once()
+        r.click.assert_not_called()
+        self.assertIn('不足一份',r.book.summary())
+
+    def test_preparation_matches_named_card_above_its_own_link(self):
+        from daily_vision import destination
+        reader=Mock()
+        names=('实战锻炼','动机分析','资金筹集')
+        links=[('前往',582,298),('前往',835,298),('前往',1088,298)]
+        titles=[(name,x,208) for name,x in zip(names,(567,819,1073))]
+        with patch('daily_vision.scene',return_value='training'):
+            for i,name in enumerate(names):
+                reader.words.return_value=titles+links[::-1]
+                self.assertEqual(destination(reader,None,name),links[i][1:])
+                reader.words.return_value=titles+links[:i]+links[i+1:]
+                self.assertIsNone(destination(reader,None,name))
+
+    def test_travel_requires_matching_dungeon_price_and_button_pair(self):
+        import daily_vision as dv
+        plan=Plan(group='行装整顿',name='狼王的狩猎',budget=210)
+        titles=[(plan.name,998,42)]
+        amounts=[('消耗精力：',1061,614),('30',1126,614)]
+        buttons=[('前往',994,660),('追踪',1169,660)]
+        def read(title=titles,cost=amounts,actions=buttons,single=False):
+            v=Mock()
+            v.words.side_effect=[title,cost,actions]
+            with patch.object(dv,'scene',return_value='map'),patch.object(dv,'gray'),patch.object(dv,'has',return_value=single):
+                return dv.travel(v,None,plan)
+        self.assertEqual(read(),(994,659))
+        self.assertEqual(read(cost=[('消耗精力：30',1083,614)],single=True),(1087,658))
+        self.assertIsNone(read(title=[('督察的管制',998,42)]))
+        self.assertIsNone(read(cost=[('消耗精力：60',1083,614)]))
+        self.assertIsNone(read(actions=buttons[:1]))
+        self.assertIsNone(read(actions=[('追踪',994,660),('前往',1169,660)]))
+
+    def test_pin_prompt_must_only_confirm_travel(self):
+        from daily_vision import pin_dialog
+        prompt='是否快速移动到距离最近的思维图钉处并追踪目标'
+        def check(text,action='确认'):
+            v=Mock()
+            v.words.side_effect=[[(text,636,352)],[('提示',640,276)],[('取消',526,427),(action,754,427)]]
+            return pin_dialog(v,None)
+        for suffix in ('？','?'):
+            self.assertEqual(check(prompt+suffix),(754,427))
+        self.assertIsNone(check('是否消耗30精力？'))
+        self.assertIsNone(check(prompt+'？','购买'))
+
+    def test_weekly_price_and_party_are_unambiguous(self):
+        import daily_vision as dv
+        reader=Mock()
+        label=('消耗：',1092,622)
+        value=('60',1143,622)
+        for rows,expected in (([value,label],60),([value],None),([label,('60',1143,629)],None),
+                              ([label,('600',1143,622)],None),([('补充',1092,622),value],None)):
+            reader.words.return_value=rows
+            self.assertEqual(dv.cost(reader,None),expected)
+        quick=('快速编队',918,659)
+        start=('开始战斗',1143,659)
+        for buttons,title,expected in (([start,quick],'搭档',(1143,659)),([start],'搭档',None),
+                ([quick,start],'确认',None),([quick,('购买',1143,659)],'搭档',None)):
+            reader.words.side_effect=[buttons,[(title,90,44)]]
+            self.assertEqual(dv.weekly_start(reader,None),expected)
+
+    def test_weekly_card_goes_straight_to_matching_detail(self):
+        plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60)
+        r=Mock(plan=plan,book=Ledger(plan),at_detail=False)
+        info=(plan.name,2,60,72)
+        r.stable.side_effect=[False,((233,542),72),(448,558),('detail',info),info]
+        self.assertTrue(Route.select(r))
+        self.assertTrue(r.at_detail)
+        check=r.stable.call_args.args[0]
+        with patch('daily.dv.scene',return_value='detail'),patch('daily.dv.detail') as detail:
+            for candidate in (('告别与焚毁',2,60,72),(plan.name,2,30,72),(plan.name,2,60,None),info):
+                detail.return_value=candidate
+                self.assertEqual(check(None),('detail',info) if candidate==info else None)
+        Route.enter(r)
+        r.open_gate.assert_not_called()
+        r.confirm_pin.assert_not_called()
+        r.weekly_party.assert_called_once()
+        self.assertEqual([c.args for c in r.click.call_args_list],[(233,542),(448,558),(1110,660)])
+        r.stable.side_effect=[(plan.name,2,60,36)]
+        with self.assertRaisesRegex(RuntimeError,'体力不足'):Route.enter(r)
+        self.assertEqual(r.click.call_count,3)
+
+    def test_start_at_gate_rechecks_dungeon_and_funds(self):
+        plan=Plan(group='行装整顿',name='狼王的狩猎',budget=210)
+        r=Mock(plan=plan,book=Ledger(plan))
+        detail=(plan.name,2,30,127)
+        r.stable.side_effect=[True,detail,detail]
+        self.assertTrue(Route.select(r))
+        self.assertEqual(r.book.limit,120)
+        r.send.assert_called_once_with('F')
+        r.todo.assert_not_called()
+        Route.enter(r)
+        r.open_gate.assert_not_called()
+        r.click.assert_called_once_with(1110,660)
+        r=Mock(plan=plan,book=Ledger(plan))
+        r.stable.side_effect=[True,(plan.name,2,30,13)]
+        self.assertFalse(Route.select(r))
+        r.click.assert_not_called()
+        self.assertEqual(r.book.limit,0)
+        r=Mock(plan=plan,book=Ledger(plan))
+        r.stable.side_effect=[True,('动机分析',2,30,240),((),0)]
+        self.assertFalse(Route.select(r))
+        r.todo.assert_called_once_with('training')
+        r.click.assert_not_called()
+
+    def test_start_near_clock_requires_open_prompt_and_checks_target(self):
+        plan=Plan(group='行装整顿',name='狼王的狩猎',budget=210)
+        r=Mock(plan=plan,book=Ledger(plan))
+        r.stable.side_effect=['clock','clock',True,(plan.name,2,30,121)]
+        self.assertTrue(Route.select(r))
+        self.assertEqual([c.args[0] for c in r.send.call_args_list],['near','near','F'])
+        self.assertTrue(r.at_detail)
+        r.todo.assert_not_called()
+        r=Mock(plan=plan,book=Ledger(plan))
+        r.stable.side_effect=['clock']*4+[((),0)]
+        self.assertFalse(Route.select(r))
+        self.assertEqual([c.args[0] for c in r.send.call_args_list],['near']*3)
+        r.todo.assert_called_once_with('training')
+
+    def test_gate_profiles_exclude_plain_blue_light_and_loot(self):
+        import daily_vision as dv
+        import numpy as np
+        import cv2
+        a=np.zeros((720,1280,3),np.uint8)
+        a[140:540,574:706]=(255,232,201)
+        self.assertIsNone(dv.clock_center(a))
+        for profile in dv.T['gate_profiles']:
+            a[:]=0
+            mask=cv2.resize(profile,(144,400),interpolation=cv2.INTER_NEAREST)>.25
+            a[140:540,568:712][mask]=(255,232,201)
+            self.assertIsNone(dv.marker(a))
+            self.assertFalse(dv.clock_in_front(a))
+            with patch('daily_vision.navigation',return_value='world'):
+                self.assertTrue(dv.clock_in_front(a))
+                self.assertFalse(dv.clock_in_front(np.roll(a,284,axis=1)))
+
+    def test_wolf_badge_tracking(self):
+        import daily_vision as dv
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        plan=Plan(group='行装整顿',name='狼王的狩猎',budget=210)
+        with patch.object(dv,'navigation',return_value='world'):
+            self.assertIsNone(dv.wolf_target(img,plan))
+            for k in ('wolf','wolf_mini'):
+                x,y=dv.T['xy_'+k]
+                h,w=dv.T[k].shape
+                img[y:y+h,x:x+w]=dv.T[k][:,:,None]
+            self.assertEqual(dv.wolf_target(img,plan),((1100,367),(160,67)))
+            self.assertIsNone(dv.wolf_target(img,Plan()))
+        with patch.object(dv,'navigation',return_value='menu'):
+            self.assertIsNone(dv.wolf_target(img,plan))
+        reader=Mock()
+        for s,expected in (('119m',119),('701m',None),('119',None)):
+            reader.words.return_value=[(s,702,391)]
+            self.assertEqual(dv.wolf_distance(reader,img,(698,369)),expected)
+
+    def test_high_gate_and_last_steps_to_prompt(self):
+        import daily_vision as dv
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        plan=Plan(group='行装整顿',name='狼王的狩猎',budget=210)
+        reader=Mock()
+        reader.words.return_value=[(plan.name,544,81)]
+        self.assertIsNone(dv.gate(reader,img,plan))
+        h,w=dv.T['wolf'].shape
+        img[42:42+h,531:531+w]=dv.T['wolf'][:,:,None]
+        self.assertEqual(dv.gate(reader,img,plan),(544,81))
+        reader.words.return_value=[('狼王',544,81)]
+        self.assertIsNone(dv.gate(reader,img,plan))
+        r=Mock(plan=plan,follow_pin=False)
+        r.stable.side_effect=[13,'clock','open']
+        Route.open_gate(r)
+        self.assertEqual([c.args[0] for c in r.send.call_args_list],['walk','walk','F'])
+
+    def test_first_visit_needs_a_manual_approach_from_the_pin(self):
+        plan=Plan(group='潜质探索',name='腐化实验',budget=30)
+        for pin in (True,False):
+            r=Mock(plan=plan,follow_pin=pin)
+            r.stable.return_value='open'
+            Route.open_gate(r)
+            message=r.note.call_args.args[0]
+            reason=r.stable.call_args.args[1]
+            self.assertEqual('手动跑到' in message,pin)
+            self.assertEqual('解锁快速移动' in reason,pin)
+            if pin:self.assertIn(plan.name,message)
+            r.approach_wolf.assert_not_called()
+            r.send.assert_called_once_with('F')
+
+    def test_wolf_stops_when_route_is_blocked(self):
+        r=Mock()
+        r.stable.return_value=((700,369),(131,51))
+        with patch('daily.dv.wolf_distance',return_value=119),patch('daily.dv.wolf_target',return_value=r.stable.return_value),patch('daily.dv.prompt',return_value=False):
+            with self.assertRaisesRegex(RuntimeError,'距离没有缩短'):
+                Route.approach_wolf(r)
+        self.assertEqual([c.args[0] for c in r.send.call_args_list].count('right'),33)
+        r.click.assert_not_called()
 
     def test_budget_remainder_and_extra_one_point(self):
         l=Ledger(Plan(budget=90))
@@ -55,29 +277,164 @@ class Budgets(unittest.TestCase):
         r.click.assert_called_once_with(754,510)
         self.assertIn('60 点待核对',r.book.summary())
 
-    def test_daily_auto_combat_default(self):
-        r=Mock(plan=Plan(budget=60),h=1,shape=(720,1280))
-        self.assertTrue(r.plan.auto_combat)
-        with patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True):
-            guard.return_value.observe.side_effect=[
-                ('战斗中',(),''),('战斗中',(),''),('黄光',(),'guard'),('红光',(),'dodge'),None,None]
+    def test_result_fee_requires_whole_line_above_retry(self):
+        import daily_vision as dv
+        reader=Mock()
+        retry=('再来一次',810,658)
+        split=[('消耗：',789,625),('：30',825,624)]
+        for rows,expected in (([retry,('消耗：30',810,624)],30),([('消耗：30',810,624)],None),
+                              ([retry,('消耗：60',460,624)],None),([retry,*split],None)):
+            reader.words.side_effect=[split,rows]
+            self.assertEqual(dv.cost(reader,None,True),expected)
+
+    def test_weekly_loop_requires_completed_arena_and_handles_different_distances(self):
+        import cv2
+        import numpy as np
+        import daily_vision as dv
+        img=np.zeros((720,1280,3),np.uint8)
+        def show(key):
+            x,y=dv.T['xy_'+key]
+            t=dv.T[key]
+            h,w=t.shape
+            img[y:y+h,x:x+w]=t[:,:,None]
+        show('weekly_esc')
+        self.assertFalse(dv.weekly_complete(img))
+        show('weekly_done')
+        self.assertTrue(dv.weekly_complete(img))
+        self.assertIsNone(dv.weekly_marker(img))
+        for key,scale in (('weekly_light',1),('weekly_light',2),('weekly_light',4),('weekly_close',6)):
+            img[100:]=0
+            t=cv2.resize(dv.T[key],None,fx=scale,fy=scale)
+            h,w=t.shape
+            img[240:240+h,480:480+w]=t[:,:,None]
+            x,y=dv.weekly_marker(img)
+            self.assertAlmostEqual(x,480+w//2,delta=8)
+            self.assertAlmostEqual(y,240+h//2,delta=8)
+
+    def test_weekly_completion_releases_attack_before_scanning(self):
+        r=Mock(plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60),h=1,stamp=0)
+        with patch('daily.clock',return_value=0),patch('daily.Guard') as guard, \
+             patch('daily.dv.weekly_complete',return_value=True),patch('daily.dv.navigation',return_value=''), \
+             patch('daily.dv.prompt',return_value=True),patch('daily.dv.marker') as world_marker:
+            guard.return_value.observe.side_effect=[('战斗中',(),''),('战斗中',(),''),None,None]
             Route.battle(r)
-        self.assertEqual(r.attack.update.call_count,2)
-        r.attack.update.assert_called_with(r.h,False,r.valid,r.shape)
-        self.assertEqual([c.args[0] for c in r.send.call_args_list],['guard','dodge','F'])
+        r.attack.sustain.assert_not_called()
+        r.attack.release.assert_called()
+        world_marker.assert_not_called()
+        r.send.assert_called_once_with('F')
+
+    def test_weekly_search_and_approach_stop_at_prompt(self):
+        r=Mock()
+        finder=RewardApproach(weekly=True)
+        with patch('daily.dv.navigation',return_value='') as nav,patch('daily.dv.weekly_complete',return_value=False) as done, \
+             patch('daily.dv.weekly_marker',return_value=None) as marker,patch('daily.dv.prompt',return_value=False) as prompt:
+            finder.step(r,None,1)
+            done.return_value=True
+            nav.return_value='menu'
+            finder.step(r,None,2)
+            marker.assert_not_called()
+            r.send.assert_not_called()
+            nav.return_value=''
+            for t in (3,4):finder.step(r,None,t)
+            r.send.assert_called_once_with('turn_right',(1040,180),.19)
+            marker.return_value=(330,215)
+            for t in (4.5,4.7):finder.step(r,None,t)
+            r.send.assert_called_with('turn_left',(330,215),.12)
+            marker.return_value=None
+            for t in (5,5.6):finder.step(r,None,t)
+            r.send.assert_called_with('turn_left',(240,180),.19)
+            marker.return_value=(642,255)
+            for t in (6,6.3):finder.step(r,None,t)
+            r.send.assert_called_with('walk',delay=.17)
+            prompt.return_value=True
+            self.assertFalse(finder.step(r,None,7))
+            self.assertTrue(finder.step(r,None,7.2))
+            self.assertEqual([c.args[0] for c in r.send.call_args_list],['turn_right','turn_left','turn_left','walk','F'])
+
+    def test_reward_keeps_approaching_until_two_take_prompts(self):
+        r=Mock()
+        finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='world'),patch('daily.dv.prompt') as prompt,patch('daily.dv.marker') as marker:
+            prompt.return_value=False
+            marker.return_value=(943,168)
+            self.assertFalse(finder.step(r,None,1))
+            r.send.assert_not_called()
+            finder.step(r,None,1.2)
+            r.send.assert_called_once_with('turn_right',(943,168),.12)
+            marker.return_value=(697,119)
+            finder.step(r,None,2)
+            finder.step(r,None,2.2)
+            r.send.assert_called_with('near',delay=.25)
+            marker.return_value=None
+            for t in (3,3.5,4,5):finder.step(r,None,t)
+            self.assertEqual(r.send.call_count,2)
+            marker.return_value=(659,117)
+            for t in (5.2,5.4):finder.step(r,None,t)
+            self.assertEqual(r.send.call_count,3)
+            prompt.return_value=True
+            self.assertFalse(finder.step(r,None,5.7))
+            self.assertTrue(finder.step(r,None,5.9))
+            self.assertEqual([c.args[0] for c in r.send.call_args_list],['turn_right','near','near','F'])
+
+    def test_flickering_reward_prompt_brakes_before_confirming(self):
+        r=Mock()
+        finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='world'),patch('daily.dv.marker',return_value=(708,119)), \
+             patch('daily.dv.prompt',side_effect=[False,False,True,False,False,True,True]):
+            for t in (1,1.1,1.6,1.7,1.8,1.9):self.assertFalse(finder.step(r,None,t))
+            r.send.assert_called_once_with('near',delay=.25)
+            self.assertTrue(finder.step(r,None,2))
+            r.send.assert_called_with('F')
+
+    def test_blocked_turn_checks_new_frames_before_next_step(self):
+        from daily import MovementBlocked
+        r=Mock()
+        r.send.side_effect=[MovementBlocked(),None]
+        finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='world'),patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.marker',side_effect=[(860,140),(860,140),(640,155),(640,155)]):
+            for t in (1,1.2,2):self.assertFalse(finder.step(r,None,t))
+            r.send.assert_called_once_with('turn_right',(860,140),.12)
+            finder.step(r,None,2.2)
+            r.send.assert_called_with('walk',delay=.17)
+
+    def test_reward_ignores_non_game_scenes_and_stops_on_timeout(self):
+        r=Mock()
+        finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='menu'),patch('daily.dv.prompt',return_value=False),patch('daily.dv.marker') as marker:
+            for t in (4,6,8,12):finder.step(r,None,t)
+            marker.assert_not_called()
+            with self.assertRaises(RuntimeError):finder.step(r,None,66)
+            r.send.assert_not_called()
+
+    def test_daily_auto_combat_default(self):
+        r=Mock(plan=Plan(budget=60),h=1,shape=(720,1280),stamp=0)
+        self.assertTrue(r.plan.auto_combat)
+        r.attack.sustain.return_value=False
+        with patch('daily.dv.navigation',return_value='world'),patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True), \
+             patch('daily.clock',return_value=0),patch('daily.perform') as dispatch:
+            guard.return_value.observe.side_effect=[
+                ('战斗中',(),''),('战斗中',(),''),('按键提示 · 右键化解',(),'guard'),('按键提示 · Shift 闪避',(),'dodge'),None,None]
+            Route.battle(r)
+        self.assertEqual(r.attack.update.call_count,4)
+        self.assertEqual(r.attack.update.call_args.args[:4],(r.h,False,r.valid,r.shape))
+        self.assertEqual([c[0] for c in r.attack.method_calls[:5]],['end_battle']+['update']*4)
+        self.assertTrue(guard.return_value.observe.call_args.kwargs['prompts_only'])
+        self.assertEqual([c.args[1] for c in dispatch.call_args_list],['guard','dodge'])
+        r.send.assert_called_once_with('F')
         self.assertTrue(r.attack.release.called)
 
     def test_daily_background_only_during_combat(self):
         self.assertFalse(Plan().combat_background)
         r=Mock(plan=Plan(budget=60,combat_background=True),h=1,shape=(720,1280),stamp=0)
-        with patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True) as prompt, \
+        with patch('daily.dv.navigation',return_value='world'),patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True) as prompt, \
              patch('daily.clock',return_value=0),patch('daily.w') as window,patch('daily.background_input') as bg:
             window.GetForegroundWindow.side_effect=[2,2,2,2,2,1,1,1]
             guard.return_value.observe.side_effect=[
-                ('战斗中',(),''),('战斗中',(),''),('黄光',(),'guard'),None,None,None]
+                ('战斗中',(),''),('战斗中',(),''),('按键提示 · 右键化解',(),'guard'),None,None,None]
             Route.battle(r)
         self.assertEqual(prompt.call_count,2)
-        self.assertEqual(r.attack.update.call_count,2)
+        self.assertEqual(r.attack.update.call_count,3)
         self.assertTrue(all(c.args[1] for c in r.attack.update.call_args_list))
         self.assertEqual(bg.call_args.args[1],'guard')
         r.send.assert_called_once_with('F')
@@ -116,8 +473,8 @@ class Budgets(unittest.TestCase):
         r.payout.side_effect=[True,False]
         Route.execute(r)
         self.assertEqual([c[0] for c in r.mock_calls if c[0] not in ('home','page','book.summary')],
-                         ['gifts','setup','select','enter','battle','payout','battle','payout',
-                          'battle_pass','stages','attack.release','cam.close'])
+                         ['setup','select','enter','battle','payout','battle','payout',
+                          'gifts','battle_pass','stages','attack.release','cam.close'])
         r.payout.side_effect=[False]
         r.stages.side_effect=RuntimeError('unknown')
         with self.assertRaises(RuntimeError):Route.execute(r)

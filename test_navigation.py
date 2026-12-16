@@ -87,6 +87,112 @@ class Navigation(unittest.TestCase):
             p.update_button.click()
             check.assert_called_once()
 
+    def test_vine_zero_round_switch(self):
+        p=self.p
+        rounds=p.vine_rounds
+        self.assertEqual((rounds.minimum(),rounds.maximum(),rounds.value()),(0,99,1))
+        self.assertFalse(p.vine_claim.isChecked())
+        rounds.stepDown()
+        with patch.object(p,'toggle_coffee') as run:
+            for index in (0,1):
+                p.vine_mode.setCurrentIndex(index)
+                self.assertIn('最多 99 次',p.vine_fee.text())
+                p.vine_go.click()
+                plan=run.call_args.kwargs['vine']
+                self.assertEqual((plan.advance,plan.max_starts,plan.claim),(bool(index),99,False))
+            p.vine_claim.setChecked(True)
+            self.assertTrue(rounds.isEnabled())
+            self.assertFalse(p.vine_budget.isEnabled())
+            self.assertIn('忽略体力预算',p.vine_fee.text())
+            run.reset_mock()
+            p.tasks.quick['vine'].click()
+            run.assert_not_called()
+            p.vine_go.click()
+            plan=run.call_args.kwargs['vine']
+            self.assertTrue(plan.until_empty)
+            self.assertEqual(plan.budget,0)
+            p.vine_tip.click()
+            plan=run.call_args.kwargs['vine']
+            self.assertTrue(plan.advice and not plan.claim)
+            rounds.setValue(3)
+            self.assertTrue(p.vine_budget.isEnabled())
+            p.vine_budget.setValue(10)
+            p.vine_go.click()
+            plan=run.call_args.kwargs['vine']
+            self.assertEqual((plan.budget,plan.max_starts,plan.until_empty),(10,2,False))
+
+    def test_auto_stop_alerts_once_without_taking_focus(self):
+        p=self.p
+        with (patch.object(p.coffee,'start'),patch('app.down',return_value=False),
+              patch.object(p,'isActiveWindow',return_value=False),
+              patch.object(p,'activateWindow') as focus,patch('app.QApplication.alert') as flash):
+            p.start_vine()
+            p.coffee.finished.emit('后台点击暂停 · 出牌次数变化或未核实')
+            flash.assert_called_once_with(p,15000)
+            self.assertFalse(p.running or p.brewing)
+            flash.reset_mock()
+            p.coffee.finished.emit('重复通知')
+            flash.assert_not_called()
+            p.toggle_coffee()
+            p.coffee.finished.emit('完成')
+            flash.assert_called_once_with(p,15000)
+            focus.assert_not_called()
+
+    def test_manual_stop_and_advice_are_silent(self):
+        p=self.p
+        with (patch.object(p.coffee,'start'),patch.object(p,'isActiveWindow',return_value=False),
+              patch('app.down',return_value=False),patch('app.QApplication.alert') as flash):
+            p.start_vine(advice=True)
+            p.coffee.finished.emit('仅提示')
+            p.start_vine()
+            p.power()
+            p.coffee.finished.emit('已停止')
+            p.coffee.stop.clear()
+            p.start_vine()
+            with patch('app.down',side_effect=lambda vk:vk==0x77):
+                p.coffee.finished.emit('F8')
+                p.keys()
+            self.assertFalse(p.running or p.brewing)
+            flash.assert_not_called()
+
+    def test_active_window_is_silent_and_minimized_task_flashes(self):
+        p=self.p
+        with (patch('app.down',return_value=False),patch.object(p,'isActiveWindow',return_value=True),
+              patch('app.QApplication.alert') as flash):
+            p.toggle_hotel()
+            p.worker.halted.emit('退房')
+            flash.assert_not_called()
+            with patch.object(p,'isMinimized',return_value=True):
+                p.toggle_hotel()
+                p.worker.halted.emit('退房')
+                flash.assert_called_once_with(p,15000)
+
+    def test_daily_auto_stop_uses_single_existing_login_alert(self):
+        p=self.p
+        with (patch.object(p.daily,'begin'),patch.object(p,'isActiveWindow',return_value=False),
+              patch('app.down',return_value=False),patch('app.QApplication.alert') as flash,
+              patch('app.QApplication.beep') as beep):
+            p.start_daily()
+            p.daily.finished.emit(app.AUTH)
+            flash.assert_called_once_with(p,15000)
+            beep.assert_called_once()
+            flash.reset_mock()
+            p.start_daily()
+            p.daily.finished.emit('每日任务完成')
+            flash.assert_called_once_with(p,15000)
+            flash.reset_mock()
+            p.start_daily()
+            p.power()
+            p.daily.finished.emit('已停止')
+            flash.assert_not_called()
+
+    def test_worker_remembers_quick_f8_before_finish(self):
+        from coffee import stop_requested
+        stop=self.p.coffee.stop
+        with patch('coffee.down',side_effect=lambda vk:vk==0x77):
+            self.assertTrue(stop_requested(stop))
+        self.assertTrue(stop.is_set())
+
     def test_hotel_lifetime(self):
         p=self.p
         self.assertFalse(p.worker.cfg['hotel'])

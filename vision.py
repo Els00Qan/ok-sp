@@ -21,6 +21,38 @@ def match(g, k):
     _, score, _, pos = cv2.minMaxLoc(cv2.matchTemplate(g, ANCHORS[k], cv2.TM_CCOEFF_NORMED))
     return score, pos
 
+def locate(g,t,box,threshold=.78):
+    x,y,r,b=box
+    h,w=t.shape
+    roi=g[y:b,x:r]
+    if roi.shape[0]<h or roi.shape[1]<w:return None
+    score=cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED)
+    _,q,_,(u,v)=cv2.minMaxLoc(score)
+    if q>=threshold and roi[v:v+h,u:u+w].std()>.65*t.std():
+        return x+u+w//2,y+v+h//2
+
+
+def named_target(g,reader,name,template,box,threshold=.78):
+    """Find a bright, unambiguous label inside an already verified page."""
+    x,y,r,b=box
+    if reader is not None:
+        words=reader.words(g,x,y,r,b,.80,2.5)
+        hits=[(u,v) for text,u,v in words if text==name and x<=u<r and y<=v<b]
+        if hits:
+            if len(hits)!=1:return None
+            u,v=hits[0]
+            patch=g[max(y,v-8):min(b,v+9),max(x,u-22):min(r,u+23)]
+            if patch.max()>=template.max()*.74 and patch.std()>.45*template.std():
+                return u,v
+            return None
+    # Viewport preserves the HUD but compresses the intervening bands on
+    # taller displays. Match the lettering at its native width in those bands.
+    for scale in (1.,.70,.85,.55):
+        t=template if scale==1 else cv2.resize(template,None,fx=1,fy=scale,interpolation=cv2.INTER_AREA)
+        point=locate(g,t,box,threshold)
+        if point:return point
+
+
 def normalized(frame):
     frame = game_frame(frame)
     h, w = frame.shape[:2]
@@ -55,6 +87,8 @@ class Vision:
 
     def words(self, img, x, y, r, b, threshold=.83, scale=1.):
         roi = img[y:b,x:r]
+        if roi.ndim==2:
+            roi = cv2.cvtColor(roi,cv2.COLOR_GRAY2BGR)
         if scale != 1:
             roi = cv2.resize(roi,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
         rows = self.ocr.ocr(np.ascontiguousarray(roi),cls=False)[0] or []

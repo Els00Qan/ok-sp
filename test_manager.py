@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch,Mock
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 import app
 import daily
 from entry import Cue
@@ -95,6 +95,93 @@ class ManagerTests(unittest.TestCase):
                 self.assertFalse(p.running or p.entering or p.brewing)
             finally:
                 p.close()
+
+    def test_daily_targets_and_budget_opt_in(self):
+        names=('实战锻炼','动机分析','资金筹集')
+        labels=('角色经验 · 实战锻炼','武器经验 · 动机分析','盎司 · 资金筹集')
+        (self.root/'settings-standard.json').write_text(json.dumps({'daily_name':names[1]}),encoding='utf8')
+        with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
+              patch('app.read_only',return_value=False)):
+            p=app.Panel()
+            try:
+                p.timer.stop()
+                p.window_monitor.stop()
+                p.tasks.select('daily')
+                self.assertTrue(p.daily_name.isVisibleTo(p.tasks.pages['daily']))
+                page=p.tasks.pages['daily']
+                reminders=[w for w in page.findChildren(QLabel) if '解锁传送点' in w.text()]
+                self.assertEqual(len(reminders),1)
+                warning=reminders[0]
+                self.assertTrue(warning.isVisibleTo(page) and warning.wordWrap())
+                self.assertEqual(warning.property('ink'),'danger')
+                self.assertIn('手动跑到副本入口',warning.text())
+                self.assertEqual(p.daily_estate.text(),'一键派遣')
+                p.daily_estate.setChecked(True)
+                self.assertTrue(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_estate'])
+                self.assertFalse(p.daily_spend.isChecked())
+                self.assertEqual(p.daily_group.currentText(),'日常筹备')
+                self.assertEqual(p.daily_name.currentIndex(),1)
+                self.assertEqual(tuple(p.daily_name.itemText(i) for i in range(p.daily_name.count())),labels)
+                with patch.object(p.daily,'begin') as begin:
+                    p.start_daily()
+                    self.assertEqual(begin.call_args.args[0].budget,0)
+                    self.assertTrue(begin.call_args.args[0].estate)
+                    self.assertFalse(p.daily_name.isEnabled())
+                    p.entry_done('模拟结束')
+                    for i,name in enumerate(names):
+                        p.daily_name.setCurrentIndex(i)
+                        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_name'],name)
+                        p.daily_spend.setChecked(True)
+                        self.assertIn(labels[i],p.daily_fee.text())
+                        p.daily_go.click()
+                        plan=begin.call_args.args[0]
+                        self.assertEqual((plan.group,plan.name,plan.unit,plan.budget),('日常筹备',name,30,210))
+                        p.entry_done('模拟结束')
+                        self.assertTrue(p.daily_spend.isChecked())
+                        self.assertTrue(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_spend'])
+                    p.daily_group.setCurrentIndex(4)
+                    self.assertEqual(p.daily_limit(),180)
+                    self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_budget'],210)
+                    p.daily_group.setCurrentIndex(0)
+                    self.assertEqual(p.daily_limit(),210)
+                    p.daily_group.setCurrentIndex(4)
+                    p.daily_budget.setValue(60)
+                    self.assertEqual(p.daily_limit(),60)
+                p.daily_group.setCurrentIndex(1)
+                self.assertEqual(p.daily_limit(),60)
+                self.assertEqual(p.daily_name.currentData(),'燃烧实验')
+                self.assertEqual(p.daily_name.currentText(),'燃烧实验')
+                p.daily_budget.setValue(150)
+                self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_budget'],150)
+                p.tasks.reset['daily'].click()
+                self.assertEqual(p.daily_budget.value(),210)
+                self.assertEqual(p.daily_name.currentText(),labels[0])
+                self.assertFalse(p.daily_spend.isChecked())
+            finally:
+                p.close()
+
+    def test_daily_resume_preferences_and_preview_do_not_start_a_run(self):
+        with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
+              patch('app.read_only',return_value=False)):
+            for cfg,expected in (({},210),({'daily_budget':90},90)):
+                (self.root/'settings-standard.json').write_text(json.dumps(cfg),encoding='utf8')
+                for restart in (False,True):
+                    p=app.Panel()
+                    try:
+                        p.timer.stop()
+                        p.window_monitor.stop()
+                        self.assertEqual(p.daily_spend.isChecked(),restart)
+                        p.daily_spend.setChecked(True)
+                        with patch.object(p.daily,'begin') as begin:
+                            p.tasks.quick['daily'].click()
+                            self.assertIn('运行任务',p.daily_status.text())
+                            begin.assert_not_called()
+                            p.daily_go.click()
+                            begin.assert_called_once()
+                            self.assertEqual(begin.call_args.args[0].budget,expected)
+                            p.entry_done('模拟结束')
+                    finally:
+                        p.close()
 
     def test_login_prompt(self):
         flow=daily.Daily()

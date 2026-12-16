@@ -2,7 +2,7 @@
 from pathlib import Path
 import cv2
 import numpy as np
-from vine_rules import Rules
+from vine_rules import Rules,mark_key
 
 with np.load(Path(__file__).with_name('vine_hud.npz'),allow_pickle=False) as data:
     BANK={k:data[k] for k in data}
@@ -53,16 +53,40 @@ def read_rank(patch):
     return k,p,p-q
 
 
+def has_quill(patch):
+    # The suit overlaps the left side of the imprint. The right wing stays
+    # visible. Require both matches at the same offset for a partial imprint.
+    t=BANK['penmark']
+    full=cv2.matchTemplate(patch,t,cv2.TM_CCOEFF_NORMED)
+    if full.max()>.84:return True
+    if full.max()<=.72:return False
+    wing=cv2.matchTemplate(patch[:,17:],t[:,17:],cv2.TM_CCOEFF_NORMED)
+    return bool(np.any((full>.72)&(wing>.90)))
+
+
 def suit_at(img,x):
-    return read_suit(img[572:617,x+19:x+56])
+    return face_suit(img[537:652,x:x+76])
 
 
-def read_suit(patch):
+def face_suit(face):
+    return read_suit(face[35:80,19:56],face[12:47,29:75])
+
+
+def read_suit(patch,mark=None):
     h,s,v=cv2.split(cv2.cvtColor(patch,cv2.COLOR_BGR2HSV))
-    hist=np.histogram(h[(s>48)&(v<240)],bins=[0,10,34,64,100,149,169,181])[0]
-    counts=[hist[0]+hist[6],hist[1],hist[3],hist[4]]
-    m=max(counts)
-    return 'RYGB'[counts.index(m)] if m>=105 and m>.82*sum(counts) else ''
+    def dominant(saturation):
+        hist=np.histogram(h[(s>saturation)&(v<240)],bins=[0,10,34,64,100,149,169,181])[0]
+        counts=[hist[0]+hist[6],hist[1],hist[3],hist[4]]
+        m=max(counts)
+        return ('RYGB'[counts.index(m)] if m>.82*sum(counts) else ''),m
+    suit,n=dominant(48)
+    if n>=105:return suit
+    # Quill wings desaturate the symbol. Require a clear core and a larger
+    # region of the same hue before accepting the muted part of the suit.
+    if suit and n>=60 and mark is not None and has_quill(cv2.cvtColor(mark,cv2.COLOR_BGR2GRAY)):
+        muted,area=dominant(34)
+        if muted==suit and area>=210:return suit
+    return ''
 
 
 def table(g):
@@ -88,29 +112,75 @@ def read_hand(img,*,allow_selected=False):
         if not allow_selected or len(raised)>5:return ()
         if not (match(g,'play',.73) or match(g,'discard',.73)):return ()
     elif not match(g,'empty',.72):return ()
+    return _read_faces(img,g,raised)
+
+
+def _read_faces(img,g,raised):
     cards=[]
     for j,x in enumerate(positions()):
         if j in raised or hovered(g,x):
             face=enlarged_face(img,x,j in raised)
             rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
-            suit=read_suit(face[35:80,19:56])
+            suit=face_suit(face)
+            # A pressed card can briefly grow past the normal raised size.
+            # Check its extended top and left edges before using the larger crop.
+            if (j in raised and (strength<.76 or margin<.05 or not suit)
+                    and g[490:492,x+24:x+51].mean()>175 and g[495:508,x-12:x-8].mean()>180):
+                face=cv2.resize(img[489:652,x-15:x+93],(76,115),interpolation=cv2.INTER_AREA)
+                rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
+                suit=face_suit(face)
         else:
             if g[539:562,x+3:x+25].mean()<155:return ()
             rank,strength,margin=rank_at(g,x)
             suit=suit_at(img,x)
         if not suit or strength<.76 or margin<.05:return ()
         cards.append(rank+suit)
-    return tuple(cards) if len(set(cards))==8 else ()
+    # Colour changes can leave two identical cards in separate slots.
+    return tuple(cards)
+
+
+# The selected seal is displayed at 1.69 times the size of the tray icon.
+# The two conversion captions share all but two characters.
+STAMP_ICONS={key:cv2.resize(BANK[key],None,fx=1.69,fy=1.69,interpolation=cv2.INTER_CUBIC)
+             for key in ('moon','rose','quill')}
+
+
+def stamp_symbol(g):
+    if not match(g,'stamp_back') or not match(g,'hand8',.74):return None
+    roi=g[205:316,1010:1126]
+    hits=[name for name,t in STAMP_ICONS.items() if corr(roi,t)>.83]
+    return hits[0] if len(hits)==1 else None
+
+
+def stamp_caption(reader,img,g,name):
+    words=reader.words(img,500,390,775,448,.74,3)
+    text=''.join(t for t,_,_ in sorted(words,key=lambda row:row[1]))
+    # A conflicting name vetoes the template even on a near-identical page.
+    if '月牙' in text or '蔷薇' in text:
+        suit={'moon':'月牙','rose':'蔷薇'}.get(name)
+        return bool(suit and suit+'花色' in text and '转换' in text and
+                    not ('月牙' in text and '蔷薇' in text))
+    if name=='quill' and '添加' in text and '印记' in text and '+4' in text:return True
+    # Used only after an independent match of the enlarged icon.
+    return match(g,name+'_text',.87)
+
+
+def stamp_cards(img,g):
+    # The stamp tray shifts all eight slots up 32 px at 720p.
+    shifted=np.roll(g,32,axis=0)
+    raised=lifted(shifted)
+    return _read_faces(np.roll(img,32,axis=0),shifted,raised),raised
+
 
 def quill_marks(g,cards):
     raised=lifted(g)
     marks={}
-    for j,(card,x) in enumerate(zip(cards,positions())):
+    for j,x in enumerate(positions()):
         if j in raised or hovered(g,x):
             face=enlarged_face(g,x,j in raised)
             patch=face[12:47,29:75]
         else:patch=g[549:584,x+29:x+75]
-        if corr(patch,BANK['penmark'])>.84:marks[card]='quill'
+        if has_quill(patch):marks[mark_key(cards,j)]='quill'
     return marks
 
 
@@ -188,8 +258,20 @@ def store_offers(v,img):
 
 
 def shop_funds(v,img):
-    t=v.words(img,225,22,288,63,.82,4)
-    return int(t[0][0]) if len(t)==1 and t[0][0].isdigit() else 0
+    # A missed digit must never be taken as a confirmed zero balance.
+    for scale in (4,3):
+        t=v.words(img,225,22,288,63,.82,scale)
+        if len(t)==1 and t[0][0].isdecimal():return int(t[0][0])
+    return None
+
+
+def shop_slot_empty(v,img,x,y):
+    # The slot label sits to the left of the former purchase button. At
+    # 720p OCR can confuse the first character of 暂无道具 with 曾.
+    if (x,y) not in ((585,318),(945,318),(585,466),(945,466)):return False
+    if np.count_nonzero(img[y-10:y+10,x-48:x+32]>140)>=24:return False
+    words=v.words(img,x-154,y-39,x-81,y-4,.70,4)
+    return len(words)==1 and words[0][0] in ('暂无道具','曾无道具')
 
 
 def levels(v,img):
