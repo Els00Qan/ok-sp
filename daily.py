@@ -1,0 +1,484 @@
+"""Foreground daily route. No arbitrary popup confirmation and no stamina refills."""
+import time
+import cv2
+from actions import BasicAttack, down, perform
+from combat import Guard
+import daily_vision as dv
+from entry import Entry, Cue, READY, PERMISSION, focus, owner
+from screen import Capture, is_game, locate, read_only, w
+from simple_combat import Setup
+from vision import Vision, Seen
+
+clock=time.monotonic
+F2=('roam','training','todo')
+EVENTS=('events','first','opening')
+PASS=('pass_tasks','pass_track')
+
+
+class Ledger:
+    """A payment in flight blocks all further payments, including after a timeout."""
+    def __init__(self,plan):
+        self.plan=plan
+        self.confirmed=0
+        self.pending=0
+        self.remaining=None
+
+    @property
+    def left(self):
+        return self.plan.budget-self.confirmed-self.pending
+
+    def choice(self,b):
+        if self.pending or not b or b.unit!=self.plan.unit:
+            raise RuntimeError('历练费用不符或上一笔尚未确认')
+        if self.remaining is not None and not self.remaining<=b.available<=self.remaining+3:
+            raise RuntimeError('当前体力与上次结算预期不符，请核对')
+        return b.choose(self.left,self.plan.double)
+
+    def reserve(self,b):
+        choice=self.choice(b)
+        if not choice or choice!=b.selected:
+            raise RuntimeError('余额不足或领取倍率不符，未确认领取')
+        self.pending=b.unit*choice
+        self.remaining=b.available-self.pending
+
+    def settle(self,result):
+        if not self.pending or result!=(self.plan.unit,self.pending//self.plan.unit):
+            raise RuntimeError('结算费用或倍率不符，请手动核对')
+        self.confirmed+=self.pending
+        self.pending=0
+        return min(self.left,self.remaining)>=self.plan.unit
+
+    def summary(self):
+        msg=f'已核对 {self.confirmed}/{self.plan.budget} 点'
+        if self.pending:msg+=f' · {self.pending} 点待核对，勿重复领'
+        return msg
+
+
+class Route:
+    def __init__(self,job,h):
+        self.job=job
+        self.plan=job.plan
+        self.book=job.book
+        self.stop=job.stop
+        self.attack=job.attack
+        self.h=h
+        self.identity=owner(h)
+        self.reader=Vision()
+        self.cam=Capture()
+        self.epoch=0
+        self.free=0
+        self.note=job.progress.emit
+        self.shape=None
+        self.stamp=0
+
+    def valid(self):
+        return (not self.stop.is_set() and not down(0x77) and is_game(self.h)
+                and owner(self.h)==self.identity and w.GetForegroundWindow()==self.h
+                and not w.IsIconic(self.h))
+
+    def wait(self,seconds):
+        if down(0x77) or self.stop.wait(seconds):
+            self.stop.set()
+            raise RuntimeError('已停止日常')
+
+    def frame(self):
+        if not self.valid():
+            self.attack.release()
+            self.epoch+=1
+            self.note('日常暂停 · 请切回游戏窗口')
+            limit=clock()+90
+            while not self.valid():
+                self.wait(.12)
+                if clock()>limit or not is_game(self.h) or owner(self.h)!=self.identity:
+                    raise RuntimeError('游戏窗口变化或长时间未返回')
+            self.wait(.35)
+            self.note('已回到游戏 · 重新识别')
+        raw=self.cam.grab(self.h)
+        self.stamp=clock()
+        height,width=self.shape=raw.shape[:2]
+        if width<1280 or abs(width/height-16/9)>.016:
+            raise RuntimeError('请使用 16:9 窗口，至少 1280 × 720')
+        if not self.valid():
+            self.attack.release()
+            raise RuntimeError('窗口切换，已取消本次输入')
+        return cv2.resize(raw,(1280,720),interpolation=cv2.INTER_AREA)
+
+    def stable(self,read,reason,timeout=7):
+        # Independent captures, including a new OCR reading before a debit.
+        previous=None
+        end=clock()+timeout
+        while clock()<end:
+            img=self.frame()
+            value=read(img)
+            key=(value,self.shape,self.epoch)
+            if value is not None and key==previous and self.valid() and clock()-self.stamp<1.1:
+                return value
+            previous=key
+            self.wait(.13)
+        raise RuntimeError(reason)
+
+    def page(self,*names,timeout=9):
+        def check(img):
+            s=dv.navigation(img)
+            return s if s in names else None
+        return self.stable(check,'未识别到预期页面，已停止操作',timeout)
+
+    def send(self,move,point=(),delay=.56):
+        seen=Seen('日常一条龙',move,tuple(2*v for v in point))
+        if clock()-self.stamp>1.1 or not perform(self.h,move,seen,dict(prepare_combat=True,daily_nav=True),
+                                                self.valid,self.shape):
+            raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
+        if delay:self.wait(delay)
+
+    def click(self,x,y):
+        self.send('click',(x,y))
+
+    def home(self):
+        def read(img):
+            state=dv.navigation(img)
+            if state in ('world','menu'):return state
+            if state in (*EVENTS,*F2,*PASS,'plan') and dv.has(dv.gray(img),'home'):return 'home'
+        state=self.stable(read,'未找到返回大世界按钮',14)
+        if state=='home':
+            self.click(1182,41)
+            state=self.page('world','menu',timeout=16)
+        if state=='menu':
+            self.send('menu')
+            self.page('world')
+
+    def menu(self,key,x,y):
+        if self.page('world','menu')=='world':
+            self.send('menu')
+            self.page('menu')
+        self.stable(lambda a:True if dv.menu_item(a,key) else None,'游戏菜单未显示目标入口')
+        self.click(x,y)
+        self.wait(.45)
+
+    def todo(self,target):
+        state=self.page('world','menu',*F2)
+        if state=='menu':
+            self.stable(lambda a:True if dv.menu_item(a,'f2') else None,'游戏菜单未显示待办事项')
+            self.click(370,307)
+        elif state=='world':self.send('todo')
+        self.wait(.46)
+        if self.page(*F2)!=target:
+            self.click(440 if target=='training' else 244,160)
+            self.wait(.37)
+            self.page(target)
+
+    def received(self,source):
+        # Character animation can show a transient copy of the event page.
+        self.page('got',timeout=23)
+        self.click(640,661)
+        self.page(source)
+        self.free+=1
+
+    def events(self):
+        self.note('免费奖励 · 城中大事签到')
+        self.menu('events',258,305)
+        for kind,tab,y in (('first','first_tab',157),('opening','login_tab',218)):
+            if self.page(*EVENTS)!=kind:
+                def tab_ready(img):
+                    if dv.scene(img) in EVENTS:
+                        return bool(dv.has(dv.gray(img),tab,.71))
+                if not self.stable(tab_ready,'未找到签到入口'):
+                    self.note('对应签到活动未显示，跳过')
+                    continue
+                self.click(120,y)
+                self.page(kind)
+            pt=self.stable(lambda a:dv.event_reward(a,kind),'签到卡片状态不稳定')
+            if pt:
+                self.click(*pt)
+                self.received(kind)
+        self.home()
+
+    def stages(self):
+        self.note('免费奖励 · 阶段计划')
+        self.menu('plan',518,390)
+        self.page('plan')
+        seen=set()
+        for _ in range(6):
+            pt=self.stable(dv.stage_reward,'阶段计划状态不稳定')
+            if not pt or pt in seen:break
+            seen.add(pt)
+            self.click(*pt)
+            self.received('plan')
+        self.home()
+
+    def pass_page(self,tab):
+        current=self.page(*PASS)
+        if current!=tab:
+            self.click(593 if tab=='pass_tasks' else 532,43)
+            self.page(tab)
+        return self.stable(lambda img:dv.pass_reward(img,tab),'侦探行令有红点，但未确认「一键收取」，请手动查看')
+
+    def pass_finish(self,tab):
+        # 纪事 can grant experience directly or show a level-up overlay.
+        # 行录 can show 已获得. Never confirm a purchase or a choice dialog.
+        for _ in range(3):
+            state=self.page(*PASS,'pass_up','got',timeout=11)
+            if state=='got':
+                self.click(640,661)
+            elif state=='pass_up':
+                self.wait(1.2)
+                if self.page(*PASS,'pass_up','got')=='pass_up':
+                    self.click(640,555)
+            else:
+                if state==tab:
+                    self.stable(lambda a:True if dv.pass_reward(a,tab)==() else None,
+                                '侦探行令领取状态未刷新，不再重复点击',5)
+                elif tab!='pass_tasks':
+                    raise RuntimeError('行录页面已变化，请手动核对')
+                self.free+=1
+                return
+        raise RuntimeError('侦探行令结算未结束')
+
+    def battle_pass(self):
+        self.note('大月卡 · 侦探行令 · 核对纪事')
+        self.menu('pass',978,306)
+        for tab in PASS:
+            if tab=='pass_track':self.note('大月卡 · 侦探行令 · 核对行录等级奖励')
+            point=self.pass_page(tab)
+            if point:
+                self.click(*point)
+                self.pass_finish(tab)
+        self.home()
+
+    def gifts(self):
+        self.note('日常活跃 · 城中漫游')
+        self.todo('roam')
+        seen=set()
+        for _ in range(5):
+            step=self.stable(dv.milestone,'未能确认活跃奖励')
+            if not step:break
+            level,x,y=step
+            if level in seen:raise RuntimeError('活跃奖励状态未刷新')
+            seen.add(level)
+            self.note(f'领取 {level} 点活跃奖励')
+            self.click(x,y)
+            self.received('roam')
+            self.stable(lambda a:True if dv.collected(a,level) else None,'未见活跃档位领取标记')
+        self.home()
+
+    def setup(self):
+        self.note('历练 · 核对简化模式和战斗辅助')
+        setup=Setup()
+        # The native setup verifier normally expects the expanded F1/Esc bar.
+        if self.stable(lambda a:dv.compact(a) if dv.navigation(a)=='world' else None,'未能确认大世界'):
+            self.send('menu')
+            self.page('menu')
+        end=clock()+46
+        while clock()<end:
+            frame=self.frame()
+            if setup.verified and dv.compact(frame) and dv.navigation(frame)=='world':
+                self.page('world')
+                return
+            step=setup.observe(frame,clock())
+            if setup.ready:return
+            if step and setup.propose(self.frame())==step:
+                self.note('历练 · '+step.label)
+                self.send(step.action,(step.x,step.y) if step.x else (),0)
+                setup.record(step,clock())
+            self.wait(.12)
+        raise RuntimeError('未能核对自动战斗设置')
+
+    def select(self):
+        plan=self.plan
+        self.note(f'历练 · {plan.group} / {plan.name} · 预算 {plan.budget} 点')
+        self.todo('training')
+        def read_list(img):
+            loc=dv.category(self.reader,img,plan.group)
+            funds=dv.energy(self.reader,img,'training')
+            if loc and funds is not None:return loc,funds
+        pt,available=self.stable(read_list,'分类或当前体力无法核对')
+        if available<plan.unit:
+            self.note('体力不足一份，跳过历练')
+            self.home()
+            return False
+        self.click(*pt)
+        for index in range(6):
+            def read_card(img):
+                if dv.scene(img)=='training':return dv.destination(self.reader,img,plan.name) or ()
+            target=self.stable(read_card,'副本列表未稳定')
+            if target:break
+            if index==5:raise RuntimeError(f'没有找到可前往的「{plan.name}」，请检查解锁状态')
+            self.send('scroll_down',(935,411))
+        self.click(*target)
+        dest=self.stable(lambda a:dv.travel(self.reader,a,plan),'快速移动页副本名或消耗不符')
+        self.click(*dest)
+        return True
+
+    def enter(self):
+        plan=self.plan
+        self.note('历练 · 等待传送和入口提示')
+        def entrance(img):
+            if dv.prompt(img,'open'):return 'open'
+            if dv.scene(img) in ('world',''):
+                loc=dv.gate(self.reader,img,plan)
+                if loc:return loc[0]//40
+        for attempt in range(8):
+            gate=self.stable(entrance,'没有找到对应的历练入口',60 if not attempt else 6)
+            if gate=='open':
+                self.send('F')
+                break
+            if not 11<=gate<=20:raise RuntimeError('历练入口偏离视野，请手动靠近')
+            self.send('near',delay=.22)
+        else:raise RuntimeError('未出现「F 开启历练」，已停止移动')
+
+        for attempt in range(2):
+            name,rank,fee,available=self.stable(lambda a:dv.detail(self.reader,a),'无法确认历练和难度')
+            if name!=plan.name or fee!=plan.unit or available is None:
+                raise RuntimeError('副本或消耗不符，请核对')
+            if available<fee:raise RuntimeError('体力不足，未进本')
+            if plan.tier in (0,rank):
+                self.note(f'进入 {name} · {dv.TIER[rank]} · 现有 {available} 点')
+                self.click(1110,660)
+                return
+            if not attempt:self.click(106,95+54*(plan.tier-1))
+        raise RuntimeError('指定难度未解锁或切换失败，未进本')
+
+    def battle(self):
+        self.note('历练 · 等待战斗界面，切出自动松开普攻')
+        guard=Guard()
+        end=clock()+270
+        seen=0
+        last=0
+        moves=turns=scans=0
+        prior=None
+        while clock()<end:
+            img=self.frame()
+            now=clock()
+            cue=guard.observe(img,now,self.plan.dodge_ms)
+            if cue:
+                seen+=1
+                last=now
+                prior=None
+                if seen==2:self.note('历练战斗中 · 简化模式')
+                status,_,move=cue
+                if move and getattr(self.plan,move):
+                    self.attack.release()
+                    self.send(move,delay=.04)
+                elif status=='战斗中':
+                    self.attack.update(self.h,False,self.valid,self.shape)
+                else:self.attack.release()
+                self.wait(.033)
+                continue
+            self.attack.release()
+            if seen<2:
+                if now>end-225:raise RuntimeError('未进入战斗，已停止')
+                self.wait(.12)
+                continue
+            if now-last>65:raise RuntimeError('未能靠近历练奖励点')
+            if dv.prompt(img,'take'):
+                if prior=='take':
+                    self.send('F')
+                    return
+                prior='take'
+                self.wait(.1)
+                continue
+            pos=dv.marker(img)
+            if dv.navigation(img)!='world':
+                prior=None
+                self.wait(.1)
+                continue
+            if not pos:
+                # After the fight the reward can be behind the character. Rotate only
+                # in exploration HUD, never walk until the chest symbol is in view.
+                if now-last>4 and prior=='scan' and scans<28 and not moves:
+                    scans+=1
+                    self.send('turn_right',(1040,180),.22)
+                else:self.wait(.12)
+                prior='scan'
+                continue
+            if not isinstance(prior,tuple) or abs(prior[0]-pos[0])>70:
+                prior=pos
+                self.wait(.08)
+                continue
+            if not moves and not turns:self.note('历练 · 靠近白色奖励点')
+            if moves>=18 or turns>=30:raise RuntimeError('未能对准奖励点，已停止移动')
+            if abs(pos[0]-640)>86:
+                turns+=1
+                self.send('turn_left' if pos[0]<640 else 'turn_right',pos,.12)
+            else:
+                moves+=1
+                self.send('near' if pos[1]<135 else 'walk',delay=.14)
+            prior=None
+        raise RuntimeError('历练战斗超时')
+
+    def payout(self):
+        b=self.stable(lambda a:dv.bill(self.reader,a),'未识别到两档奖励和体力余额')
+        n=self.book.choice(b)
+        if not n:raise RuntimeError('剩余预算或体力不足一份，未领取')
+        if n!=b.selected:
+            self.click(876,319 if n==1 else 408)
+            b=self.stable(lambda a:dv.bill(self.reader,a),'领取倍率未确认')
+        if b.selected!=n:raise RuntimeError('领取倍率没有切换成功，未领取')
+        self.book.reserve(b)
+        self.note(f'历练 · {n} 倍 · 本次 {self.book.pending} 点 · 原有 {b.available} 点')
+        self.click(754,510)
+        result=self.stable(lambda a:dv.receipt(self.reader,a),'未见历练结算，停止重复领取',18)
+        again=self.book.settle(result)
+        self.note('历练 · '+self.book.summary())
+        self.click(810 if again else 470,660)
+        return again
+
+    def execute(self):
+        try:
+            self.page('world','menu',*F2,timeout=16)
+            if self.plan.events or self.plan.stages or self.plan.budget or (self.plan.pass_rewards and not self.plan.gifts):self.home()
+            if self.plan.events:self.events()
+            if self.plan.stages:self.stages()
+            if self.plan.budget:
+                self.setup()
+                if self.select():
+                    self.enter()
+                    while True:
+                        self.battle()
+                        if not self.payout():break
+                    self.page('world',timeout=60)
+            if self.plan.gifts:self.gifts()
+            if self.plan.pass_rewards:self.battle_pass()
+            return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
+        finally:
+            self.attack.release()
+            self.cam.close()
+
+
+class Daily(Entry):
+    def __init__(self):
+        super().__init__()
+        self.attack=BasicAttack()
+        self.plan=dv.Plan()
+        self.book=Ledger(self.plan)
+
+    def begin(self,plan,path,folder):
+        if self.thread and self.thread.is_alive():return
+        self.plan=plan
+        self.book=Ledger(plan)
+        self.start(path,folder)
+
+    def detect(self,img,launcher,reader):
+        if not launcher:
+            h,w=img.shape[:2]
+            if w>=1280 and abs(w/h-16/9)<.016:
+                state=dv.navigation(cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA))
+                if state in (*F2,'menu'):return Cue('world')
+        return super().detect(img,launcher,reader)
+
+    def stopped(self):
+        return '日常已停止 · '+self.book.summary()
+
+    def loop(self,path,folder):
+        if self.plan.launch:
+            msg=super().loop(path,folder)
+            if msg!=READY:return msg
+        h=locate()
+        if not h:return '请先进入游戏大世界，或勾选启动游戏'
+        if read_only(h):return PERMISSION
+        if self.stop.is_set():return self.stopped()
+        focus(h)
+        try:
+            return Route(self,h).execute()
+        except Exception as exc:
+            reason=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
+            return '日常中止 · '+reason[:70]+' · '+self.book.summary()

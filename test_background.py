@@ -1,0 +1,84 @@
+"""Standalone Win32 test. Messages are restricted to an invisible local test window."""
+import time,unittest
+from unittest.mock import patch
+from screen import w,win32api,win32con as wc
+from actions import background_input, DEFAULTS, perform
+from vision import Seen
+
+class Background(unittest.TestCase):
+    def test_messages(self):
+        events=[]
+        def listener(h,msg,wp,lp):
+            if msg in (wc.WM_ACTIVATE,wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP,
+                       wc.WM_RBUTTONDOWN,wc.WM_RBUTTONUP):
+                events.append((msg,wp,lp & 0xffffffff))
+                return 0
+            return w.DefWindowProc(h,msg,wp,lp)
+        window=w.WNDCLASS()
+        window.lpfnWndProc=listener
+        window.lpszClassName='OKSP_Offline_Message_Test'
+        window.hInstance=win32api.GetModuleHandle(None)
+        atom=w.RegisterClass(window)
+        h=w.CreateWindow(atom,'OK-SP test',wc.WS_POPUP,0,0,1280,720,0,0,window.hInstance,None)
+        try:
+            with patch('actions.is_game',side_effect=lambda handle:handle==h),patch('actions.send') as physical,patch('actions.win32api.SetCursorPos') as cursor:
+                def op(move,cfg=DEFAULTS,allowed=lambda:True):
+                    ok=background_input(h,move,Seen("test","next",(1200,750)),cfg,allowed,(720,1280))
+                    w.PumpWaitingMessages()
+                    return ok
+                self.assertFalse(op('F',dict(DEFAULTS,background=False)))
+                for key in ('F','Space','click','hold'):
+                    self.assertTrue(op(key,dict(DEFAULTS,hold=60)))
+                self.assertEqual([m for m,_,_ in events],[256,257,256,257,wc.WM_ACTIVATE,512,513,514,513,514])
+                self.assertEqual([v for _,v,_ in events[:4]],[70,70,32,32])
+                self.assertTrue(events[1][2]&0xc0000000==0xc0000000)
+                self.assertEqual(events[4][1],wc.WA_ACTIVE)
+                self.assertEqual(events[6][2],375<<16|600)
+                self.assertEqual(events[8][2],360<<16|640)
+                self.assertFalse(op('hold',allowed=iter([True,True,True,False]).__next__))
+                self.assertEqual([m for m,_,_ in events[-2:]],[513,514])
+                n=len(events)
+                for key in ('guard','dodge','attack','hotel_e','hotel_q'):
+                    self.assertFalse(op(key,dict(DEFAULTS,hotel=True,hotel_e=True,hotel_q=True)))
+                self.assertEqual(len(events),n)
+                for key,vk in [('walk',87),('near',87),('left',65),('right',68),('back',83)]:
+                    self.assertTrue(op(key,dict(DEFAULTS,quest=True)))
+                    self.assertEqual([(m,v) for m,v,_ in events[-2:]],[(256,vk),(257,vk)])
+                self.assertFalse(op('turn_right',dict(DEFAULTS,quest=True)))
+                self.assertFalse(op('attack',dict(DEFAULTS,quest=True,quest_fight=True)))
+                physical.assert_not_called()
+                cursor.assert_not_called()
+        finally:
+            w.DestroyWindow(h)
+            w.UnregisterClass(atom,window.hInstance)
+
+    def test_cursor_returns_to_original_location(self):
+        from actions import cursor_message
+        old,goal=(20,31),(803,218)
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+                patch('actions.down',side_effect=lambda vk:vk==27),patch('actions.time.sleep'):
+            win.ClientToScreen.return_value=goal
+            win.GetCursorPos.side_effect=[old,(22,31),old,old,old,goal,goal]
+            self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[513,514])
+            self.assertTrue(all(c.args[0]==10 for c in win.PostMessage.call_args_list))
+            win.GetCursorPos.side_effect=[old,old,old,goal,(107,114)]
+            move.reset_mock()
+            self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
+            move.assert_called_once_with(goal)
+            win.GetCursorPos.side_effect=[old,old]
+            win.PostMessage.reset_mock()
+            self.assertFalse(cursor_message(10,780,180,123,lambda:True,lambda:True,lambda:False))
+            win.PostMessage.assert_not_called()
+
+    def test_foreground_click(self):
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move,patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),patch('actions.send') as send:
+            win.GetForegroundWindow.return_value=win.WindowFromPoint.return_value=10
+            win.GetClientRect.return_value=(0,0,1280,720)
+            win.ClientToScreen.return_value=win.GetCursorPos.return_value=(301,202)
+            self.assertTrue(perform(10,'click',Seen("test","skip",(600,400)),DEFAULTS,lambda:True,(720,1280)))
+            move.assert_called_once_with((301,202))
+            self.assertEqual(send.call_count,2)
+
+if __name__=='__main__':unittest.main()

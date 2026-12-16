@@ -1,0 +1,495 @@
+import os,sys,time,json,logging,traceback,ctypes
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent
+# The portable executable starts data/app/app.py. Keep the source checkout's
+# existing paths, and let OpenVINO resolve its cache against the portable root.
+PORTABLE=(ROOT.name=='app' and ROOT.parent.name=='data' and
+          (ROOT.parent/'python/pythonw.exe').is_file())
+HOME=ROOT.parent.parent if PORTABLE else ROOT
+CONFIG=ROOT.parent/'config' if PORTABLE else ROOT
+LOGS=HOME/'logs' if PORTABLE else ROOT/'runtime'
+RUNTIME=HOME/'cache' if PORTABLE else ROOT/'runtime'
+os.chdir(HOME)
+for directory in (CONFIG,LOGS,RUNTIME):
+    directory.mkdir(exist_ok=True)
+if sys.stdout is None or PORTABLE:
+    sys.stdout=sys.stderr=open(LOGS/'assistant.log',"a",encoding="utf-8",buffering=1)
+from screen import w, is_game, locate, read_only
+from actions import down, DEFAULTS
+from worker import Worker
+from coffee import Coffee
+from daily import Daily
+from daily_vision import Plan as DailyPlan, DEFAULT_NAME
+from entry import Entry, discover, official, AUTH
+from race import RacePlan
+from vine import VinePlan
+from affairs import Plan
+from panel_kit import Shell
+import psutil
+from PySide6.QtCore import Qt,QTimer,Signal,QLockFile
+from PySide6.QtGui import QPixmap,QImage,QIcon
+from PySide6.QtWidgets import QApplication,QMessageBox,QFileDialog
+from qfluentwidgets import FluentIcon, Theme, setTheme
+import dashboard
+
+class Panel(Shell):
+
+    def __init__(self):
+        super().__init__()
+        icon_path=ROOT/('ok-sp.ico' if PORTABLE else 'icons/ok-sp.ico')
+        self.brand_icon=QIcon(str(icon_path)) if icon_path.is_file() else None
+        self.setWindowTitle("OK-SP  ·  白银之城助手  ·  "+"标准版")
+        self.worker=Worker()
+        self.entry=Entry()
+        self.daily=Daily()
+        self.active_entry=self.entry
+        self.entering=False
+        self.coffee=Coffee()
+        self.brewing=False
+        self.racing=False
+        self.running=False
+        self.buttons={}
+        self.prev={}
+        self.cfgpath=CONFIG/'settings-standard.json'
+        cfg=dict(DEFAULTS,theme='dark',launcher_path='',entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
+                 daily_launch=True,daily_events=True,daily_stages=True,daily_gifts=True,
+                 daily_pass=True,daily_double=True,daily_budget=60)
+        try:
+            data=json.loads(self.cfgpath.read_text(encoding='utf8'))
+            cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
+        except Exception:pass
+        if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
+        self.launcher_path=cfg['launcher_path']
+        dashboard.setup(self,cfg)
+        self.refresh_launcher()
+        self.entry.progress.connect(self.entry_note)
+        self.entry.finished.connect(self.entry_done)
+        self.daily.progress.connect(self.entry_note)
+        self.daily.finished.connect(self.entry_done)
+        self.worker.objective.connect(self.goal.setText)
+        self.worker.objective.connect(self.task_state.setText)
+        self.note("后台仅向游戏窗口投递消息，游戏可能忽略后台输入。")
+        if read_only(locate()):
+            self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。" if PORTABLE
+                      else "游戏权限较高，当前仅能识别。请改用管理员快捷方式。")
+            self.status.setText("仅可识别  ·  游戏以管理员权限运行")
+        self.worker.status.connect(self.status.setText)
+        self.worker.status.connect(self.summary.setText)
+        self.worker.event.connect(self.note)
+        self.worker.halted.connect(self.halt)
+        self.worker.preview.connect(self.picture)
+        self.coffee.finished.connect(self.coffee_done)
+        self.coffee.preview.connect(self.picture)
+        self.coffee.event.connect(self.coffee_note)
+        self.timer=QTimer(self)
+        self.timer.timeout.connect(self.keys)
+        self.timer.start(28)
+        self.window_monitor=QTimer(self)
+        self.window_monitor.timeout.connect(self.refresh_window)
+        self.window_monitor.start(1000)
+        self.sync()
+        self.refresh_window()
+        self.worker.thread.start()
+
+    def change_theme(self,*_):
+        theme=self.theme_selector.currentData()
+        setTheme(dashboard.THEMES[theme],save=False)
+        self.recolor()
+        self.save_config()
+
+    def system_theme(self,scheme):
+        if self.theme_selector.currentData()=='system':
+            setTheme(Theme.DARK if scheme==Qt.ColorScheme.Dark else Theme.LIGHT,save=False)
+            self.recolor()
+
+    def refresh_window(self):
+        h=locate()
+        if not h:
+            state,color='未连接','#888b97'
+        elif read_only(h):
+            state,color='仅识别','#dc9c39'
+        elif w.GetForegroundWindow()==h:
+            state,color='前台','#2ac88a'
+        else:
+            state,color='后台','#4299ed'
+        if self.connection.text()!=state:
+            self.connection.setText(state)
+            self.dot.setStyleSheet('QLabel[ink]{color:'+color+'}')
+        self.refresh_power()
+
+    def refresh_power(self):
+        stop=self.brewing or self.entering or self.worker.preparing
+        title='停止任务' if self.brewing or self.entering else '停止检查' if stop else '暂停助手' if self.running else '启动助手'
+        if self.power_text.text()!=title:
+            self.power_text.setText(title)
+            self.power_icon.symbol=FluentIcon.PAUSE_BOLD if self.running or stop else FluentIcon.POWER_BUTTON
+            self.power_icon.refresh()
+        self.start.setAccessibleName(title+' F8')
+        self.summary.setText(self.status.text())
+
+    def power(self):
+        if self.entering:
+            self.active_entry.stop.set()
+            return
+        if self.worker.preparing and not self.brewing:
+            self.worker.cancel_setup()
+            self.status.setText('已停止战斗设置检查')
+            self.refresh_power()
+        else:
+            self.toggle()
+
+    def picture(self,img):
+        q=QImage(img.data,640,360,img.strides[0],QImage.Format_BGR888)
+        self.pic.setPixmap(QPixmap.fromImage(q).scaled(480,270,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+
+    def note(self,msg):
+        self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
+        if self.events.count()>80:self.events.takeItem(80)
+
+    def sync(self,*_):
+        if self.entering:return
+        modes=[self.buttons[k] for k in ('hotel','quest') if k in self.buttons]
+        active=[w for w in modes if w.isChecked()]
+        if len(active)>1:
+            selected=self.sender() if self.sender() in active else active[0]
+            for other in active:
+                if other is selected:continue
+                other.blockSignals(True)
+                other.setChecked(False)
+                other.blockSignals(False)
+        cfg=self.worker.edition_config(DEFAULTS)
+        cfg.update({k:v.isChecked() for k,v in self.buttons.items()})
+        cfg['dodge_ms']=self.delay.value()
+        self.delay.setEnabled(cfg['dodge'] and not self.brewing)
+        for key in ('navigate','quest_fight'):
+            self.buttons[key].setEnabled(cfg['quest'] and not self.brewing)
+        self.buttons['hotel_start'].setEnabled(cfg['hotel'] and not self.brewing)
+        if cfg['auto_combat']:
+            self.buttons['quest_fight'].setEnabled(False)
+            cfg['quest_fight']=False
+        if cfg['hotel']:
+            self.goal.setText('希尔伯特旅馆 · 请在前台显示房间进度。选卡、选门和商店由你操作。')
+        else:
+            choices='跟随任务和旅馆战斗'
+            self.goal.setText('等待任务追踪栏' if cfg['quest'] else choices+'可选一项。请先点「仅识别一次」核对目标。')
+        self.task_state.setText(self.goal.text())
+        prepare=cfg['auto_combat'] and self.sender() is self.buttons['auto_combat'] and not self.brewing
+        self.worker.configure(cfg,self.running,prepare)
+        if prepare:
+            self.note('检查简化模式 · 辅助化解关 · 四项进攻辅助开 · F8 中止')
+            self.status.setText('自动战斗仅前台 · 请切回游戏大世界或设置页')
+        self.input_mode.setText('允许后台' if cfg['background'] else '仅前台')
+        self.tasks.refresh()
+        self.refresh_power()
+        self.save_config()
+
+    def save_config(self,*_):
+        cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),
+                 launcher_path=self.launcher_path,entry_record=self.entry_record.isChecked(),
+                 daily_name=self.daily_name.currentText(),daily_tier=self.daily_tier.currentIndex(),
+                 daily_launch=self.daily_launch.isChecked(),daily_events=self.daily_events.isChecked(),
+                 daily_stages=self.daily_stages.isChecked(),daily_gifts=self.daily_gifts.isChecked(),
+                 daily_pass=self.daily_pass.isChecked(),daily_double=self.daily_double.isChecked(),
+                 daily_budget=self.daily_budget.value())
+        cfg['quest_fight']=self.buttons['quest_fight'].isChecked()
+        self.cfgpath.write_text(json.dumps(cfg,indent=2),encoding='utf8')
+
+    def toggle(self):
+        if self.entering:
+            self.active_entry.stop.set()
+            return
+        if self.brewing:
+            self.coffee.stop.set()
+            return
+        self.running=not self.running
+        self.sync()
+        self.status.setText("已启动 · 等待游戏画面" if self.running else "已暂停  ·  不发送按键")
+        self.refresh_power()
+        self.note("已启动" if self.running else "已暂停")
+
+    def refresh_launcher(self):
+        path=self.launcher_path or discover()
+        self.entry_path.setText((path if official(path) else '未找到，请选择 SilverPalaceLauncherCN 目录下的 Launcher.exe'))
+
+    def choose_launcher(self):
+        if self.brewing or self.entering:return
+        path,_=QFileDialog.getOpenFileName(self,'选择白银之城官方启动器',self.launcher_path or discover(),'Launcher.exe (Launcher.exe)')
+        if not path:return
+        if not official(path):
+            self.entry_status.setText('请选择已安装游戏的 SilverPalaceLauncherCN 目录下的 Launcher.exe')
+            return
+        self.launcher_path=path
+        self.refresh_launcher()
+        self.save_config()
+
+    def start_daily(self):
+        if self.entering:
+            self.active_entry.stop.set()
+            return
+        try:
+            plan=DailyPlan(launch=self.daily_launch.isChecked(),events=self.daily_events.isChecked(),
+                           stages=self.daily_stages.isChecked(),gifts=self.daily_gifts.isChecked(),
+                           pass_rewards=self.daily_pass.isChecked(),
+                           group=self.daily_group.currentText(),name=self.daily_name.currentText(),
+                           tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
+                           budget=self.daily_budget.value() if self.daily_spend.isChecked() else 0,
+                           guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
+                           dodge_ms=self.delay.value())
+        except ValueError as exc:
+            self.daily_status.setText(str(exc))
+            return
+        self.start_entry(plan)
+
+    def entry_note(self,text):
+        daily=self.active_entry is self.daily
+        (self.daily_status if daily else self.entry_status).setText(text)
+        self.status.setText(text)
+        self.summary.setText(text)
+        self.note(('日常 · ' if daily else '启动游戏 · ')+text)
+
+    def start_entry(self,plan=None):
+        if self.entering:
+            self.active_entry.stop.set()
+            return
+        if self.brewing:return
+        if self.running:self.toggle()
+        self.worker.cancel_setup()
+        daily=isinstance(plan,DailyPlan)
+        self.active_entry=self.daily if daily else self.entry
+        self.entering=True
+        self.entry_controls=[w for w in (*self.shared_controls(),self.delay,self.brew,self.collect,
+            self.race_only,self.race_claim,self.vine_go,*self.vine_options) if w.isEnabled()]
+        for control in self.entry_controls:control.setEnabled(False)
+        action=self.daily_go if daily else self.entry_go
+        action.setEnabled(True)
+        action.setText('停止任务    F8')
+        self.refresh_power()
+        self.tasks.refresh()
+        self.entry_note('正在检查官方启动器和游戏窗口' if not daily or plan.launch else '正在连接游戏窗口')
+        folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
+        if daily:self.daily.begin(plan,self.launcher_path,folder)
+        else:self.entry.start(self.launcher_path,folder)
+
+    def entry_done(self,text):
+        self.entering=False
+        for control in self.entry_controls:control.setEnabled(True)
+        self.entry_go.setText('启动并进入')
+        self.daily_go.setText('开始一条龙')
+        if self.active_entry is self.daily:self.daily_spend.setChecked(False)
+        self.sync()
+        self.entry_note(text)
+        if text==AUTH or '需要手动' in text:
+            QApplication.alert(self,15000)
+            QApplication.beep()
+
+    def cafe_hint(self,*_):
+        peak=self.cafe_mode.currentData()=='peak'
+        self.budget.setMinimum(2 if peak else 20)
+        self.budget.setSingleStep(2 if peak else 20)
+        self.fee_hint.setText(('每份消耗 2 点，按剩余预算减份。' if peak else '每局消耗 20 点，自动选择末关。')+'预算按本次启动合计。')
+
+    def start_race(self,claim):
+        self.toggle_coffee(race=RacePlan(claim,self.race_course.currentData()))
+
+    def vine_hint(self,*_):
+        paid=self.vine_claim.isChecked()
+        self.vine_budget.setEnabled(paid and not self.brewing)
+        self.vine_rounds.setEnabled(not paid and not self.brewing)
+        total=self.vine_budget.value()
+        if paid:
+            retry='失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。'
+            text=(f'本次最多消耗 {total} 点空闲行程，最多 {total//5} 份。不限制开局次数，余额不足一份时停止。'+retry
+                  if total%5==0 else '体力预算必须为 5 的倍数，请调整后再开始。')
+            self.vine_fee.setText(text)
+            return
+        count=self.vine_rounds.value()
+        fee='跳过体力奖励，消耗 0 点空闲行程。'
+        retry=('失败后用剩余次数重试。' if self.vine_retry.isChecked() else '失败即停止。') if count>1 else '只打一次，结束即停。'
+        self.vine_fee.setText(f'{self.vine_mode.currentText()}，最多 {count} 次。'+retry+fee)
+
+    def start_vine(self,advice=False):
+        if self.brewing:
+            self.coffee.stop.set()
+            return
+        paid=self.vine_claim.isChecked() and not advice
+        if paid and self.vine_budget.value()%5:
+            self.vine_status.setText('体力预算必须为 5 的倍数，尚未启动')
+            return
+        job=VinePlan(rounds=1 if advice or paid else self.vine_rounds.value(),
+                     shop=self.vine_shop.isChecked() and not advice,claim=paid,advice=advice,
+                     cursor_sync=self.vine_cursor.isChecked() and not advice,
+                     advance=self.vine_mode.currentData()=='advance' and not advice,
+                     retry_loss=self.vine_retry.isChecked(),
+                     budget=self.vine_budget.value() if paid else 0)
+        self.toggle_coffee(vine=job)
+
+    def shared_controls(self):
+        items=[self.daily_go,*self.daily_options,self.entry_go,self.entry_record,self.entry_browse,self.probe_button,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
+        return items
+
+    def toggle_coffee(self,claim=False,race=None,vine=None):
+        if self.entering:return
+        if self.brewing:
+            self.coffee.stop.set()
+            return
+        if self.running:self.toggle()
+        self.worker.cancel_setup()
+        self.brewing=True
+        self.delay.setEnabled(False)
+        self.racing=race is not None
+        self.race_only.setEnabled(self.racing)
+        self.race_claim.setEnabled(False)
+        self.brew.setEnabled(not self.racing and not vine)
+        self.collect.setEnabled(not self.racing and not vine)
+        for item in self.vine_options:item.setEnabled(False)
+        self.vine_go.setEnabled(bool(vine))
+        if vine:
+            self.vine_go.setText('停止闯关    F8')
+            self.vine_status.setText('正在读取牌桌…')
+        elif self.racing:
+            self.race_only.setText('停止竞赛    F8')
+        else:
+            self.brew.setText("停止咖啡工坊    F8")
+            self.collect.setText("停止    F8")
+        for item in self.shared_controls():
+            item.setEnabled(False)
+        self.tasks.refresh()
+        self.refresh_power()
+        self.cafe_log.clear()
+        self.coffee_note("等待游戏画面 · F8 可随时停止")
+        plan=vine or race
+        self.vine_active=bool(vine)
+        if vine:
+            plan_text=(f'体力预算 {vine.budget} 点 · 胜负都领' if vine.budget else
+                       f'最多开局 {vine.rounds} 次 · 不消耗体力')
+            self.note('仅分析当前手牌' if vine.advice else
+                      f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
+        elif self.racing:
+            self.coffee_note(self.race_course.currentText()+" · 一场 · "+("领奖消耗 25 点体力" if race.claim else "不自动领取"))
+        elif claim:
+            plan=Plan(self.cafe_mode.currentData(),self.rounds.value(),self.budget.value())
+            self.note(f'{self.cafe_mode.currentText()} · 上限 {plan.rounds} 局，共 {plan.budget} 点体力')
+        else:
+            self.note("工坊启动 · 探索与剧情任务暂停，结算后停止")
+        self.coffee.start(self.buttons["background"].isChecked(),plan)
+
+    def coffee_note(self,text):
+        self.note(text)
+        if getattr(self,'vine_active',False) and '仅提示 ·' not in text:
+            self.vine_status.setText(text)
+        self.cafe_log.insertItem(0,time.strftime("%H:%M:%S")+"    "+text)
+        if self.cafe_log.count()>80:self.cafe_log.takeItem(80)
+        self.status.setText(("红藤 · " if getattr(self,'vine_active',False) else "骑术 · " if self.racing else "工坊 · ")+text[:42])
+
+        self.refresh_power()
+
+    def coffee_done(self,text):
+        self.brewing=False
+        self.vine_go.setText('自动闯关')
+        self.vine_go.setEnabled(True)
+        for item in self.vine_options:item.setEnabled(True)
+        self.vine_hint()
+        self.delay.setEnabled(self.buttons["dodge"].isChecked())
+        self.brew.setText("只制作，不领奖")
+        self.collect.setText('制作并领奖')
+        self.race_only.setText('只比赛，不领奖')
+        for button in (self.brew,self.collect,self.race_only,self.race_claim):
+            button.setEnabled(True)
+        for item in self.shared_controls():
+            item.setEnabled(True)
+        self.sync()
+        self.coffee_note(text)
+        self.vine_active=False
+        self.racing=False
+
+    def halt(self,msg):
+        if self.running:self.toggle()
+        self.status.setText(msg[:110])
+        self.note(msg[:65])
+
+    def keys(self):
+        self.worker.attack.watch()
+        self.daily.attack.watch()
+        paused=self.worker.combat_paused and (self.running or self.worker.preparing)
+        if paused!=getattr(self,'combat_was_paused',False):
+            self.combat_was_paused=paused
+            self.combat_state.setText('自动战斗已暂停 · 切回游戏并确认战斗画面后继续。' if paused else
+                                      '在大世界检查设置，进入战斗才长按普攻。切出松开，F8 停止。游戏设置会保留。')
+        for vk in (0x77,):
+            now=down(vk)
+            edge=now and not self.prev.get(vk,False)
+            self.prev[vk]=now
+            if not edge:continue
+            if vk==0x77 and (self.entering or self.worker.preparing or self.brewing or self.running or self.isActiveWindow() or is_game(w.GetForegroundWindow())):
+                self.power()
+
+    def probe(self):
+        self.worker.probe=True
+
+    def closeEvent(self,event):
+        self.active_entry.stop.set()
+        self.daily.attack.release()
+        if self.active_entry.thread:self.active_entry.thread.join(2)
+        self.worker.live=False
+        self.worker.cancel_setup()
+        self.worker.attack.release()
+        self.coffee.stop.set()
+        if self.coffee.thread:self.coffee.thread.join(2)
+        self.worker.exit.set()
+        self.worker.live=False
+        self.worker.thread.join(3)
+        event.accept()
+
+def check_portable(app,win):
+    """Exercise the shipped UI and OCR without polling hotkeys or capturing the game."""
+    from vision import Vision
+    from PySide6.QtGui import QPainter,QFont
+    import numpy as np
+    win.timer.stop()
+    win.window_monitor.stop()
+    win.setAttribute(Qt.WA_DontShowOnScreen)
+    win.show()
+    app.processEvents()
+    if win.running or not win.worker.thread.is_alive() or win.grab().isNull():
+        raise RuntimeError("标准版窗口初始化失败")
+    image=QImage(540,120,QImage.Format_BGR888)
+    image.fill(Qt.black)
+    painter=QPainter(image)
+    painter.setFont(QFont("Microsoft YaHei UI",32))
+    painter.setPen(Qt.white)
+    painter.drawText(36,84,"白银之城助手")
+    painter.end()
+    pixels=np.frombuffer(image.bits(),np.uint8).reshape(120,540,3)
+    words=Vision().words(pixels,0,0,540,120)
+    if not any("白银之城" in text for text,_,_ in words):
+        raise RuntimeError("中文识别自检失败")
+    print("OK-SP 自检通过",win.windowTitle(),words[0][0],flush=True)
+
+
+if __name__=='__main__':
+    if PORTABLE:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('OKSP.Standard')
+    app=QApplication(sys.argv)
+    lock=QLockFile(str(RUNTIME/'app.lock'))
+    if not lock.tryLock(50):
+        if '--self-test' in sys.argv:sys.exit(2)
+        QMessageBox.information(None,"OK-SP","白银之城助手已运行。请在任务栏切换窗口。")
+        sys.exit(0)
+    win=Panel()
+    if '--self-test' in sys.argv:
+        try:
+            check_portable(app,win)
+        finally:
+            win.close()
+            lock.unlock()
+        sys.exit(0)
+    win.show()
+    if '--test' in sys.argv:
+        def finish():
+            print(win.status.text(),win.worker.thread.is_alive(),win.size())
+            win.grab().save(str(RUNTIME/'panel.png'))
+            win.close()
+        win.probe()
+        QTimer.singleShot(6200,finish)
+    app.exec()
+    lock.unlock()

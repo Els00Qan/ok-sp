@@ -1,0 +1,246 @@
+"""Filterable task list. Navigation never sends commands to the game."""
+from dataclasses import dataclass
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QWidget, QStackedWidget, QSizePolicy, QHBoxLayout
+from qfluentwidgets import FluentIcon as Icon
+from panel_kit import (Button, Glyph, label, caption, surface, layout, scroll, rule,
+                       toggle, font)
+
+@dataclass(frozen=True)
+class Task:
+    name: str
+    hint: str
+    icon: Icon
+    group: str
+    tag: str = ''
+
+
+TASKS = {
+    'vine': Task('红藤秘弈', '重复当前关卡或逐关挑战，自动出牌', Icon.LIBRARY, 'manual'),
+    'daily': Task('日常一条龙', '启动游戏、领免费奖励、按预算历练，再领活跃和大月卡', Icon.CALENDAR, 'manual'),
+    'coffee': Task('咖啡工坊', '日常营业与峰值营业，自动制作咖啡', Icon.CAFE, 'manual'),
+    'race': Task('皇家骑术竞技赛', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
+    'enter': Task('启动并进入游戏', '打开官方启动器，处理更新并进入大世界', Icon.POWER_BUTTON, 'manual'),
+    'auto_combat': Task('自动战斗', '简化模式进攻，切到后台自动暂停', Icon.GAME, 'trigger', 'battle'),
+    'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
+    'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
+    'hotel': Task('希尔伯特旅馆', '自动靠近沙漏，触发并协助房间战斗', Icon.HOME, 'trigger', 'battle'),
+}
+FILTERS = {
+    'all': ('全部', Icon.TILES, 'manual'),
+    'manual': ('手动', Icon.SCROLL, 'mint'),
+    'trigger': ('触发任务', Icon.STOP_WATCH, 'trigger'),
+    'explore': ('探索', Icon.MOVE, 'lilac'),
+    'battle': ('战斗', Icon.GAME, 'gold')
+}
+
+
+class TaskGroup:
+    def __init__(self, group, column):
+        self.box = surface()
+        self.box.setMinimumWidth(254)
+        self.box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        stack = layout(self.box)
+        header = Button('group', height=45)
+        title, icon, tint = FILTERS[group]
+        header.setAccessibleName(title)
+        bar = layout(header, True, (15,0,16,0), 10)
+        bar.addWidget(Glyph(icon, tint, 18))
+        bar.addWidget(label(title, 14, True))
+        self.count = label('', 12, ink='chip')
+        bar.addWidget(self.count, 0, Qt.AlignVCenter)
+        bar.addStretch()
+        self.arrow = Glyph(Icon.UP, 'dim', 10)
+        bar.addWidget(self.arrow)
+        stack.addWidget(header)
+        self.area = scroll()
+        stack.addWidget(self.area, 1)
+        self.rows = layout(self.area.widget(), margins=(6,6,12,6), gap=4)
+        self.rows.setAlignment(Qt.AlignTop)
+        self.collapsed = False
+        self.limit = 16777215
+        header.clicked.connect(self.fold)
+        column.addWidget(self.box, 1)
+
+    def fold(self):
+        self.collapsed = not self.collapsed
+        self.arrow.symbol = Icon.DOWN if self.collapsed else Icon.UP
+        self.arrow.refresh()
+        self.area.setVisible(not self.collapsed)
+        self.box.setMaximumHeight(47 if self.collapsed else self.limit)
+
+    def update(self, count, limited):
+        self.count.setText(str(count))
+        self.box.setVisible(bool(count))
+        self.limit = 59+count*64 if limited else 16777215
+        if not self.collapsed:
+            self.box.setMaximumHeight(self.limit)
+
+
+class Tasks(QWidget):
+    def __init__(self, owner, cfg):
+        super().__init__()
+        self.p = owner
+        self.spec = dict(TASKS)
+        self.filters, self.rows, self.quick, self.pages = {}, {}, {}, {}
+        self.actions, self.reset, self.forms = {}, {}, {}
+        self.selected = None
+        main = layout(self, margins=(19,17,19,17), gap=15)
+        head = QHBoxLayout()
+        main.addLayout(head)
+        head.setSpacing(17)
+        head.addWidget(label('任务', 24, True))
+        strip = surface()
+        buttons = layout(strip, True, (4,3,4,3), 3)
+        head.addWidget(strip)
+        head.addStretch()
+        for key, (name, icon, tint) in FILTERS.items():
+            items = self.matches(key)
+            if not items:
+                continue
+            b = Button('filter', height=31)
+            b.setCheckable(True)
+            b.setAccessibleName(name)
+            b.setFixedWidth(86+len(name)*12)
+            row = layout(b, True, (10,0,10,0), 7)
+            row.addWidget(Glyph(icon, tint, 17))
+            b.caption = label(name, 13)
+            row.addWidget(b.caption)
+            row.addWidget(label(str(len(items)), 11, ink='count'), 0, Qt.AlignVCenter)
+            b.clicked.connect(lambda checked, k=key: self.filter(k))
+            buttons.addWidget(b)
+            self.filters[key] = b
+        body = QHBoxLayout()
+        body.setSpacing(15)
+        main.addLayout(body, 1)
+        left = QWidget()
+        column = layout(left, gap=12)
+        column.setAlignment(Qt.AlignTop)
+        self.groups = {g:TaskGroup(g, column) for g in ('manual', 'trigger')}
+        body.addWidget(left, 40)
+        self.detail = QStackedWidget()
+        self.detail.setObjectName('panel')
+        self.detail.setMinimumWidth(440)
+        body.addWidget(self.detail, 60)
+        for key, t in self.spec.items():
+            self.add_row(key, t, cfg)
+
+    def matches(self, key):
+        return [k for k,t in self.spec.items() if key in ('all', t.group, t.tag)]
+
+    def add_row(self, key, t, cfg):
+        item = Button('task', height=60)
+        item.setCheckable(True)
+        item.setAccessibleName(t.name)
+        item.setToolTip(t.hint)
+        item.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        row = layout(item, True, (15,0,12,0), 13)
+        row.addWidget(Glyph(t.icon, t.group, 23))
+        labels = QWidget()
+        labels.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lines = layout(labels, gap=3)
+        lines.setAlignment(Qt.AlignVCenter)
+        lines.addWidget(label(t.name, 14, True, elide=True))
+        lines.addWidget(label(t.hint, 12, ink='dim', elide=True))
+        row.addWidget(labels, 1)
+        self.rows[key] = item
+        if t.group == 'manual':
+            run = Button('small', icon=Icon.PLAY_SOLID, height=32)
+            run.setFixedWidth(32)
+            run.clicked.connect(lambda: self.launch(key))
+            self.quick[key] = run
+        else:
+            run = toggle(cfg[key], t.name)
+            self.p.buttons[key] = run
+            run.checkedChanged.connect(self.p.sync)
+        row.addWidget(run)
+        item.clicked.connect(lambda: self.select(key))
+        self.groups[t.group].rows.addWidget(item)
+
+    def detail_page(self, key, action, reset=None):
+        t = self.spec[key]
+        panel = QWidget()
+        self.pages[key] = panel
+        self.detail.addWidget(panel)
+        body = layout(panel, margins=(22,21,22,16), gap=12)
+        heading = QHBoxLayout()
+        body.addLayout(heading)
+        heading.addWidget(label(t.name, 20, True))
+        heading.addStretch()
+        heading.addWidget(action)
+        self.actions[key] = action
+        body.addWidget(caption(t.hint))
+        tabs = QHBoxLayout()
+        active = surface('clear')
+        tab = layout(active, True, (8,6,10,9), 7)
+        tab.addWidget(Glyph(Icon.SETTING, 'ink', 15))
+        tab.addWidget(label('设置', 13, True))
+        active.setStyleSheet('QFrame#clear {border-bottom:2px solid #078aea}')
+        tabs.addWidget(active)
+        tabs.addStretch()
+        if reset is not None:
+            restore = Button('flat', '重置配置', Icon.RETURN, reset, 30)
+            restore.setToolTip('恢复本任务的默认参数，保留任务总开关')
+            tabs.addWidget(restore)
+            self.reset[key] = restore
+        body.addLayout(tabs)
+        area = scroll()
+        body.addWidget(area, 1)
+        content = layout(area.widget(), margins=(0,1,6,6), gap=12)
+        content.setAlignment(Qt.AlignTop)
+        box = surface('inset')
+        self.forms[key] = layout(box)
+        content.addWidget(box)
+        return content
+
+    def filter(self, key):
+        visible = self.matches(key)
+        for k, button in self.filters.items():
+            button.setChecked(k==key)
+            button.caption.setFont(font(13, k==key))
+        for k, item in self.rows.items():
+            item.setVisible(k in visible)
+        for g, group in self.groups.items():
+            count = sum(self.spec[k].group==g for k in visible)
+            group.update(count, g=='manual' and count<len(visible))
+            if count and group.collapsed:
+                group.fold()
+        self.select(self.selected if self.selected in visible else visible[0])
+
+    def select(self, key):
+        self.selected = key
+        self.detail.setCurrentWidget(self.pages[key])
+        for k, item in self.rows.items():
+            item.setChecked(k==key)
+        self.groups[self.spec[key].group].area.ensureWidgetVisible(self.rows[key], 0, 3)
+
+    def launch(self, key):
+        self.select(key)
+        # Paid runs require the named action in the details pane.
+        if key=='daily' and self.p.daily_spend.isChecked() and not self.p.entering:
+            self.p.daily_status.setText('请核对历练副本和预算，再点右上角「开始一条龙」。')
+            return
+        if key=='vine' and self.p.vine_claim.isChecked() and not self.p.brewing:
+            self.p.vine_status.setText('已开启体力领奖，请核对预算后点击右上角「自动闯关」。')
+            return
+        self.actions[key].click()
+
+    def refresh(self):
+        p = self.p
+        for k, button in self.quick.items():
+            action = self.actions[k]
+            button.setEnabled(action.isEnabled())
+            paid = (k=='vine' and p.vine_claim.isChecked()) or (k=='daily' and p.daily_spend.isChecked())
+            stop = (p.brewing or p.entering) and action.isEnabled()
+            button.symbol = Icon.PAUSE if stop else Icon.VIEW if paid else Icon.PLAY_SOLID
+            button.refresh()
+            name = ('停止' if stop else '查看体力预算' if paid else action.text())
+            button.setToolTip(self.spec[k].name+' · '+name)
+            button.setAccessibleName(button.toolTip())
+        for k, action in self.actions.items():
+            if k not in self.quick:
+                switch = p.buttons[k]
+                action.setEnabled(switch.isEnabled())
+                action.setText('关闭任务' if switch.isChecked() else '启用任务')
+        for btn in self.reset.values():
+            btn.setEnabled(not (p.brewing or p.entering))
