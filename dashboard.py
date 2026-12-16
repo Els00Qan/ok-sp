@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import psutil
+from updater import VERSION, RELEASES
 from actions import DEFAULTS
 from race_vision import COURSES
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
@@ -393,11 +394,19 @@ def settings(p,cfg):
     QApplication.styleHints().colorSchemeChanged.connect(p.system_theme)
     form(box,Icon.BRUSH,'界面外观','关闭后保留所选主题。',p.theme_selector)
     form(box,Icon.VIDEO,'采集与后台运行','查看游戏画面，调整后台运行开关。',control(Icon.SETTING,'打开设置',lambda:p.switchTo(p.pages['capture'])))
+    p.auto_update=toggle(cfg['check_updates'],'启动时检查助手更新')
+    p.auto_update.checkedChanged.connect(p.save_config)
+    form(box,Icon.SYNC,'启动时检查助手更新','便携版会在后台查询正式版，确认后才下载并安装。',p.auto_update)
     stack=page(p,'about','关于')
     box=card(stack)
-    edition='标准版'
+    edition='标准版  '+VERSION
     info='使用本地窗口识别和脚本，采集组件来自 ok-script。https://ok-script.com/'
     form(box,Icon.GAME,'OK-SP    白银之城助手  ·  '+edition,info)
+    p.update_button=control(Icon.SYNC,'检查更新',lambda:p.updates.check(),True)
+    form(box,Icon.UPDATE,'版本更新','通过 GitHub Releases 获取标准版。',p.update_button)
+    p.update_status=caption('可在「设置」调整启动检查。')
+    box.addWidget(p.update_status)
+    form(box,Icon.HISTORY,'版本记录','查看历史版本及下载文件。',control(Icon.DOCUMENT,'查看发布页',lambda:os.startfile(RELEASES)))
     form(box,Icon.DOCUMENT,'使用说明','查看任务条件、窗口权限和快捷键。',control(Icon.FOLDER,'打开说明',lambda:os.startfile(str(ROOT/'使用说明.md'))))
 
 
@@ -405,7 +414,7 @@ def setup(p,cfg):
     setTheme(THEMES[cfg['theme']],save=False)
     setThemeColor('#0078d4',save=False)
     p.build_shell()
-    p.versions=label('标准版',12,ink='chip')
+    p.versions=label('标准版  '+VERSION,12,ink='chip')
     p.titleBar.hBoxLayout.insertSpacing(5,8)
     p.titleBar.hBoxLayout.insertWidget(6,p.versions,0,Qt.AlignVCenter)
     p.tasks=Tasks(p,cfg)

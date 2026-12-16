@@ -31,6 +31,7 @@ from PySide6.QtGui import QPixmap,QImage,QIcon
 from PySide6.QtWidgets import QApplication,QMessageBox,QFileDialog
 from qfluentwidgets import FluentIcon, Theme, setTheme
 import dashboard
+from update_ui import Updates
 
 class Panel(Shell):
 
@@ -52,7 +53,7 @@ class Panel(Shell):
         self.prev={}
         self.cfgpath=CONFIG/'settings-standard.json'
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
-                 daily_launch=True,daily_events=True,daily_stages=True,daily_gifts=True,
+                 check_updates=True,daily_launch=True,daily_events=True,daily_stages=True,daily_gifts=True,
                  daily_pass=True,daily_double=True,daily_budget=60)
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
@@ -61,6 +62,7 @@ class Panel(Shell):
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         self.launcher_path=cfg['launcher_path']
         dashboard.setup(self,cfg)
+        self.updates=Updates(self,HOME,PORTABLE)
         self.refresh_launcher()
         self.entry.progress.connect(self.entry_note)
         self.entry.finished.connect(self.entry_done)
@@ -184,7 +186,8 @@ class Panel(Shell):
         self.save_config()
 
     def save_config(self,*_):
-        cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),
+        if '--self-test' in sys.argv:return
+        cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
                  launcher_path=self.launcher_path,entry_record=self.entry_record.isChecked(),
                  daily_name=self.daily_name.currentText(),daily_tier=self.daily_tier.currentIndex(),
                  daily_launch=self.daily_launch.isChecked(),daily_events=self.daily_events.isChecked(),
@@ -408,6 +411,7 @@ class Panel(Shell):
         self.note(msg[:65])
 
     def keys(self):
+        if self.updates.installing or (QApplication.activeModalWidget() and not self.updates.busy()):return
         self.worker.attack.watch()
         self.daily.attack.watch()
         paused=self.worker.combat_paused and (self.running or self.worker.preparing)
@@ -427,6 +431,10 @@ class Panel(Shell):
         self.worker.probe=True
 
     def closeEvent(self,event):
+        if self.updates.installing:
+            event.ignore()
+            return
+        self.updates.prompt_timer.stop()
         self.active_entry.stop.set()
         self.daily.attack.release()
         if self.active_entry.thread:self.active_entry.thread.join(2)
@@ -484,6 +492,8 @@ if __name__=='__main__':
             lock.unlock()
         sys.exit(0)
     win.show()
+    if '--test' not in sys.argv:
+        QTimer.singleShot(1600,win.updates.startup)
     if '--test' in sys.argv:
         def finish():
             print(win.status.text(),win.worker.thread.is_alive(),win.size())
