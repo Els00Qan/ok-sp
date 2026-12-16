@@ -115,6 +115,10 @@ class Setup:
     def propose(self,img):
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
         state=page(g)
+        if not state:
+            # The game can collapse F1/Esc after loading or leaving combat.
+            from daily_vision import compact
+            if compact(img):state='world'
         if self.verified:
             if state=='world':return Step('自动战斗就绪')
             if state=='menu' and find(g,'close',1230,42):return Step('返回大世界','click',1230,42)

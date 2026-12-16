@@ -2,6 +2,7 @@ from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame
 from vision import Vision,Seen
 from combat import Guard
 from hotel import Hotel, room
+from hotel_route import roster
 from quest import Quest, LABELS, MOVES
 from actions import Gate, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup
@@ -36,7 +37,10 @@ class Worker(QObject):
         return dict(cfg)
 
     def configure(self,cfg,live,prepare=False):
-        if not cfg.get('auto_combat') or prepare or (self.live and not live):
+        # Keep a verified window across F8 pauses inside a run. A fresh
+        # game window, disabling combat or a new setup request invalidates it.
+        paused_hotel=self.cfg.get('hotel') and cfg.get('hotel')
+        if not cfg.get('auto_combat') or prepare or (self.live and not live and not paused_hotel):
             self.checked=None
         self.live=False
         self.preparing=False
@@ -230,16 +234,16 @@ class Worker(QObject):
                         continue
                     need_setup=auto and not probe and (self.preparing or self.checked!=h)
                     if need_setup and hotel_on and small is not None:
-                        # No world settings menu inside a room. Leave "checked" untouched
-                        # so the normal settings check still runs on return to the world.
-                        in_room=(stamp<=hotel.verified_until if battle else
-                                 room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)) in
-                                 ('start','approach','lobby','doors','buy'))
-                        if in_room and self.preparing:
-                            self.preparing=False
-                            self.status.emit('旅馆内沿用当前游戏设置 · 按 F8 启动')
+                        # The room HUD proves location, never the state of 辅助化解.
+                        # Do not enter a fight with unchecked in-game defense.
+                        gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+                        if battle or room(gray) or roster(gray):
+                            attack.release()
+                            hotel.interrupt()
+                            setup.suspend()
+                            self.status.emit('旅馆已暂停 · 请回大世界核对简化模式和辅助化解，或打开战斗设置页')
+                            self.exit.wait(.14)
                             continue
-                        if in_room:need_setup=False
                     if need_setup:
                         attack.release()
                         if observing:
@@ -345,10 +349,12 @@ class Worker(QObject):
                     if move and dispatch(h,move,seen,cfg,allowed,raw.shape[:2]):
                         if task_seen:controller.record(seen,CLOCK())
                         else:gate.record(seen,move,CLOCK())
-                        name={**LABELS,'hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
+                        name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
                         if move not in MOVES and move!='attack':
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+'    →    '+name)
-                    if not battle:self.exit.wait(.055 if task_seen else (.13 if seen.label.startswith('探索') else .19))
+                    if not battle:
+                        if hotel_on and hotel.route.in_menu:self.exit.wait(.015)
+                        else:self.exit.wait(.055 if task_seen else (.13 if seen.label.startswith('探索') else .19))
                 except Exception as e:
                     attack.release()
                     self.preparing=False

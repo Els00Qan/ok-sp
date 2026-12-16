@@ -74,10 +74,15 @@ def classify(rows,launcher=False):
     if one('提示',565,224,717,297) and one('更新已完成[，,]?请重新启动游戏[。!！]?',433,325,849,390):
         btn=one('确认',583,448,705,498)
         if btn:return Cue('confirm',btn)
-    if re.search('提示|确认|取消|是否|退出游戏[？?]|选择角色|创建角色|切换账号登录|重试|删除角色',words):
+    if re.search('提示|确认|取消|是否|退出游戏[？?]|选择角色|创建角色|切换账号登录|重试|删除角色',words.replace('适龄提示','')):
         return Cue('idle')
     if re.search(r'正在加载|载入中|加载中|资源校验中|正在检查更新|检查资源更新|正在更新资源|正在编译着色器',words):
         return Cue('loading')
+    # The CN title screen has an English caption, often split into 2–3 OCR boxes.
+    caption=''.join(s for x,s in sorted((x,s) for s,x,y in rows if 470<=x<=810 and 487<=y<=530))
+    if (caption.upper()=='CLICKTOSTART' and one('登出',1190,287,1275,337)
+            and one('公告',1190,159,1275,203) and one('设置',1190,224,1275,269)):
+        return Cue('enter',(640,509))
     btn=one(ENTRY,275,414,1205,693)
     if btn:
         # A plain start button inside an event is not sufficient.
@@ -95,9 +100,18 @@ def recognize(img,launcher,reader):
     if width<900 or h<500 or abs(width/h-16/9)>(.09 if launcher else .018):
         return Cue('idle')
     small=cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA)
-    if not launcher and page(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY))=='world':
-        return Cue('world')
     if not launcher:
+        g=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+        state=page(g)
+        if state=='world':return Cue('world')
+        # When the upper shortcuts collapse, only the Alt key remains. Do not
+        # treat the Alt key on a title screen or an isolated Tab hint as entry.
+        from daily_vision import has
+        if not state and has(g,'mini_tab',.70) and has(g,'mini_h',.70):
+            if has(g,'mini_alt',.70):return Cue('world')
+            alt=reader.words(small,1196,53,1252,86,.75,4)
+            if any(s.strip().lower()=='alt' and 1207<=x<=1244 and 58<=y<=80 for s,x,y in alt):
+                return Cue('world')
         center=reader.words(small,350,200,930,513,.82,1.75)
         decision=classify(center)
         if decision.kind in ('confirm','auth','review'):return decision
@@ -192,6 +206,41 @@ def click(identity,point,shape,stop,valid):
         if w.GetCursorPos()==pos:win32api.SetCursorPos(old)
 
 
+def config_error(rows,width,height):
+    # Only the launcher's own -25 information dialog, never an account prompt.
+    if len(rows)!=3 or rows[0][0]!='获取配置异常':return
+    if not re.fullmatch(r'请稍后重试或联系客服[。.]?[(（]-25[)）]',rows[1][0]):return
+    text,x,y=rows[2]
+    if text=='好的' and .4*width<x<.6*width and .75*height<y<.91*height:
+        return round(x*1280/width),round(y*720/height)
+
+
+def dismiss_config_error(parent,path,stop):
+    if not is_launcher(parent,path):return False
+    h=w.GetForegroundWindow()
+    def valid(k):
+        return (is_launcher(parent,path) and w.GetWindow(k,4)==parent and
+                owner(k)[1]==owner(parent)[1] and w.GetForegroundWindow()==k)
+    if not h or not valid(h) or read_only(h):return False
+    identity=owner(h)
+    cap=Capture(validator=valid)
+    try:
+        img=cap.grab(h)
+        height,width=img.shape[:2]
+        if not 1.45<width/height<1.65:return False
+        reader=Vision()
+        point=config_error(reader.words(img,0,0,width,height,.78,2),width,height)
+        if not point or stop.wait(.08):return False
+        fresh=cap.grab(h)
+        if img.shape!=fresh.shape:return False
+        confirm=config_error(reader.words(fresh,0,0,width,height,.78,2),width,height)
+        if not confirm or max(abs(a-b) for a,b in zip(confirm,point))>6:return False
+        return click(identity,confirm,img.shape,stop,valid)
+    except RuntimeError:
+        return False
+    finally:cap.close()
+
+
 class Entry(QObject):
     progress=Signal(str)
     finished=Signal(str)
@@ -243,6 +292,8 @@ class Entry(QObject):
         started=time.monotonic()
         deadline=started+300
         focus_tried=set()
+        retried_config=False
+        config_check=0.
         watch=None
         snapshots=set()
         def save(stage,img):
@@ -316,6 +367,17 @@ class Entry(QObject):
                 valid=valid_launcher if launcher else is_game
                 identity=owner(h)
                 if read_only(h):return PERMISSION
+                if launcher and w.GetForegroundWindow()!=h and now>config_check:
+                    config_check=now+2.
+                    if retried_config:
+                        modal=w.GetForegroundWindow()
+                        if modal and w.GetWindow(modal,4)==h and owner(modal)[1]==identity[1]:
+                            return '重试后启动器再次出现弹窗，已停止，请检查启动器'
+                    elif dismiss_config_error(h,valid_path,self.stop):
+                        retried_config=True
+                        show('启动器获取配置异常（-25），已确认一次，等待重新连接')
+                        flow.previous=None
+                        continue
                 if identity not in focus_tried:
                     focus_tried.add(identity)
                     focus(h)

@@ -10,7 +10,7 @@ from screen import u, w, is_game
 DEFAULTS=dict(background=True, talk=True, skip=False,
               auto_combat=False, combat_background=False, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
-              hotel=False, hotel_start=False)
+              hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100)
 class Gate:
     def __init__(self):
         self.last=None
@@ -63,7 +63,7 @@ class Input(c.Structure):
     _fields_=[('kind',c.c_ulong),('event',Event)]
 
 WHEEL={'scroll_down':-120,'scroll_up':120}
-SCANS={'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
+SCANS={'hotel_card':2,'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
 VIRTUAL={'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
          'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
@@ -194,6 +194,9 @@ def perform(h, move, seen, cfg, allowed, shape):
     blocked={'guard':(2,16),'dodge':(16,2)}.get(move,(1,2,70,32))
     if cfg.get('hotel') and move in ('walk','near','turn_left','turn_right','F') and not cfg.get('hotel_start'):
         return False
+    if move=='hotel_card':
+        if seen.action!=move or not all(cfg.get(k) for k in ('hotel','hotel_start','hotel_route')):return False
+        blocked+=(49,50,51,52,16)
     if cfg.get('hotel') and move=='attack':
         blocked+=(16,49,50,51,52,69,81)
     if move in DURATION or move in ('turn_left','turn_right','attack'):
@@ -209,17 +212,23 @@ def perform(h, move, seen, cfg, allowed, shape):
         if not (can_turn and seen.point and safe()):return False
         if w.WindowFromPoint(w.GetCursorPos())!=h:return False
         # Small relative yaw, followed by a fresh reading of the marker.
-        dx=max(-95,min(95,round((seen.point[0]-1280)*.11)))
+        if cfg.get('hotel') and cfg.get('hotel_route'):
+            # Door targets are in 2560-wide coordinates. Recheck after a partial turn.
+            dx=max(-730,min(730,round((seen.point[0]-1280)*1.8)))
+        else:
+            dx=max(-95,min(95,round((seen.point[0]-1280)*.11)))
         if (move=='turn_left')!=(dx<0):return False
         inp=Input(0,Event(mouse=Mouse(dx,0,0,1,0,0)))
         return safe() and u.SendInput(1,c.byref(inp),c.sizeof(Input))==1
+    hotel_click=(move in ('click','hotel_card') and cfg.get('hotel') and cfg.get('hotel_route')
+                 and not cfg.get('prepare_combat') and seen.label.startswith('希尔伯特旅馆 · '))
     if move=="click" or move in WHEEL:
         x,y=seen.point
         pos=w.ClientToScreen(h,(round(x*width/2560),round(y*height/1440)))
         if w.WindowFromPoint(pos)!=h or not safe():
             return False
         win32api.SetCursorPos(pos)
-        time.sleep(.034)
+        time.sleep(.020 if hotel_click else .034)
         if w.GetCursorPos()!=pos or w.WindowFromPoint(pos)!=h:
             return False
         if move in WHEEL:
@@ -231,7 +240,7 @@ def perform(h, move, seen, cfg, allowed, shape):
         return False
     send(move,False)
     try:
-        until=time.monotonic()+duration(move,cfg,.058)
+        until=time.monotonic()+duration(move,cfg,.040 if hotel_click else .058)
         while time.monotonic()<until:
             if not safe():
                 return False
@@ -270,7 +279,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh):
 
 def background_input(h, move, seen, cfg, allowed, shape):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
-    if move in ('menu','todo') or move in WHEEL or cfg.get('prepare_combat'):return False
+    if move in ('menu','todo','hotel_card') or move in WHEEL or cfg.get('prepare_combat'):return False
     if cfg.get('hotel') or move=='attack':return False
     if move in ('guard','dodge') and not (background_combat(cfg) and cfg.get(move)):return False
     if not cfg.get('background') or not is_game(h) or not allowed():

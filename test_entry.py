@@ -16,6 +16,13 @@ ROOT=Path(__file__).resolve().parent
 
 
 class TestEntry(unittest.TestCase):
+    def test_launcher_information_dialog(self):
+        data=[('获取配置异常',104,39),('请稍后重试或联系客服。(-25)',277,176),('好的',277,301)]
+        self.assertEqual(entry.config_error(data,555,363),(639,597))
+        for altered in (data[:-1],data+[('登录',200,260)],data[:1]+[('其他提示',277,176)]+data[-1:],
+                        data[:2]+[('好的',12,50)],data[:2]+[('购买',277,301)]):
+            self.assertIsNone(entry.config_error(altered,555,363))
+
     def test_confirm_requires_three_anchors(self):
         self.assertEqual(classify(UPDATE),Cue('confirm',(642,474)))
         for i in range(3):
@@ -37,6 +44,32 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(classify(TITLE+[(s,640,300)]).kind,'auth')
         self.assertFalse(classify([('确认',600,500),*TITLE]).point)
         self.assertEqual(classify([('正在加载',640,500)]).kind,'loading')
+
+    def test_english_title(self):
+        menu=[('适龄提示',1230,78),('公告',1238,180),('设置',1238,247),('登出',1238,314)]
+        parts=[('CLICK',554,508),('TO',634,508),('START',724,508)]
+        for tokens in (parts,[('CLICK TO START',640,509)],[('CLICKTO',578,508),parts[2]]):
+            self.assertEqual(classify(menu+tokens),Cue('enter',(640,509)))
+            self.assertFalse(classify(menu+tokens+[('提示',640,280)]).point)
+            self.assertFalse(classify(menu+tokens+[('验证码',640,387)]).point)
+        for rows in (parts,menu,menu+parts[1:],menu[:-1]+parts):self.assertFalse(classify(rows).point)
+
+    def test_collapsed_world_controls(self):
+        from daily_vision import T
+        reader=Mock()
+        reader.words.return_value=[('Alt',1225,69)]
+        img=np.zeros((720,1280,3),np.uint8)
+        for key in ('mini_h','mini_tab','mini_alt'):
+            x,y=T['xy_'+key]
+            h,w=T[key].shape
+            img[y:y+h,x:x+w]=T[key][:,:,None]
+            cue=entry.recognize(img,False,reader)
+            self.assertEqual(cue.kind,'idle' if key=='mini_h' else 'world')
+            self.assertFalse(cue.point)
+            from simple_combat import Setup
+            step=Setup().propose(img)
+            if key=='mini_alt':self.assertEqual(step.action,'menu')
+            else:self.assertIsNone(step)
 
     def test_repeat_and_freshness(self):
         f=Flow()

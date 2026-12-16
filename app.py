@@ -53,7 +53,7 @@ class Panel(Shell):
         self.prev={}
         self.cfgpath=CONFIG/'settings-standard.json'
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
-                 check_updates=True,daily_launch=True,daily_events=True,daily_stages=True,daily_gifts=True,
+                 check_updates=True,daily_launch=True,daily_estate=False,daily_events=True,daily_stages=True,daily_gifts=True,
                  daily_pass=True,daily_double=True,daily_budget=60,daily_auto_combat=True)
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
@@ -191,15 +191,19 @@ class Panel(Shell):
             with dashboard.QSignalBlocker(option):option.setChecked(False)
         cfg['combat_background']=self.combat_consent and option.isChecked()
         cfg['dodge_ms']=self.delay.value()
+        cfg['hotel_click_ms']=self.hotel_delay.value()
         self.delay.setEnabled(cfg['dodge'] and not self.brewing)
         for key in ('navigate','quest_fight'):
             self.buttons[key].setEnabled(cfg['quest'] and not self.brewing)
         self.buttons['hotel_start'].setEnabled(cfg['hotel'] and not self.brewing)
+        self.buttons['hotel_route'].setEnabled(cfg['hotel'] and cfg['hotel_start'] and not self.brewing)
+        self.hotel_delay.setEnabled(cfg['hotel'] and cfg['hotel_start'] and cfg['hotel_route'] and not self.brewing)
         if cfg['auto_combat']:
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
         if cfg['hotel']:
-            self.goal.setText('希尔伯特旅馆 · 请在前台显示房间进度。选卡、选门和商店由你操作。')
+            self.goal.setText('希尔伯特旅馆 · '+('请在前台显示选角页或房间进度，商店和结算由你操作。'
+                              if cfg['hotel_start'] and cfg['hotel_route'] else '请在前台显示房间进度，选卡和选门由你操作。'))
         else:
             choices='跟随任务和旅馆战斗'
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else choices+'可选一项。请先点「仅识别一次」核对目标。')
@@ -219,7 +223,7 @@ class Panel(Shell):
         cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
                  launcher_path=self.launcher_path,entry_record=self.entry_record.isChecked(),
                  daily_name=self.daily_name.currentText(),daily_tier=self.daily_tier.currentIndex(),
-                 daily_launch=self.daily_launch.isChecked(),daily_events=self.daily_events.isChecked(),
+                 daily_launch=self.daily_launch.isChecked(),daily_estate=self.daily_estate.isChecked(),daily_events=self.daily_events.isChecked(),
                  daily_stages=self.daily_stages.isChecked(),daily_gifts=self.daily_gifts.isChecked(),
                  daily_pass=self.daily_pass.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
@@ -261,7 +265,7 @@ class Panel(Shell):
             self.active_entry.stop.set()
             return
         try:
-            plan=DailyPlan(launch=self.daily_launch.isChecked(),events=self.daily_events.isChecked(),
+            plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=self.daily_estate.isChecked(),events=self.daily_events.isChecked(),
                            stages=self.daily_stages.isChecked(),gifts=self.daily_gifts.isChecked(),
                            pass_rewards=self.daily_pass.isChecked(),
                            group=self.daily_group.currentText(),name=self.daily_name.currentText(),
@@ -360,7 +364,7 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.daily_go,*self.daily_options,self.entry_go,self.entry_record,self.entry_browse,self.probe_button,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
+        items=[self.hotel_delay,self.daily_go,*self.daily_options,self.entry_go,self.entry_record,self.entry_browse,self.probe_button,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
         return items
 
     def toggle_coffee(self,claim=False,race=None,vine=None):

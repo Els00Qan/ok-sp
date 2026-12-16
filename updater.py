@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from zipfile import ZipFile
 
-VERSION = "v0.1.1"
+VERSION = "v0.1.2"
 PROJECT = "Els00Qan/ok-sp"
 LATEST = f"https://api.github.com/repos/{PROJECT}/releases/latest"
 RELEASES = f"https://github.com/{PROJECT}/releases"

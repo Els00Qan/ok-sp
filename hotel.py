@@ -4,6 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from vision import Seen
+from hotel_route import Route
 
 with np.load(Path(__file__).with_name('hotel_hud.npz'),allow_pickle=False) as data:
     T={k:data[k] for k in data}
@@ -29,7 +30,11 @@ def room(g):
     for k in ('cards','gift','shop'):
         if score(g,k)>.78:
             return k
-    if score(g,'exit')<.75 or score(g,'progress')<.70 or score(g,'level')<.68:
+    progress,level=score(g,'progress'),score(g,'level')
+    if progress<.70 or level<.68:return ''
+    if score(g,'exit')<.75:
+        # A light fixture can wash out the exit icon as the camera crosses the door.
+        if min(progress,level,score(g,'doors'))>.82:return 'doors'
         return ''
     if score(g,'buy')>.77:return 'buy'
     if score(g,'doors')>.74:return 'doors'
@@ -165,9 +170,11 @@ class Hotel:
         self.kind=''
         self.changed=0.
         self.last_valid=-100.
+        self.route=Route()
         self.interrupt()
 
     def interrupt(self):
+        self.route.interrupt()
         self.hits=self.start_hits=0
         self.path.last=None
         self.last_frame=self.read_at=-100.
@@ -198,12 +205,17 @@ class Hotel:
                 self.kind=''
                 self.count=None
                 self.read_at=-100.
+            if cfg.get('hotel_route') and cfg.get('hotel_start') and cfg.get('hotel'):
+                self.route.click_ms=cfg.get('hotel_click_ms',100)
+                route=self.route.observe(img,g,stage,now)
+                if route:return route
             if stage in ('approach','start') and cfg.get('hotel_start'):
                 if self.started:return Seen(PREFIX+'已触发沙漏，等待战斗')
                 if stage=='start':
                     return Seen(PREFIX+'开启战斗','F' if self.start_hits>=2 else '',(1260,752))
                 return self.path.observe(img,g,now)
             return Seen(PREFIX+(MENU[stage]+' · 等待手动操作' if stage else '等待限时战斗'))
+        self.route.interrupt()
         self.start_hits=0
         self.path.last=None
         kind=timed_battle(g)
@@ -215,6 +227,8 @@ class Hotel:
         if now>self.verified_until:
             self.hits=0
             return Seen(PREFIX+'请先显示旅馆房间进度')
+        self.route.reset_door()
+        self.route.card=''
         self.verified_until=now+8
         if self.kind!=kind or now-self.last_valid>4:
             self.kind=kind
@@ -249,11 +263,16 @@ class Hotel:
             label=PREFIX+f'击败 {done}/{total}'
             if total==1:return Seen(PREFIX+'等待确认房间目标')
             if done==total:return Seen(label+' · 已完成')
-        if now-self.changed>18:return Seen(label+' · 无进展，等待手动接管')
+        limit=42 if kind=='normal' and cfg.get('hotel_route') and total>=10 else 18
+        if now-self.changed>limit:return Seen(label+' · 无进展，等待手动接管')
         if self.hits<2 or now<self.until:return Seen(label)
         return Seen(label+' · 普攻','attack')
 
     def record(self,seen,now):
+        if self.route.record(seen.action,now):
+            # A walk itself takes 460 ms. Measure capture gaps from mouse/key release.
+            self.last_frame=now
+            return
         if seen.action=='F':
             self.started=True
         elif seen.action in ('walk','near','turn_left','turn_right'):

@@ -9,7 +9,7 @@ REPO=PY.parent/'repo'
 DIST=ROOT/'dist'
 ARCHIVE=DIST/'OK-SP-Standard-win64.zip'
 FILES="""app.py updater.py update_ui.py dashboard.py panel_kit.py task_view.py actions.py affairs.py coffee.py
-combat.py hotel.py entry.py daily.py daily_vision.py daily_hud.npz quest.py race.py race_vision.py screen.py simple_combat.py
+combat.py hotel.py hotel_route.py hotel_route.npz entry.py daily.py daily_vision.py daily_hud.npz quest.py race.py race_vision.py screen.py simple_combat.py
 vine.py vine_route.py vine_rules.py vine_vision.py vision.py worker.py
 affairs_hud.npz anchors.npz branch.npz bridge.npz cathedral.npz combat_hud.npz
 combat_model.json finance.npz hotel_hud.npz quest_hud.npz race_hud.npz

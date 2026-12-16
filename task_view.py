@@ -17,14 +17,14 @@ class Task:
 
 TASKS = {
     'vine': Task('红藤秘弈', '重复当前关卡或逐关挑战，自动出牌', Icon.LIBRARY, 'manual'),
-    'daily': Task('日常一条龙', '启动游戏、领免费奖励、按预算历练，再领活跃和大月卡', Icon.CALENDAR, 'manual'),
+    'daily': Task('日常一条龙', '启动游戏、地产协助、免费奖励、历练、活跃和大月卡', Icon.CALENDAR, 'manual'),
     'coffee': Task('咖啡工坊', '日常营业与峰值营业，自动制作咖啡', Icon.CAFE, 'manual'),
     'race': Task('皇家骑术竞技赛', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
     'enter': Task('启动并进入游戏', '打开官方启动器，处理更新并进入大世界', Icon.POWER_BUTTON, 'manual'),
     'auto_combat': Task('自动战斗', '简化模式进攻，默认仅前台，可选后台战斗', Icon.GAME, 'trigger', 'battle'),
     'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
-    'hotel': Task('希尔伯特旅馆', '自动靠近沙漏，触发并协助房间战斗', Icon.HOME, 'trigger', 'battle'),
+    'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'trigger', 'battle'),
 }
 FILTERS = {
     'all': ('全部', Icon.TILES, 'manual'),

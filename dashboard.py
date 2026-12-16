@@ -100,12 +100,12 @@ def trigger_pages(p,cfg):
                         widget.setChecked(DEFAULTS[name])
             if extra:
                 with QSignalBlocker(extra):
-                    extra.setValue(DEFAULTS['dodge_ms'])
+                    extra.setValue(DEFAULTS[options[-1][0]])
             p.sync()
         body=tasks.detail_page(key,Button('go','启用任务',Icon.POWER_BUTTON,enable,36),reset)
         formbox=tasks.forms[key]
         for name, title, hint in options:
-            if name in ('hold','dodge_ms'):
+            if name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
                 item.valueChanged.connect(p.sync)
             else:
@@ -131,8 +131,11 @@ def trigger_pages(p,cfg):
     add('quest','在游戏中追踪一个任务，再到「窗口采集」核对目标。开启自动战斗后，击敌任务普攻停用。',[
         ('navigate','跟随标记移动','分段调整方向，距离没有缩短时停步。'),
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
-    add('hotel','显示房间进度后按 F8 启动。切出游戏自动暂停，选卡、选门和商店由你操作。技能和切人沿用游戏简化模式，建议先在大世界启用「自动战斗」完成设置检查。',[
-        ('hotel_start','自动跑向沙漏并开战','对准蓝色或红色沙漏，分段靠近。确认「F 开启战斗」后按一次 F。')])
+    p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
+    add('hotel','请先在大世界开启自动战斗，等助手确认辅助化解已关闭。进入选角页或旅馆房间后按 F8 启动，切出暂停。商店、事件及结算由你操作。',[
+        ('hotel_start','自动跑向沙漏并开战','对准蓝色或红色沙漏，分段靠近。确认「F 开启战斗」后按一次 F。'),
+        ('hotel_route','推荐编队和自动过门（测试）','需开启上方开战选项。应用首个可用推荐，三选一默认选首张，优先普通战斗门。'),
+        ('hotel_click_ms','点击延迟','编队和选卡后最少等待的时间。仍会核对两帧画面，漏点时可调高。')],p.hotel_delay)
 
 
 def daily_page(p,cfg):
@@ -148,6 +151,7 @@ def daily_page(p,cfg):
     def reset():
         for option in (p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_double):
             option.setChecked(True)
+        p.daily_estate.setChecked(False)
         p.daily_auto_combat.setChecked(True)
         p.daily_spend.setChecked(False)
         p.daily_group.setCurrentIndex(0)
@@ -166,6 +170,8 @@ def daily_page(p,cfg):
 
     p.daily_launch=toggle(cfg['daily_launch'],'启动并进入游戏')
     field(box,'启动并进入游戏','沿用启动器设置，遇到登录验证时提醒。',p.daily_launch)
+    p.daily_estate=toggle(cfg['daily_estate'],'一键地产协助')
+    field(box,'一键地产协助','领取后优先再次派遣。空闲时自动选两名可用角色协助 12 小时，进行中不召回。',p.daily_estate)
     p.daily_events=toggle(cfg['daily_events'],'领取签到奖励')
     field(box,'领取签到奖励','城中大事里的十四日推演和开幕签到。',p.daily_events)
     p.daily_stages=toggle(cfg['daily_stages'],'领取阶段计划奖励')
@@ -195,7 +201,7 @@ def daily_page(p,cfg):
     form(area,Icon.SETTING,'本次体力上限','余额不足时不补充体力。',p.daily_budget)
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
     area.addWidget(caption('开启历练自动战斗后，进本前会检查简化模式、关闭辅助化解并开启四项进攻辅助。游戏设置会保留。黄光化解和红光闪避沿用「自动战斗」的配置。'))
-    p.daily_options=(p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_spend,
+    p.daily_options=(p.daily_launch,p.daily_estate,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_spend,
                      p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat)
 
     def summary(*_):
@@ -231,7 +237,7 @@ def daily_page(p,cfg):
     p.daily_budget.valueChanged.connect(summary)
     p.daily_spend.checkedChanged.connect(summary)
     p.daily_auto_combat.checkedChanged.connect(summary)
-    for option in (p.daily_launch,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_double):
+    for option in (p.daily_launch,p.daily_estate,p.daily_events,p.daily_stages,p.daily_gifts,p.daily_pass,p.daily_double):
         option.checkedChanged.connect(p.save_config)
     change_group(initial=True)
 

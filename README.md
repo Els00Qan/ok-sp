@@ -8,17 +8,32 @@
 基于 [ok-script](https://github.com/ok-oldking/ok-script) 窗口采集和本地中文 OCR。
 
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows)](https://github.com/Els00Qan/ok-sp/releases)
-[![标准版](https://img.shields.io/badge/标准版-v0.1.1-3C8061)](https://github.com/Els00Qan/ok-sp/releases/tag/v0.1.1)
+[![标准版](https://img.shields.io/badge/标准版-v0.1.2-3C8061)](https://github.com/Els00Qan/ok-sp/releases/tag/v0.1.2)
 [![反馈](https://img.shields.io/github/issues/Els00Qan/ok-sp?label=问题反馈)](https://github.com/Els00Qan/ok-sp/issues)
-
-**[下载 Windows 便携包](https://github.com/Els00Qan/ok-sp/releases/download/v0.1.1/OK-SP-Standard-win64.zip)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
 </div>
 
-> [!WARNING]
-> 模拟键鼠操作可能被检测并导致账号限制或封禁，前台运行也有风险。
->
-> 本项目由玩家独立维护，与游戏官方及其他 OK 系列项目无隶属关系。自动化操作可能违反游戏规则，也可能因画面识别错误而消耗游戏资源。请先了解相关规则，自行决定是否使用。首次运行请在旁观察，**按 F8 停止任务**。
+## ⚠️ 第三方插件与辅助工具使用警告
+
+OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》官方无关。它通过画面识别和模拟键鼠操作执行任务。
+
+《白银之城》游戏内「游戏公告 → 公平运营声明」在「破坏游戏公平性的行为」中列出以下禁令。
+
+> 禁止使用第三方辅助工具，或自动挂机、模拟操作、修改数据等软件。
+
+**OK-SP 的自动操作属于公告明确禁止的行为。无论在前台还是后台运行，都可能导致账号受到限制或封禁。** 请遵守游戏规则，勿在游戏中使用自动化功能。具体处罚以游戏官方公告为准。
+
+识别错误还可能造成误点击或意外消耗游戏资源。任务运行时按 **F8** 即可停止。
+
+**[下载 Windows 便携包](https://github.com/Els00Qan/ok-sp/releases/download/v0.1.2/OK-SP-Standard-win64.zip)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
+
+## v0.1.2 更新
+
+- **一键地产协助**可在日常一条龙中独立开启。队伍忙碌时跳过，不会召回。
+- **希尔伯特旅馆**新增推荐编队、连续选卡与自动过门。难度 I 在人工辅助下通过 8/8，部分门口仍需调整站位。
+- 修复旅馆跳过辅助化解检查的问题，支持识别英文标题页和收起的快捷栏。
+
+[查看完整更新说明和测试范围](CHANGELOG.md)
 
 ## 📥 下载与使用
 
@@ -44,6 +59,7 @@
 | 步骤 | 处理内容 |
 | --- | --- |
 | 启动游戏 | 识别官方启动器、更新确认、重启与进入游戏。遇到登录或验证码时暂停提醒。 |
+| 一键地产协助 | 可选。已有队伍时不召回，空闲时派遣两名可用角色协助 12 小时。领取和再次派遣的按钮识别仍待实测。 |
 | 免费奖励 | 识别开幕签到、十四日推演和阶段计划当前页的可领取奖励。 |
 | 历练 | 从 F2「待办事项」第二页选分类、副本、难度。按预算领取，支持优先双倍。 |
 | 活跃奖励 | 检查「城中漫游」20 至 100 点的五档奖励。 |
@@ -57,14 +73,16 @@
 | 任务 | 使用方式 |
 | --- | --- |
 | 自动战斗 | 在大世界检查游戏简化模式。战斗中长按普攻，支持黄光化解、红光闪避。默认切出暂停，可单独允许后台战斗。 |
-| 希尔伯特旅馆 | 识别房间进度，可靠近沙漏并触发战斗。选门、选卡和商店由玩家操作。 |
+| 希尔伯特旅馆 | 支持靠近沙漏和房间战斗。可选推荐编队、三选一和自动过门（测试）。商店、事件和结算手动操作。 |
 | 对话与任务 | 可分别开启对话推进和跳过剧情，跟随任务标记移动。分支选择需要手动处理。 |
 | 红藤秘弈 | 出牌建议、重复本关、逐关挑战或失败重试，可单独设置领取预算。 |
 | 咖啡工坊 | 支持日常营业和峰值营业。可只制作，或按预算领奖。 |
 | 皇家骑术竞技赛 | 四条赛道可选。沿用当前骑手，根据路线参考执行两圈。 |
 
 <details>
-<summary>查看自动战斗和红藤秘弈的设置</summary>
+<summary>查看旅馆、自动战斗和红藤秘弈的设置</summary>
+
+<img src="icons/hotel.png" alt="希尔伯特旅馆的自动开战、推荐编队和点击延迟设置" width="100%">
 
 <img src="icons/auto_combat.png" alt="自动战斗、化解和闪避设置" width="100%">
 <img src="icons/vine.png" alt="红藤秘弈挑战模式和领奖设置" width="100%">

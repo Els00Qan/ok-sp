@@ -137,7 +137,7 @@ class Route:
         def read(img):
             state=dv.navigation(img)
             if state in ('world','menu'):return state
-            if state in (*EVENTS,*F2,*PASS,'plan') and dv.has(dv.gray(img),'home'):return 'home'
+            if state in (*EVENTS,*F2,*PASS,'plan','estate_city','estate_list') and dv.has(dv.gray(img),'home'):return 'home'
         state=self.stable(read,'未找到返回大世界按钮',14)
         if state=='home':
             self.click(1182,41)
@@ -172,6 +172,46 @@ class Route:
         self.click(640,661)
         self.page(source)
         self.free+=1
+
+    def estate(self,initial='world'):
+        self.note('地产协助 · 检查协助总览')
+        if initial not in dv.ESTATE:
+            self.menu('estate',904,382)
+        sent=set()
+        started=False
+        collected=False
+        for _ in range(10):
+            def read(img):
+                action=dv.estate_action(img,self.reader,'collect' in sent)
+                if not action or action[0] in sent:return None
+                # After dispatch, the only accepted transition is an active
+                # countdown with 召回. Do not issue another team or repeat.
+                if started and action[0]!='busy':return None
+                return action
+            op,x,y=self.stable(read,'地产协助画面未确认，未重复派遣或召回',timeout=15)
+            if 'collect' in sent and not collected and op in ('dismiss','offer','repeat','busy'):
+                collected=True
+                self.free+=1
+            if op=='busy':
+                self.note('地产协助 · '+('派遣成功，已确认进行中' if started else '队伍正在协助，跳过'))
+                self.home()
+                return
+            if op=='manual':
+                if dv.navigation(self.frame())=='estate_list':
+                    self.note('地产协助 · 没有可确认的免费操作，跳过')
+                    self.home()
+                    return
+                raise RuntimeError('地产协助需要手动确认角色或奖励，已暂停')
+            labels={'open':'打开协助总览','collect':'领取已完成的协助奖励','dismiss':'关闭奖励页',
+                    'offer':'打开空闲协助','pick1':'选择第一位可用角色','pick2':'选择第二位可用角色',
+                    'begin':'确认两名角色，开始 12 小时协助','repeat':'使用游戏的一键派遣'}
+            if op not in labels or (op=='repeat' and 'offer' in sent):
+                raise RuntimeError('地产协助页面发生变化，已暂停')
+            self.note('地产协助 · '+labels[op])
+            sent.add(op)
+            started=op in ('begin','repeat')
+            self.send('click',(x,y),.14 if op.startswith('pick') else .38)
+        raise RuntimeError('未能确认地产协助结果')
 
     def events(self):
         self.note('免费奖励 · 城中大事签到')
@@ -459,8 +499,14 @@ class Route:
 
     def execute(self):
         try:
-            self.page('world','menu',*F2,timeout=16)
-            if self.plan.events or self.plan.stages or self.plan.budget or (self.plan.pass_rewards and not self.plan.gifts):self.home()
+            extra=('estate_city','estate_list') if self.plan.estate else ()
+            initial=self.page('world','menu',*F2,*extra,timeout=16)
+            if self.plan.estate:
+                if initial in F2:
+                    self.home()
+                    initial='world'
+                self.estate(initial)
+            elif self.plan.events or self.plan.stages or self.plan.budget or (self.plan.pass_rewards and not self.plan.gifts):self.home()
             if self.plan.events:self.events()
             if self.plan.stages:self.stages()
             if self.plan.budget:
@@ -497,7 +543,8 @@ class Daily(Entry):
             h,w=img.shape[:2]
             if w>=1280 and abs(w/h-16/9)<.016:
                 state=dv.navigation(cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA))
-                if state in (*F2,'menu'):return Cue('world')
+                if state in (*F2,'menu') or self.plan.estate and state in ('estate_city','estate_list'):
+                    return Cue('world')
         return super().detect(img,launcher,reader)
 
     def stopped(self):

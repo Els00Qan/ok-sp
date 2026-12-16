@@ -37,6 +37,7 @@ class Plan:
     dodge_ms:int=200
     auto_combat:bool=True
     combat_background:bool=False
+    estate:bool=False
 
     @property
     def unit(self):
@@ -47,7 +48,7 @@ class Plan:
             raise ValueError('请重新选择历练分类、副本和难度')
         if type(self.budget)!=int or not 0<=self.budget<=240 or self.budget%self.unit:
             raise ValueError(f'预算需为 {self.unit} 的倍数，最多 240 点')
-        if not any((self.events,self.stages,self.gifts,self.pass_rewards,self.budget)):
+        if not any((self.events,self.stages,self.gifts,self.pass_rewards,self.estate,self.budget)):
             raise ValueError('请至少开启一项日常内容')
 
 with np.load(Path(__file__).with_name('daily_hud.npz'),allow_pickle=False) as data:
@@ -72,9 +73,107 @@ def red(img,x,y,size=7):
     b,g,r=cv2.split(img[max(0,y-size):y+size+1,max(0,x-size):x+size+1])
     return np.count_nonzero((r>183)&(g<112)&(b<98))>=8
 
+# The right-hand icon belongs to assistance. The top-left timed income and
+# the left milestone panel are independent and must never be clicked here.
+ESTATE=('estate_city','estate_list','estate_team')
+def estate_page(g):
+    if has(g,'estate_title') and has(g,'estate_tab') and has(g,'home'):
+        if g[87:111,44:72].mean()>115:return 'estate_list'
+    if has(g,'estate_city') and has(g,'estate_icon') and has(g,'home'):
+        return 'estate_city'
+    if has(g,'estate_select') and has(g,'estate_squad') and has(g,'estate_time'):
+        return 'estate_team'
+    return ''
+
+
+_REPEAT={'一键派遣','再次派遣','重新派遣','一键再次派遣','一键重新派遣','一键协助','再次协助',
+         '重新协助','一键再次协助','一键重新协助','一键派出','再次派出','继续协助','一键再派遣'}
+_COLLECT={'收取','领取','一键收取','一键领取','全部领取','领取奖励','收取奖励','领取协助奖励','完成协助'}
+_COST=re.compile(r'购买|支付|花费|加速|扣除|消耗|补充|兑换|付费|解锁|召回|刷新|提前结束')
+
+
+def estate_choice(rows,can_collect=True,receipt=False):
+    # Never accept a generic confirmation or a substring (e.g. 花费...再次派遣).
+    if any(_COST.search(s) for s,_,_ in rows):return None
+    repeat,claim=[],[]
+    for s,x,y in rows:
+        s=re.sub(r'\s+','',s)
+        bottom=90<=x<=1220 and 510<=y<=697
+        on_row=not receipt and 1058<=x<=1208 and 185<=y<=239
+        if bottom or on_row:
+            # Quantize small OCR jitter so stable() can compare fresh readings.
+            point=(round(x/6)*6,round(y/6)*6)
+            if s in _REPEAT:repeat.append(('repeat',*point))
+            if can_collect and s in _COLLECT:claim.append(('collect',*point))
+    choices=claim or repeat
+    return choices[0] if len(choices)==1 else None
+
+
+def estate_roster(g):
+    # A turn is accepted only if the right-hand seat and its matching order
+    # badge on a character card agree. A dim Begin button isn't enough.
+    seats=[bool(locate(g,'estate_plus',(x-27,183,x+28,246),.82)) for x in (1046,1126)]
+    if seats==[True,False]:return None
+    count=2-sum(seats)
+    selected={}
+    available=[]
+    for i in range(9):
+        dx,dy=282*(i%3),170*(i//3)
+        badge=(298+dx,55+dy,342+dx,102+dy)
+        badges=[n for n in (1,2) if locate(g,'estate_'+str(n),badge,.88)]
+        if badges:
+            if len(badges)!=1 or badges[0] in selected:return None
+            selected[badges[0]]=i
+            continue
+        if locate(g,'estate_joined',(50+dx,65+dy,187+dx,112+dy),.70):continue
+        if locate(g,'estate_available',(138+dx,157+dy,305+dx,205+dy),.79):
+            available.append((178+dx,153+dy))
+    if set(selected)!=set(range(1,count+1)):return None
+    if count==2:
+        if has(g,'estate_ready',.81) and g[650:671,976:1027].mean()>190:
+            return ('begin',1083,659)
+        return None
+    if not available:return ('manual',0,0)
+    return ('pick'+str(count+1),*available[0])
+
+
+def estate_action(img,reader,claimed=False):
+    g=gray(img)
+    state=estate_page(g)
+    if state=='estate_city':return ('open',1225,110)
+    if state=='estate_team':return estate_roster(g)
+    receipt=claimed and has(g,'got')
+    if state!='estate_list' and not receipt:
+        if not claimed:return None
+        # Some rewards have their own results header rather than 已获得.
+        header=reader.words(img,323,33,960,244,.84,1.5)
+        if not any(s in ('协助完成','协助结束','协助奖励','协助结算','获得奖励','已获得') for s,_,_ in header):
+            return None
+        receipt=True
+    if not receipt and has(g,'estate_recall',.76):return ('busy',0,0)
+    rows=list(reader.words(img,60,481,1244,705,.80,1.75))
+    if not receipt:rows.extend(reader.words(img,994,145,1235,249,.79,2.5))
+    else:rows.extend(reader.words(img,212,233,1060,480,.78,1.25))
+    if any(_COST.search(s) for s,_,_ in rows):
+        if any(s=='召回' for s,_,_ in rows):return ('busy',0,0)
+        return ('manual',0,0)
+    act=estate_choice(rows,not claimed,receipt)
+    if act:return act
+    if receipt:
+        if has(g,'dismiss',.68):return ('dismiss',640,661)
+        return None
+    if has(g,'estate_free',.92) and has(g,'estate_offer',.79) and g[202:227,1068:1100].mean()<115:
+        return ('offer',1131,214)
+    # An unknown occupied row isn't a free slot, even if its state changed
+    # between the animation and the next capture.
+    return None
+
+
 def scene(img):
     g=gray(img)
     if has(g,'got') and has(g,'dismiss',.68):return 'got'
+    estate=estate_page(g)
+    if estate:return estate
     if has(g,'pass_tasks') and has(g,'task_tab',.70):return 'pass_tasks'
     if has(g,'pass_track') and has(g,'track_tab',.70):return 'pass_track'
     if has(g,'pass_up',.79):return 'pass_up'
