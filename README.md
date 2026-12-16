@@ -25,7 +25,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 识别错误还可能造成误点击或意外消耗游戏资源。任务运行时按 **F8** 即可停止。
 
-**[下载 Windows 便携包](https://github.com/Els00Qan/ok-sp/releases/download/v0.1.3/OK-SP-Standard-win64.zip)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
+**[下载 Windows 安装包](https://github.com/Els00Qan/ok-sp/releases/latest)**　·　[使用说明](使用说明.md)　·　[版本记录](https://github.com/Els00Qan/ok-sp/releases)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
 ## v0.1.3 更新
 
@@ -37,14 +37,17 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 ## 📥 下载与使用
 
-1. 在 [Releases](https://github.com/Els00Qan/ok-sp/releases) 下载 **`OK-SP-Standard-win64.zip`**。GitHub 自动生成的 Source code 压缩包供开发者使用。
-2. 将压缩包完整解压到可写目录，双击 `ok-sp/ok-sp.exe`。无需另装 Python。升级前请保留 `data/config/settings-standard.json`。
+1. 在 [Releases](https://github.com/Els00Qan/ok-sp/releases) 下载以下任一文件。无需另装 Python。GitHub 自动生成的 Source code 压缩包供开发者使用。
+   - **`ok-sp-win32-Standard-setup-<版本>-http-update.exe`**：推荐的安装包。
+   - **`ok-sp-win32-Standard-full-<版本>.zip`**：便携包。完整解压到可写目录，双击 `ok-sp/ok-sp.exe`。
+   - [Mirror酱](https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp-github)：国内直链，需要 CD-KEY。
+2. v0.1.3 及更早的便携包无法自动升级到 PyAppify 版本，请重新下载。旧设置在 `data/config/settings-standard.json`，退出助手后复制到新版的 `data/apps/ok-sp/working/` 下即可保留。
 3. 使用中文 PC 客户端、默认键位和 16∶9 画面，最低 1280 × 720。进入「窗口采集」点「仅识别一次」，核对预览。
 4. 在「任务」中选择手动任务，或打开所需的触发任务后按 **F8**。**Esc** 保留给游戏。
 
 ### 助手更新
 
-标准版启动时在后台检查 GitHub 正式版。发现新版后，等任务结束并切回助手再提示。选择「下载并安装」后仍可继续使用助手。SHA-256 校验通过后，助手会等任务结束且窗口在前台时安装并重启，保留个人设置与日志。选择「稍后再说」可以继续使用当前版本。
+标准版由 [PyAppify](https://github.com/ok-oldking/pyappify) 打包，启动时在后台检查正式版。发现新版后，等任务结束并切回助手再提示。选择「下载并安装」后仍可继续使用助手：已填写 Mirror酱 CD-KEY 时从 Mirror酱下载，否则从 GitHub 下载。SHA-256 校验通过后，助手会等任务结束且窗口在前台时安装并重启，保留个人设置与日志。选择「更新管理器（CD-KEY）」可填写 CD-KEY 或切换版本。选择「稍后再说」可以继续使用当前版本。
 
 在「设置」可关闭启动检查，在「关于」可随时手动检查。无法联网时，已安装的功能仍可使用。手动更新和回退方法见[使用说明](使用说明.md#助手更新)。
 
@@ -109,16 +112,17 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 ## 💻 从源码运行
 
-使用 Windows x64 和上方便携包中的运行环境。打开源码根目录，在 PowerShell 中把第一行改为你解压出的路径。
+使用 Windows x64 和 Python 3.12。在源码根目录的 PowerShell 中执行：
 
 ```powershell
-$python = 'D:\Tools\ok-sp\data\python\python.exe'
-& $python -E -s -X utf8 app.py --self-test
-& $python -E -s -X utf8 -m unittest discover
-& $python -E -s -X utf8 app.py
+python -m venv .venv
+.\.venv\Scripts\python -m pip install --no-deps -r requirements.txt
+.\.venv\Scripts\python -X utf8 app.py --self-test
+.\.venv\Scripts\python -X utf8 -m unittest discover
+.\.venv\Scripts\python -X utf8 app.py
 ```
 
-`requirements.txt` 记录本次构建使用的 Python 包。窗口采集还需要便携包中的 `data/repo/ok`，请保留它与 `data/python` 的相对位置。使用同一解释器执行 `build_standard.py` 可重新生成便携包，需要 Windows .NET Framework 的 C# 编译器。
+`requirements.txt` 列出全部依赖，窗口采集来自其中的 ok-script。推送 `v*` 标签后，GitHub Actions 用 [pyappify-action](https://github.com/ok-oldking/pyappify-action) 构建安装包和便携包并发布到 Releases。正式版同时上传到 Mirror酱（资源 ID `ok-sp`，需要仓库密钥 `MirrorChyanUploadToken`）。带 `-` 的标签（如 `v0.2.0-beta.1`）只发布预发行版，不上传 Mirror酱。
 
 ## 💬 反馈与致谢
 

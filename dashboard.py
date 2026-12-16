@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import psutil
-from updater import VERSION, RELEASES
+from update_ui import VERSION, RELEASES
 from actions import DEFAULTS
 from race_vision import COURSES
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
@@ -415,7 +415,7 @@ def settings(p,cfg):
     info='使用本地窗口识别和脚本，采集组件来自 ok-script。https://ok-script.com/'
     form(box,Icon.GAME,'OK-SP    白银之城助手  ·  '+edition,info)
     p.update_button=control(Icon.SYNC,'检查更新',lambda:p.updates.check(),True)
-    form(box,Icon.UPDATE,'版本更新','从 GitHub 获取标准版，连接失败仍可离线使用。',p.update_button)
+    form(box,Icon.UPDATE,'版本更新','有 Mirror酱 CD-KEY 时从 Mirror酱下载，否则从 GitHub 下载。连接失败仍可离线使用。',p.update_button)
     p.update_status=caption('可在「设置」调整启动检查。')
     box.addWidget(p.update_status)
     form(box,Icon.HISTORY,'版本记录','查看历史版本及下载文件。',control(Icon.DOCUMENT,'查看发布页',lambda:os.startfile(RELEASES)))

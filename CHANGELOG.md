@@ -1,5 +1,15 @@
 # OK-SP 标准版更新记录
 
+## OK-SP v0.2.0 · 改用 PyAppify 安装与更新
+
+- 提供安装包和便携包，由 [PyAppify](https://github.com/ok-oldking/pyappify) 打包。窗口采集改用 PyPI 上的 ok-script 3.0.27。
+- 更新可从 Mirror酱（需要 CD-KEY）或 GitHub 下载。发现新版后可选择「更新管理器（CD-KEY）」填写 CD-KEY。
+- 沿用 v0.1.3 的更新方式：启动检查 6 秒未完成就跳过，下载可取消，下载时可继续使用助手，任务结束且助手在前台时才安装并重启。
+- 便携包可运行 `ok-sp-updater.cmd --repair` 校验并修复程序文件。
+- v0.1.3 及更早的便携包无法自动升级，请重新下载。退出助手后，将旧版 `data/config/settings-standard.json` 复制到新版的 `data/apps/ok-sp/working/` 下即可保留设置。
+
+---
+
 ## OK-SP v0.1.3 · 修复 GitHub 连接卡住，支持取消更新
 
 > [!WARNING]

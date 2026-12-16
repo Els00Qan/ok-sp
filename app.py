@@ -1,18 +1,15 @@
 import os,sys,time,json,logging,traceback,ctypes
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-# The portable executable starts data/app/app.py. Keep the source checkout's
-# existing paths, and let OpenVINO resolve its cache against the portable root.
-PORTABLE=(ROOT.name=='app' and ROOT.parent.name=='data' and
-          (ROOT.parent/'python/pythonw.exe').is_file())
-HOME=ROOT.parent.parent if PORTABLE else ROOT
-CONFIG=ROOT.parent/'config' if PORTABLE else ROOT
-LOGS=HOME/'logs' if PORTABLE else ROOT/'runtime'
-RUNTIME=HOME/'cache' if PORTABLE else ROOT/'runtime'
+# PyAppify installs run data/apps/ok-sp/working/app.py, a checkout of this repository.
+# Settings and logs stay beside the source: updates check out new files and keep ignored ones.
+PACKAGED=ROOT.name=='working' and ROOT.parent.parent.name=='apps'
+HOME=CONFIG=ROOT
+LOGS=RUNTIME=ROOT/'runtime'
 os.chdir(HOME)
 for directory in (CONFIG,LOGS,RUNTIME):
     directory.mkdir(exist_ok=True)
-if sys.stdout is None or PORTABLE:
+if sys.stdout is None or PACKAGED:
     sys.stdout=sys.stderr=open(LOGS/'assistant.log',"a",encoding="utf-8",buffering=1)
 from screen import w, is_game, locate, read_only
 from actions import down, DEFAULTS
@@ -37,7 +34,7 @@ class Panel(Shell):
 
     def __init__(self):
         super().__init__()
-        icon_path=ROOT/('ok-sp.ico' if PORTABLE else 'icons/ok-sp.ico')
+        icon_path=ROOT/'icons/ok-sp.ico'
         self.brand_icon=QIcon(str(icon_path)) if icon_path.is_file() else None
         self.setWindowTitle("OK-SP  ·  白银之城助手  ·  "+"标准版")
         self.worker=Worker()
@@ -65,7 +62,7 @@ class Panel(Shell):
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         self.launcher_path=cfg['launcher_path']
         dashboard.setup(self,cfg)
-        self.updates=Updates(self,HOME,PORTABLE)
+        self.updates=Updates(self,PACKAGED)
         self.refresh_launcher()
         self.entry.progress.connect(self.entry_note)
         self.entry.finished.connect(self.entry_done)
@@ -75,8 +72,7 @@ class Panel(Shell):
         self.worker.objective.connect(self.task_state.setText)
         self.note("后台仅向游戏窗口投递消息，游戏可能忽略后台输入。")
         if read_only(locate()):
-            self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。" if PORTABLE
-                      else "游戏权限较高，当前仅能识别。请改用管理员快捷方式。")
+            self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。")
             self.status.setText("仅可识别  ·  游戏以管理员权限运行")
         self.worker.status.connect(self.status.setText)
         self.worker.status.connect(self.summary.setText)
@@ -512,7 +508,7 @@ def check_portable(app,win):
 
 
 if __name__=='__main__':
-    if PORTABLE:
+    if PACKAGED:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('OKSP.Standard')
     app=QApplication(sys.argv)
     lock=QLockFile(str(RUNTIME/'app.lock'))
