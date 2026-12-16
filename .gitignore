@@ -28,6 +28,9 @@ venv/
 /engine/
 /models/
 /dist/
+/p/
+/pyappify_dist/
+/pyappify_release_notes.md
 /build/
 /runtime/
 /data/

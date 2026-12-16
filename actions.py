@@ -1,5 +1,6 @@
 """Cooldowns, foreground gestures and window-specific background input."""
 import ctypes as c
+from viewport import client_point, physical_shape
 import time
 import threading
 import win32api
@@ -67,7 +68,11 @@ SCANS={'hotel_card':2,'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,
 VIRTUAL={'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
          'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
+COFFEE_SETTLE=.100
+COFFEE_PRESS=.096
+
 def duration(move,cfg,default):
+    if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
     return cfg['hold']/1000 if move=='hold' else DURATION.get(move,default)
 def send(key,up):
     if key in SCANS:
@@ -149,7 +154,7 @@ class BasicAttack:
         _,_,width,height=w.GetClientRect(h)
         owner=win32process.GetWindowThreadProcessId(h)
         pos=((height//2)<<16)|(width//2)
-        if (height,width)!=shape or (self.posted and self.posted!=(h,owner,pos)):
+        if (height,width)!=physical_shape(shape) or (self.posted and self.posted!=(h,owner,pos)):
             self.release()
             return False
         if self.posted:return True
@@ -169,7 +174,7 @@ class BasicAttack:
             return False
         _,_,width,height=w.GetClientRect(h)
         identity=(h,win32process.GetWindowThreadProcessId(h),width,height)
-        if (height,width)!=shape or (self.held and identity!=self.held):
+        if (height,width)!=physical_shape(shape) or (self.held and identity!=self.held):
             self.release()
             return False
         if w.WindowFromPoint(w.GetCursorPos())!=h:
@@ -187,9 +192,12 @@ def perform(h, move, seen, cfg, allowed, shape):
     if move not in SCANS and move not in WHEEL and move not in ('click','hold','guard','attack','turn_left','turn_right'):
         return False
     if move=='todo' and not cfg.get('daily_nav'):return False
-    if (move=='menu' or move in WHEEL) and not cfg.get('prepare_combat'):return False
+    if move=='menu' and not (cfg.get('prepare_combat') or cfg.get('vine_entry')):return False
+    if move in WHEEL and not cfg.get('prepare_combat'):return False
+    height,width=physical_shape(shape)
     def safe():
         return (allowed() and w.GetForegroundWindow()==h and not down(0x77)
+                and w.GetClientRect(h)==(0,0,width,height)
                 and not any(down(k) for k in (17,18,91,92)))
     blocked={'guard':(2,16),'dodge':(16,2)}.get(move,(1,2,70,32))
     if cfg.get('hotel') and move in ('walk','near','turn_left','turn_right','F') and not cfg.get('hotel_start'):
@@ -202,9 +210,6 @@ def perform(h, move, seen, cfg, allowed, shape):
     if move in DURATION or move in ('turn_left','turn_right','attack'):
         blocked+=(87,65,83,68,16)
     if not safe() or not is_game(h) or any(down(k) for k in blocked):
-        return False
-    _,_,width,height=w.GetClientRect(h)
-    if (height,width)!=shape:
         return False
     if move in ('turn_left','turn_right'):
         can_turn = (cfg.get('daily_nav') or cfg.get('quest') and cfg.get('navigate')
@@ -223,12 +228,17 @@ def perform(h, move, seen, cfg, allowed, shape):
     hotel_click=(move in ('click','hotel_card') and cfg.get('hotel') and cfg.get('hotel_route')
                  and not cfg.get('prepare_combat') and seen.label.startswith('希尔伯特旅馆 · '))
     if move=="click" or move in WHEEL:
-        x,y=seen.point
-        pos=w.ClientToScreen(h,(round(x*width/2560),round(y*height/1440)))
+        x,y=client_point(shape,seen.point)
+        if not (0<=x<width and 0<=y<height):return False
+        pos=w.ClientToScreen(h,(x,y))
         if w.WindowFromPoint(pos)!=h or not safe():
             return False
         win32api.SetCursorPos(pos)
-        time.sleep(.020 if hotel_click else .034)
+        if move=='click' and cfg.get('coffee_click'):
+            time.sleep(COFFEE_SETTLE)
+            if down(1) or down(2):return False
+        else:
+            time.sleep(.020 if hotel_click else .034)
         if w.GetCursorPos()!=pos or w.WindowFromPoint(pos)!=h:
             return False
         if move in WHEEL:
@@ -250,27 +260,31 @@ def perform(h, move, seen, cfg, allowed, shape):
     return True
 
 def cursor_message(h,x,y,pos,safe,target_exists,refresh):
-    """Opt-in for games that sample GetCursorPos. Only the game gets button messages."""
+    """On a quiet desktop, check for 30 ms and borrow the cursor for 70 ms."""
     idle=lambda: not any(down(k) for k in (1,2,4,5,6,17,18,91,92))
+    quiet=.030
     while safe():
         old=w.GetCursorPos()
-        time.sleep(.08)
+        time.sleep(quiet)
+        # If the user is active, require a longer quiet period before retrying.
+        quiet=.080
         if w.GetCursorPos()!=old or not idle():continue
         if not safe():return False
         if refresh and not refresh():return False
-        if w.GetCursorPos()!=old:continue
+        if not safe():return False
+        if w.GetCursorPos()!=old or not idle():continue
         goal=w.ClientToScreen(h,(x,y))
         try:
             win32api.SetCursorPos(goal)
-            time.sleep(.068)
+            time.sleep(.025)
             if w.GetCursorPos()!=goal or not idle():continue
             if not safe():return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
-                time.sleep(.06)
+                time.sleep(.025)
             finally:
                 if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
-            time.sleep(.065)
+            time.sleep(.020)
             return safe()
         finally:
             if w.GetCursorPos()==goal and idle():win32api.SetCursorPos(old)
@@ -279,7 +293,8 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh):
 
 def background_input(h, move, seen, cfg, allowed, shape):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
-    if move in ('menu','todo','hotel_card') or move in WHEEL or cfg.get('prepare_combat'):return False
+    if move=='menu' and not cfg.get('vine_entry'):return False
+    if move in ('todo','hotel_card') or move in WHEEL or cfg.get('prepare_combat'):return False
     if cfg.get('hotel') or move=='attack':return False
     if move in ('guard','dodge') and not (background_combat(cfg) and cfg.get(move)):return False
     if not cfg.get('background') or not is_game(h) or not allowed():
@@ -289,9 +304,10 @@ def background_input(h, move, seen, cfg, allowed, shape):
         return same_target(h,owner)
     def safe():
         return (allowed() and target_exists() and not w.IsIconic(h)
-                and w.GetForegroundWindow()!=h and not down(wc.VK_F8))
-    _,_,width,height=w.GetClientRect(h)
-    if (height,width)!=shape or not safe():
+                and w.GetForegroundWindow()!=h and not down(wc.VK_F8)
+                and w.GetClientRect(h)==(0,0,width,height))
+    height,width=physical_shape(shape)
+    if not safe():
         return False
     if move in VIRTUAL:
         vk=VIRTUAL[move]
@@ -305,7 +321,7 @@ def background_input(h, move, seen, cfg, allowed, shape):
     elif move in ('click','hold'):
         # Grabbing uses the existing aim. Story buttons use client coordinates.
         x,y=seen.point if move=='click' else (1280,720)
-        x,y=round(x*width/2560),round(y*height/1440)
+        x,y=client_point(shape,(x,y))
         if not (0<=x<width and 0<=y<height):
             return False
         pos=(y<<16)|x
@@ -319,7 +335,7 @@ def background_input(h, move, seen, cfg, allowed, shape):
             if cfg.get('cursor_sync'):
                 return cursor_message(h,x,y,pos,safe,target_exists,cfg.get('refresh'))
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
-            time.sleep(.035)
+            time.sleep(COFFEE_SETTLE if cfg.get('coffee_click') else .035)
     else:
         return False
     if not safe():

@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 
+import numpy as np
 import pythoncom
 from win32com.shell import shell, shellcon
 from PySide6.QtCore import QObject, Signal
@@ -14,10 +15,16 @@ from screen import (Capture, cv2, is_game, locate, psutil,
 from actions import down, send
 from simple_combat import page
 from vision import Vision
+from viewport import Viewport, client_point, game_frame, physical_shape, task_frame
 
 GAME='silverpalaceclient-win64-shipping.exe'
 LAUNCHER='silverpalacelaunchercn.exe'
-BUTTONS={'start','enter','confirm'}
+BUTTONS={'start','enter','confirm','reward'}
+CONTINUE='点击空白处继续'
+with np.load(Path(__file__).with_name('entry_hud.npz'),allow_pickle=False) as hud:
+    # The supplied 212 x 36 lettering is normally half-size on the 720p HUD.
+    REWARD_LABELS=tuple(cv2.resize(hud['blank'],None,fx=s,fy=s,interpolation=cv2.INTER_AREA)
+                        for s in (.5,.667,1.,.75,.4,.333,.55,.6,.8,.45))
 AUTH='需要手动登录 · 请在游戏里完成账号或验证操作'
 PERMISSION='仅可识别 · 游戏或启动器权限较高，请以相同权限运行 OK-SP'
 STOP='已停止进入游戏'
@@ -57,7 +64,27 @@ class Cue:
     point:tuple=()
 
 
-def classify(rows,launcher=False):
+def reward_label(g):
+    """Look for the complete seven-character instruction, even over a visible HUD."""
+    roi=g[235:716,190:1090]
+    best=0.
+    point=()
+    for label in REWARD_LABELS:
+        _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(roi,label,cv2.TM_CCOEFF_NORMED))
+        if score<.54 or score<=best:continue
+        h,w=label.shape
+        patch=roi[y:y+h,x:x+w]
+        if patch.std()<label.std()*.39:continue
+        # Similar prompts can share the prefix. Require the final two glyphs too.
+        cut=round(w*5/7)
+        tail=cv2.matchTemplate(patch[:,cut:],label[:,cut:],cv2.TM_CCOEFF_NORMED)[0,0]
+        if tail<.50:continue
+        best=score
+        point=(190+x+w//2,235+y+h//2)
+    return point,best
+
+
+def classify(rows,launcher=False,reward=()):
     """OCR centres use 1280 x 720 coordinates. Only positive matches can click."""
     rows=[(re.sub(r'\s+','',s),x,y) for s,x,y in rows]
     words=''.join(s for s,_,_ in rows)
@@ -78,6 +105,13 @@ def classify(rows,launcher=False):
         return Cue('idle')
     if re.search(r'正在加载|载入中|加载中|资源校验中|正在检查更新|检查资源更新|正在更新资源|正在编译着色器',words):
         return Cue('loading')
+    prompt=one(CONTINUE,215,240,1065,710)
+    if reward or prompt:
+        if re.search('购买|支付|充值|续费|订阅|扣除|消耗|兑换|解锁|重新挑战|放弃|选择奖励',words):
+            return Cue('idle')
+        if reward and prompt and any(abs(a-b)>20 for a,b in zip(reward,prompt)):
+            return Cue('idle')
+        return Cue('reward',reward or prompt)
     # The CN title screen has an English caption, often split into 2–3 OCR boxes.
     caption=''.join(s for x,s in sorted((x,s) for s,x,y in rows if 470<=x<=810 and 487<=y<=530))
     if (caption.upper()=='CLICKTOSTART' and one('登出',1190,287,1275,337)
@@ -97,17 +131,21 @@ def classify(rows,launcher=False):
 def recognize(img,launcher,reader):
     if img is None:return Cue('idle')
     h,width=img.shape[:2]
-    if width<900 or h<500 or abs(width/h-16/9)>(.09 if launcher else .018):
-        return Cue('idle')
-    small=cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA)
+    if launcher:
+        if width<900 or h<500 or abs(width/h-16/9)>.09:return Cue('idle')
+    else:
+        try:img=game_frame(img)
+        except ValueError:return Cue('idle')
+    small=cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA) if launcher else task_frame(img)
     if not launcher:
         g=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+        point,score=reward_label(g)
         state=page(g)
-        if state=='world':return Cue('world')
+        if not point and state=='world':return Cue('world')
         # When the upper shortcuts collapse, only the Alt key remains. Do not
         # treat the Alt key on a title screen or an isolated Tab hint as entry.
         from daily_vision import has
-        if not state and has(g,'mini_tab',.70) and has(g,'mini_h',.70):
+        if not point and not state and has(g,'mini_tab',.70) and has(g,'mini_h',.70):
             if has(g,'mini_alt',.70):return Cue('world')
             alt=reader.words(small,1196,53,1252,86,.75,4)
             if any(s.strip().lower()=='alt' and 1207<=x<=1244 and 58<=y<=80 for s,x,y in alt):
@@ -115,14 +153,25 @@ def recognize(img,launcher,reader):
         center=reader.words(small,350,200,930,513,.82,1.75)
         decision=classify(center)
         if decision.kind in ('confirm','auth','review'):return decision
+        if point:
+            x,y=point
+            local=reader.words(small,x-153,max(0,y-37),x+153,min(720,y+37),.75,2)
+            phrase=''.join(re.sub(r'\s+','',s) for s,u,v in sorted(local,key=lambda row:row[1])
+                           if abs(v-y)<18 and abs(u-x)<125)
+            # A strong font match survives blinking text even without a legible OCR result.
+            if phrase==CONTINUE or (score>=.78 and not re.search('关闭|退出|领取|确认',phrase)):
+                rows=reader.words(small,0,0,1280,720,.79)
+                return classify(rows+center,reward=point)
     return classify(reader.words(small,0,0,1280,720,.79),launcher)
 
 
 class Flow:
-    """Each input needs two matching frames and is issued at most once per transition."""
+    """Require two matching frames. Only a persistent reward hint can retry once."""
     def __init__(self):
         self.previous=None
         self.used=set()
+        self.reward_clicks=0
+        self.reward_time=0.
         self.restarted=False
         self.wait_exit=None
         self.wait_spawn=0.
@@ -139,12 +188,17 @@ class Flow:
     def mark(self,identity,action,now):
         self.previous=None
         self.used.add((identity,action))
+        if action=='reward':
+            self.reward_clicks+=1
+            self.reward_time=now
         if action=='confirm':
             self.restarted=True
             self.wait_exit=identity[1],now
         if action=='start':self.wait_spawn=now+70
 
     def can_send(self,identity,cue):
+        if cue.kind=='reward':
+            return self.reward_clicks<2 and (not self.reward_clicks or time.monotonic()-self.reward_time>=2.)
         return (cue.kind in BUTTONS and (identity,cue.kind) not in self.used
                 and not (cue.kind=='confirm' and self.restarted))
 
@@ -186,13 +240,15 @@ def pressed():
 
 def click(identity,point,shape,stop,valid):
     h=identity[0]
-    height,width=shape[:2]
+    height,width=physical_shape(shape)
     def safe():
         return (not stop.is_set() and valid(h) and owner(h)==identity and not read_only(h)
                 and w.GetForegroundWindow()==h and not w.IsIconic(h) and not pressed()
                 and w.GetClientRect(h)==(0,0,width,height))
     if not safe():return False
-    pos=w.ClientToScreen(h,(round(point[0]*width/1280),round(point[1]*height/720)))
+    x,y=client_point(shape,(point[0]*2,point[1]*2))
+    if not (0<=x<width and 0<=y<height):return False
+    pos=w.ClientToScreen(h,(x,y))
     if w.WindowFromPoint(pos)!=h:return False
     old=w.GetCursorPos()
     try:
@@ -280,6 +336,7 @@ class Entry(QObject):
         valid_launcher=lambda h:is_launcher(h,valid_path)
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
+        previous_layout=None
         last=''
         def show(text):
             nonlocal last
@@ -296,6 +353,7 @@ class Entry(QObject):
         config_check=0.
         watch=None
         snapshots=set()
+        world_since=None
         def save(stage,img):
             # Only the known update and loading screens, never login or the desktop.
             if not folder or stage in snapshots:return
@@ -348,7 +406,7 @@ class Entry(QObject):
                     continue
                 else:
                     if watch and watch[2]=='enter':return '进入游戏时客户端已关闭，已停止'
-                    if not valid_path:return '未找到官方启动器，请在任务中选择 Launcher.exe'
+                    if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe'
                     h=launcher_window(valid_path)
                     if not h:
                         flow.previous=None
@@ -395,16 +453,32 @@ class Entry(QObject):
                     show('等待有效窗口画面')
                     continue
                 captured=time.monotonic()
+                layout=img.shape if launcher else Viewport.detect(img)
+                if layout!=previous_layout:
+                    flow.previous=None
+                    previous_layout=layout
+                if not launcher:img=layout.frame(img)
                 cue=self.detect(img,launcher,reader)
                 if self.stop.is_set():return STOP
                 if not valid(h) or w.GetForegroundWindow()!=h or owner(h)!=identity:
                     flow.previous=None
                     continue
                 if cue.kind=='auth':return AUTH
+                if cue.kind=='manual_reward':return '月卡自动继续已关闭，需要手动点击空白处，任务已停止'
                 if cue.kind=='review':return '需要手动确认协议、验证或异常提示，已停止'
+                if cue.kind!='world':
+                    world_since=None
+                elif world_since is None:
+                    world_since=time.monotonic()
                 if not flow.stable(identity,cue):continue
                 now=time.monotonic()
-                if cue.kind=='world':return READY
+                if cue.kind=='world':
+                    # The HUD can appear briefly before the daily login popup.
+                    if watch and watch[2]=='enter' and not flow.reward_clicks and now-world_since<1.2:
+                        continue
+                    return READY
+                if cue.kind=='reward' and flow.reward_clicks>=2 and now-flow.reward_time>4:
+                    return '需要手动继续 · 奖励提示仍在，已停止重复点击'
                 if cue.kind=='loading':
                     save('loading',img)
                     show('游戏正在加载')
@@ -416,7 +490,7 @@ class Entry(QObject):
                     continue
                 if now-captured>1.3 or pressed():continue
                 if cue.kind=='confirm':save('confirm',img)
-                if not click(identity,cue.point,img.shape,self.stop,valid):
+                if not click(identity,cue.point,layout,self.stop,valid):
                     flow.previous=None
                     show('请保持目标窗口在前台，等待鼠标空闲')
                     continue
@@ -425,6 +499,9 @@ class Entry(QObject):
                 if cue.kind=='confirm':
                     watch=None
                     deadline=now+300
+                elif cue.kind=='reward':
+                    watch=now+150,'已点奖励页继续，尚未确认大世界','enter'
+                    show('已点击奖励页「点击空白处继续」 · 等待大世界')
                 elif cue.kind=='start':
                     watch=now+72,'已点击启动，但游戏窗口未出现','start'
                     show('已点击官方启动器 · 等待游戏窗口')

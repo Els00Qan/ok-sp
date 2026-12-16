@@ -112,12 +112,13 @@ class Background(unittest.TestCase):
         from actions import cursor_message
         old,goal=(20,31),(803,218)
         with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
-                patch('actions.down',side_effect=lambda vk:vk==27),patch('actions.time.sleep'):
+                patch('actions.down',side_effect=lambda vk:vk==27),patch('actions.time.sleep') as sleep:
             win.ClientToScreen.return_value=goal
             win.GetCursorPos.side_effect=[old,(22,31),old,old,old,goal,goal]
             self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
             self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
             self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[513,514])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list[:2]],[.03,.08])
             self.assertTrue(all(c.args[0]==10 for c in win.PostMessage.call_args_list))
             win.GetCursorPos.side_effect=[old,old,old,goal,(107,114)]
             move.reset_mock()
@@ -126,6 +127,30 @@ class Background(unittest.TestCase):
             win.GetCursorPos.side_effect=[old,old]
             win.PostMessage.reset_mock()
             self.assertFalse(cursor_message(10,780,180,123,lambda:True,lambda:True,lambda:False))
+            win.PostMessage.assert_not_called()
+
+    def test_cursor_timing_and_stop_during_refresh(self):
+        from actions import cursor_message
+        old,goal=(21,31),(803,218)
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+                patch('actions.down',return_value=False),patch('actions.time.sleep') as delay:
+            win.ClientToScreen.return_value=goal
+            win.GetCursorPos.side_effect=[old,old,old,goal,goal]
+            self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
+            waits=[call.args[0] for call in delay.call_args_list]
+            self.assertAlmostEqual(waits[0],.03)
+            self.assertAlmostEqual(sum(waits),.10)
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
+            win.GetCursorPos.side_effect=[old,old]
+            move.reset_mock()
+            win.PostMessage.reset_mock()
+            allowed=True
+            def changed():
+                nonlocal allowed
+                allowed=False
+                return True
+            self.assertFalse(cursor_message(10,780,180,123,lambda:allowed,lambda:True,changed))
+            move.assert_not_called()
             win.PostMessage.assert_not_called()
 
     def test_foreground_click(self):

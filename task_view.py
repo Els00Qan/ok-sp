@@ -16,15 +16,14 @@ class Task:
 
 
 TASKS = {
-    'vine': Task('红藤秘弈', '重复当前关卡或逐关挑战，自动出牌', Icon.LIBRARY, 'manual'),
-    'daily': Task('日常一条龙', '启动游戏、地产协助、免费奖励、历练、活跃和大月卡', Icon.CALENDAR, 'manual'),
+    'vine': Task('红藤秘弈', '自动进桌或中途接手，重复本关或逐关挑战', Icon.LIBRARY, 'manual'),
+    'daily': Task('每日任务', '启动游戏、领月卡、刷历练、补活跃、领日常奖励', Icon.CALENDAR, 'manual'),
     'coffee': Task('咖啡工坊', '日常营业与峰值营业，自动制作咖啡', Icon.CAFE, 'manual'),
-    'race': Task('皇家骑术竞技赛', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
-    'enter': Task('启动并进入游戏', '打开官方启动器，处理更新并进入大世界', Icon.POWER_BUTTON, 'manual'),
+    'race': Task('皇家骑术竞技赛（暂未实现）', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
     'auto_combat': Task('自动战斗', '简化模式进攻，默认仅前台，可选后台战斗', Icon.GAME, 'trigger', 'battle'),
     'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
-    'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'trigger', 'battle'),
+    'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'manual', 'battle'),
 }
 FILTERS = {
     'all': ('全部', Icon.TILES, 'manual'),
@@ -114,7 +113,7 @@ class Tasks(QWidget):
         body.setSpacing(15)
         main.addLayout(body, 1)
         left = QWidget()
-        column = layout(left, gap=12)
+        self.column = column = layout(left, gap=12)
         column.setAlignment(Qt.AlignTop)
         self.groups = {g:TaskGroup(g, column) for g in ('manual', 'trigger')}
         body.addWidget(left, 40)
@@ -165,11 +164,17 @@ class Tasks(QWidget):
         body = layout(panel, margins=(22,21,22,16), gap=12)
         heading = QHBoxLayout()
         body.addLayout(heading)
-        heading.addWidget(label(t.name, 20, True))
-        heading.addStretch()
+        if key=='daily':
+            titles=layout(None,gap=4)
+            titles.addWidget(label(t.name,20,True))
+            titles.addWidget(caption(t.hint))
+            heading.addLayout(titles,1)
+        else:
+            heading.addWidget(label(t.name,20,True))
+            heading.addStretch()
         heading.addWidget(action)
         self.actions[key] = action
-        body.addWidget(caption(t.hint))
+        if key!='daily':body.addWidget(caption(t.hint))
         tabs = QHBoxLayout()
         active = surface('clear')
         tab = layout(active, True, (8,6,10,9), 7)
@@ -203,6 +208,7 @@ class Tasks(QWidget):
         for g, group in self.groups.items():
             count = sum(self.spec[k].group==g for k in visible)
             group.update(count, g=='manual' and count<len(visible))
+            self.column.setStretchFactor(group.box, 1+count)
             if count and group.collapsed:
                 group.fold()
         self.select(self.selected if self.selected in visible else visible[0])
@@ -217,11 +223,13 @@ class Tasks(QWidget):
     def launch(self, key):
         self.select(key)
         # Paid runs require the named action in the details pane.
-        if key=='daily' and self.p.daily_spend.isChecked() and not self.p.entering:
-            self.p.daily_status.setText('请核对历练副本和预算，再点右上角「开始一条龙」。')
+        if key=='daily' and self.p.daily_uses_items() and not self.p.entering:
+            self.p.daily_status.setText('请核对任务设置，再点右上角「运行任务」。')
             return
         if key=='vine' and self.p.vine_claim.isChecked() and not self.p.brewing:
             self.p.vine_status.setText('已开启体力领奖，请核对预算后点击右上角「自动闯关」。')
+            return
+        if key=='coffee' and self.p.cafe_claim.isChecked() and not self.p.brewing:
             return
         self.actions[key].click()
 
@@ -230,11 +238,12 @@ class Tasks(QWidget):
         for k, button in self.quick.items():
             action = self.actions[k]
             button.setEnabled(action.isEnabled())
-            paid = (k=='vine' and p.vine_claim.isChecked()) or (k=='daily' and p.daily_spend.isChecked())
-            stop = (p.brewing or p.entering) and action.isEnabled()
+            paid = ((k=='vine' and p.vine_claim.isChecked()) or (k=='daily' and p.daily_uses_items())
+                    or (k=='coffee' and p.cafe_claim.isChecked()))
+            stop = (p.brewing or p.entering or p.hotel_active) and action.isEnabled()
             button.symbol = Icon.PAUSE if stop else Icon.VIEW if paid else Icon.PLAY_SOLID
             button.refresh()
-            name = ('停止' if stop else '查看体力预算' if paid else action.text())
+            name = ('停止' if stop else '查看消耗预算' if paid else action.text())
             button.setToolTip(self.spec[k].name+' · '+name)
             button.setAccessibleName(button.toolTip())
         for k, action in self.actions.items():
@@ -243,4 +252,4 @@ class Tasks(QWidget):
                 action.setEnabled(switch.isEnabled())
                 action.setText('关闭任务' if switch.isChecked() else '启用任务')
         for btn in self.reset.values():
-            btn.setEnabled(not (p.brewing or p.entering))
+            btn.setEnabled(not (p.brewing or p.entering or p.hotel_active))

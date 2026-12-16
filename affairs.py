@@ -8,18 +8,19 @@ import numpy as np
 
 from spcoffee import coffee_bot as core
 from vision import match
+from viewport import task_frame
 
 with np.load(Path(__file__).with_name('affairs_hud.npz')) as archive:
     T = {k:archive[k] for k in archive}
 
 
 def color720(frame):
-    return cv2.resize(frame,(1280,720),interpolation=cv2.INTER_AREA)
+    return task_frame(frame)
 
 
 def gray720(frame):
     if frame.shape[:2] != (720,1280):
-        frame = cv2.resize(frame,(1280,720),interpolation=cv2.INTER_AREA)
+        frame = task_frame(frame)
     return cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY) if frame.ndim==3 else frame
 
 
@@ -62,6 +63,23 @@ def screen_name(g):
     return ''
 
 
+def counter_ahead(g):
+    """The floating name and cup grow together on the last steps to the counter."""
+    from vine_entry import locate,world
+    if not world(g):
+        return False
+    for scale in (1.,1.1,1.2,1.3,1.4,1.5):
+        label = cv2.resize(T['sign'],None,fx=scale,fy=scale)
+        point = locate(g,label,(427,100,855,345),.64)
+        if not point:
+            continue
+        x,y = point
+        cup = cv2.resize(T['cup_sign'],None,fx=scale,fy=scale)
+        if locate(g,cup,(x-36,y-96,x+36,y-12),.70):
+            return True
+    return False
+
+
 class CafeAnalyzer(core.Analyzer):
     """Secondary two-label check for scaled or compressed order panels."""
     def _detect_step(self,gray):
@@ -91,9 +109,12 @@ class Plan:
     mode: str
     rounds: int
     budget: int
+    exact_ten: bool=False
 
     def __post_init__(self):
-        if self.mode not in ('daily','peak') or not 1<=self.rounds<=15 or not 2<=self.budget<=300:
+        if self.exact_ten and (self.mode,self.rounds,self.budget)!=('peak',1,10):
+            raise ValueError('城中漫游只允许一局峰值营业，恰好 10 点')
+        if self.mode not in ('daily','peak') or not 1<=self.rounds<=15 or (self.budget!=0 and not 2<=self.budget<=300):
             raise ValueError('营业设置超出范围')
 
 
@@ -172,10 +193,22 @@ class Affairs:
             frame = self.bridge.grab()
             g = gray720(frame)
             name = screen_name(g)
+            if not name and 'approach' in allowed and counter_ahead(g):
+                name = 'approach'
+            if not name and allowed.intersection(('world','game_menu','city')):
+                from vine_entry import menu_target,affairs_target,world
+                if 'game_menu' in allowed and menu_target(g):
+                    name = 'game_menu'
+                elif 'city' in allowed and affairs_target(g):
+                    name = 'city'
+                elif 'world' in allowed and world(g):
+                    name = 'world'
             if not name and allow_session:
                 obs = self.bot.analyzer.analyze(frame)
                 if obs.step:
                     name = 'playing'
+                elif self.plan is None and self.bot.analyzer.detect_entry(frame).is_menu:
+                    name = 'menu'
             if name in allowed and name==last:
                 return name,frame
             last = name
@@ -183,20 +216,55 @@ class Affairs:
         raise core.BotError(reason)
 
     def enter(self):
-        stage,frame = self.wait({'affairs','map','counter','daily','peak','playing',
-                                 'claim','receipt'},8,'未找到咖啡工坊入口或制作界面',True)
+        from vine_entry import menu_target,affairs_target
+        stage,frame = self.wait({'world','game_menu','city','affairs','map','approach','counter',
+                                 'daily','peak','menu','playing','claim','receipt'},8,
+                                '请从大世界、城中动向或咖啡工坊开始',True)
+        if stage=='world':
+            self.report('大世界 · 打开游戏菜单')
+            self.bridge.interact('menu')
+            stage,frame = self.wait({'game_menu'},8,'未找到游戏菜单中的城中动向')
+        for source,target,label,destination in (
+                ('game_menu',menu_target,'城中动向','city'),
+                ('city',affairs_target,'万能事务','affairs')):
+            if stage!=source:
+                continue
+            point = target(gray720(frame))
+            if not point:
+                raise core.BotError(f'未确认「{label}」入口')
+            self.report(f'咖啡工坊 · 进入{label}')
+            click720(self.bridge,*point)
+            stage,frame = self.wait({destination},12,f'未能打开「{label}」')
         if stage=='affairs':
             self.report('万能事务 · 进入咖啡工坊')
             click720(self.bridge,127,521)
             stage,frame = self.wait({'map','counter','daily','peak'},12,'未找到咖啡工坊地图')
+        arrival = {'approach','counter','daily','peak'}
         if stage=='map':
             self.report('咖啡工坊 · 快速移动到柜台')
             click720(self.bridge,1079,657)
-            stage,frame = self.wait({'counter','daily','peak'},35,'请走近柜台，等待 F 咖啡工坊提示')
+            stage,frame = self.wait(arrival,40,'请面向咖啡工坊柜台，等待 F 提示')
+        for step in range(4):
+            if stage!='approach':
+                break
+            self.report(f'咖啡工坊 · 走近柜台，第 {step+1} 步')
+            self.bridge.interact('near')
+            self.bridge.stop.wait(.18)
+            stage,frame = self.wait(arrival,4,'未找到柜台标记，已停止前进')
+        if stage=='approach':
+            raise core.BotError('未出现 F 咖啡工坊提示，已停止前进')
         if stage=='counter':
             self.report('柜台 · 按 F 进入')
             self.bridge.interact()
             stage,frame = self.wait({'daily','peak'},12,'未打开咖啡工坊菜单')
+        if self.plan is None:
+            if stage in ('daily','peak','menu'):
+                self.report('只制作 · 沿用当前营业模式')
+                self.bot._enter_from_menu()
+            return stage
+        return self.start_menu(stage,frame)
+
+    def start_menu(self,stage,frame):
         if stage not in ('daily','peak'):
             return stage
         if stage!=self.plan.mode:
@@ -210,9 +278,13 @@ class Affairs:
             stage,frame = self.wait({'daily'},5,'未能切换日常关卡')
         if stage=='daily' and not visible(gray720(frame),'lesson'):
             raise core.BotError('未确认选中「理论与实践」')
-        available = balance(self.v,color720(frame),menu=True)
-        if available is None or available < self.minimum:
-            raise core.BotError('空闲行程不足或余额无法识别，未开局')
+        if self.plan.budget:
+            available = balance(self.v,color720(frame),menu=True)
+            if self.plan.exact_ten and (available is None or available<10):
+                self.report('空闲行程不足 10 点或余额不清楚，跳过咖啡')
+                return 'insufficient'
+            if available is None or available < self.minimum:
+                raise core.BotError('空闲行程不足或余额无法识别，未开局')
         if not self.bot.analyzer.detect_entry(frame).is_menu:
             raise core.BotError('开始制作按钮未通过复核')
         self.report(('理论与实践' if stage=='daily' else '峰值营业')+' · 开始制作')
@@ -221,6 +293,7 @@ class Affairs:
 
     @property
     def minimum(self):
+        if self.plan.exact_ten:return 10
         return 20 if self.plan.mode=='daily' else 2
 
     def read_bill(self,previous=None):
@@ -238,7 +311,11 @@ class Affairs:
         raise core.BotError('未确认份数、银币与空闲行程消耗，请手动查看结算')
 
     def collect(self):
+        if not self.plan or not self.plan.budget:
+            raise core.BotError('领取奖励已关闭')
         charge = self.read_bill()
+        if self.plan.exact_ten and (self.done or self.spent or charge.balance<10 or charge.cost<10):
+            raise core.BotError('峰值营业无法领取恰好 10 点，未确认领取')
         allowed = min(charge.balance,self.plan.budget-self.spent)
         while charge.cost>allowed:
             if (self.plan.mode!='peak' or not charge.adjustable or charge.count<2
@@ -247,6 +324,8 @@ class Affairs:
             click720(self.bridge,530,350)
             self.bridge.stop.wait(.22)
             charge = self.read_bill(charge)
+        if self.plan.exact_ten and (charge.count,charge.cost,charge.coins)!=(5,10,10000):
+            raise core.BotError('未确认 5 份、10 点空闲行程，未确认领取')
         self.report(f'领取 {charge.count} 份 · 消耗 {charge.cost} 空闲行程')
         click720(self.bridge,864,660)
         # Never retry a debit. Require the receipt, actual reward and new balance.
@@ -266,11 +345,67 @@ class Affairs:
             self.bridge.stop.wait(.16)
         raise core.BotError('领取已点击一次，未确认到账，请手动查看，未重试')
 
+    def replay(self):
+        """Only the central replay button on an unclaimed result can start a new order."""
+        from vine import skip_dialog
+        _,frame = self.wait({'claim'},12,'未找到营业结算，未重新挑战')
+        if not visible(gray720(frame),'retry',.82,(548,630,742,693)):
+            raise core.BotError('未确认中间的重新挑战按钮，已保留结算页')
+        self.report('不领奖 · 重新挑战')
+        click720(self.bridge,640,659)
+        self.bot.analyzer.clear_recorded_order_row()
+        deadline = time.monotonic()+35
+        confirmed = False
+        last = None
+        while time.monotonic()<deadline:
+            frame = self.bridge.grab()
+            page = screen_name(gray720(frame))
+            if page in ('daily','peak') and page==last:
+                self.start_menu(page,frame)
+                return
+            if not page and self.bot.analyzer.analyze(frame).step:
+                return
+            if not confirmed and page in ('','settling'):
+                words = self.v.words(color720(frame),320,188,966,554,.81,2)
+                prompt = skip_dialog(words)
+                if prompt and prompt==last:
+                    self.report('已确认跳过本局奖励')
+                    click720(self.bridge,*prompt[1:])
+                    confirmed = True
+                    prompt = None
+                page = prompt
+            last = page
+            self.bridge.stop.wait(.10)
+        raise core.BotError('未确认下一局开始，未领取奖励，也未重复点击')
+
+    def run_unpaid(self):
+        self.bridge.deadline = time.monotonic()+720
+        if self.enter() in ('claim','receipt'):
+            return '已在结算页，保留当前奖励，未开局'
+        for number in range(1,self.plan.rounds+1):
+            self.bridge.deadline = time.monotonic()+720
+            if number>1:
+                self.replay()
+            self.report(f'第 {number}/{self.plan.rounds} 局 · 不领取奖励')
+            self.bot._run_session()
+            self.done += 1
+        return f'已完成 {self.done} 局 · 未领取奖励，消耗 0 点空闲行程'
+
     def run(self):
+        if self.plan is None:
+            self.bridge.deadline = time.monotonic()+720
+            if self.enter() not in ('claim','receipt'):
+                self.bot._run_session()
+            return '已到结算页 · 未领取奖励'
+        if self.plan.budget==0:
+            return self.run_unpaid()
         while self.done<self.plan.rounds and self.plan.budget-self.spent>=self.minimum:
             self.report(f'第 {self.done+1} 局 · 剩余预算 {self.plan.budget-self.spent}')
             self.bridge.deadline = time.monotonic()+720
             stage = self.enter()
+            if self.plan.exact_ten:
+                if stage=='insufficient':return '未消耗空闲行程'
+                if stage!='peak':raise core.BotError('未确认本次峰值营业开局，未领取')
             if stage=='receipt':
                 return '已在领取后的页面，未重复操作'
             if stage!='claim':

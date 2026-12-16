@@ -28,11 +28,24 @@ def positions():
 
 
 def lifted(g):
-    return tuple(i for i,x in enumerate(positions()) if np.mean(g[496:521,x+1:x+49]>174)>.62)
+    # Bright scenery behind the hand can look like a raised card. Require the
+    # pale strip immediately to the right of its printed rank as well.
+    def raised(x):
+        if np.mean(g[496:521,x+1:x+49]>174)<=.62:return False
+        if np.mean(g[496:516,x+24:x+50]>211)>.78:return True
+        # While pressed a moving card is darker, but the printed rank
+        # is still adjacent to a uniform, light patch of the face.
+        face=g[504:520,x+26:x+50]
+        rank=g[506:520,x+1:x+17]
+        return face.mean()>185 and face.std()<8 and np.mean(rank<100)>.035
+    return tuple(i for i,x in enumerate(positions()) if raised(x))
 
 
 def rank_at(g,x):
-    patch=g[536:567,x-4:x+29]
+    return read_rank(g[536:567,x-4:x+29])
+
+
+def read_rank(patch):
     scores={}
     for name,t in RANK_TEMPLATES:
         scores[name]=max(scores.get(name,0.),corr(patch,t))
@@ -41,7 +54,11 @@ def rank_at(g,x):
 
 
 def suit_at(img,x):
-    h,s,v=cv2.split(cv2.cvtColor(img[572:617,x+19:x+56],cv2.COLOR_BGR2HSV))
+    return read_suit(img[572:617,x+19:x+56])
+
+
+def read_suit(patch):
+    h,s,v=cv2.split(cv2.cvtColor(patch,cv2.COLOR_BGR2HSV))
     hist=np.histogram(h[(s>48)&(v<240)],bins=[0,10,34,64,100,149,169,181])[0]
     counts=[hist[0]+hist[6],hist[1],hist[3],hist[4]]
     m=max(counts)
@@ -52,21 +69,52 @@ def table(g):
     return match(g,'table') and match(g,'wax') and match(g,'hand8',.74)
 
 
-def read_hand(img):
+def enlarged_face(img,x,raised):
+    # Hovering and selecting enlarge the same card at different heights.
+    patch=img[492:625,x-6:x+82] if raised else img[526:663,x-7:x+83]
+    return cv2.resize(patch,(76,115),interpolation=cv2.INTER_AREA)
+
+
+def hovered(g,x):
+    top=g[528:535,x+8:x+48].mean()
+    return top>152 and top-g[518:525,x+8:x+48].mean()>55 and rank_at(g,x)[1]<.76
+
+
+def read_hand(img,*,allow_selected=False):
     g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
-    if not table(g) or lifted(g) or not match(g,'empty',.72):return ()
+    if not table(g):return ()
+    raised=lifted(g)
+    if raised:
+        if not allow_selected or len(raised)>5:return ()
+        if not (match(g,'play',.73) or match(g,'discard',.73)):return ()
+    elif not match(g,'empty',.72):return ()
     cards=[]
-    for x in positions():
-        if g[539:562,x+3:x+25].mean()<155:return ()
-        rank,strength,margin=rank_at(g,x)
-        suit=suit_at(img,x)
+    for j,x in enumerate(positions()):
+        if j in raised or hovered(g,x):
+            face=enlarged_face(img,x,j in raised)
+            rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
+            suit=read_suit(face[35:80,19:56])
+        else:
+            if g[539:562,x+3:x+25].mean()<155:return ()
+            rank,strength,margin=rank_at(g,x)
+            suit=suit_at(img,x)
         if not suit or strength<.76 or margin<.05:return ()
         cards.append(rank+suit)
     return tuple(cards) if len(set(cards))==8 else ()
 
 def quill_marks(g,cards):
-    return {card:'quill' for card,x in zip(cards,positions())
-            if corr(g[549:584,x+29:x+75],BANK['penmark'])>.84}
+    raised=lifted(g)
+    marks={}
+    for j,(card,x) in enumerate(zip(cards,positions())):
+        if j in raised or hovered(g,x):
+            face=enlarged_face(g,x,j in raised)
+            patch=face[12:47,29:75]
+        else:patch=g[549:584,x+29:x+75]
+        if corr(patch,BANK['penmark'])>.84:marks[card]='quill'
+    return marks
+
+
+SLOT_KEYS=('crown','blood','chain','even','saving','wind','partners','pair_mult','run_mult','heir','two_pair_mult')
 
 
 def informants(g):
@@ -74,7 +122,7 @@ def informants(g):
     for i in range(5):
         y=125+42*i
         patch=g[y-18:y+19,202:251]
-        all_scores={key:corr(patch,BANK[key]) for key in ('crown','blood','chain','even','saving','wind','partners')}
+        all_scores={key:corr(patch,BANK[key]) for key in SLOT_KEYS}
         all_scores['blood']=max(all_scores['blood'],corr(patch,BANK['blood2']),corr(patch,BANK['blood1']))
         all_scores['wind']=max(all_scores['wind'],corr(patch,BANK['wind4']))
         scores=sorted([(v,k) for k,v in all_scores.items()],reverse=True)

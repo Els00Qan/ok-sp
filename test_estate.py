@@ -20,7 +20,7 @@ def draw(*keys):
 class EstateTest(unittest.TestCase):
     def test_opt_in_and_order(self):
         self.assertFalse(dv.Plan().estate)
-        plan=dv.Plan(launch=False,events=False,stages=False,estate=True,gifts=False,pass_rewards=False)
+        plan=dv.Plan(launch=False,estate=True,rewards=False)
         r=Mock(plan=plan,book=Ledger(plan),free=0)
         r.page.return_value='estate_list'
         Route.execute(r)
@@ -33,7 +33,7 @@ class EstateTest(unittest.TestCase):
         r.page.return_value='world'
         Route.execute(r)
         self.assertEqual([c[0] for c in r.method_calls if c[0] in ('estate','events','stages','gifts','battle_pass')],
-                         ['estate','events','stages','gifts','battle_pass'])
+                         ['gifts','estate','battle_pass','stages'])
 
     def test_exact_action_and_region(self):
         f=dv.estate_choice

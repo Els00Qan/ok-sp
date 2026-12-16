@@ -1,5 +1,6 @@
 from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame
 from vision import Vision,Seen
+from viewport import Viewport, task_frame
 from combat import Guard
 from hotel import Hotel, room
 from hotel_route import roster
@@ -18,6 +19,7 @@ class Worker(QObject):
     event=Signal(str)
     preview=Signal(object)
     objective=Signal(str)
+    ocr_text=Signal(str)
     halted=Signal(str)
 
     def __init__(self):
@@ -39,7 +41,7 @@ class Worker(QObject):
     def configure(self,cfg,live,prepare=False):
         # Keep a verified window across F8 pauses inside a run. A fresh
         # game window, disabling combat or a new setup request invalidates it.
-        paused_hotel=self.cfg.get('hotel') and cfg.get('hotel')
+        paused_hotel=self.cfg.get('hotel')
         if not cfg.get('auto_combat') or prepare or (self.live and not live and not paused_hotel):
             self.checked=None
         self.live=False
@@ -65,15 +67,13 @@ class Worker(QObject):
         self.combat_paused=False
         self.version+=1
 
-    def check_combat(self,setup,cam,h,bg,raw,small,version):
+    def check_combat(self,setup,cam,h,bg,layout,small,version):
         def valid():
             return (version==self.version and (self.live or self.preparing) and
                     not self.exit.is_set() and w.GetForegroundWindow()==h and not read_only(h))
         if bg or w.GetForegroundWindow()!=h:
             setup.suspend()
             return
-        if small is None or raw.shape[1]<1280:
-            raise RuntimeError('自动战斗需要 16:9 画面，最低 1280 × 720')
         step=setup.observe(small,CLOCK())
         if step is None:
             self.status.emit('核对简化模式 · 请停在大世界、菜单或战斗设置页')
@@ -90,10 +90,11 @@ class Worker(QObject):
         def refresh():
             if not valid():return False
             img=cam.grab(h)
-            return (img.shape==raw.shape and
-                    setup.propose(cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA))==step)
+            if Viewport.detect(img)!=layout:return False
+            fresh=task_frame(layout.frame(img))
+            return setup.propose(fresh)==step
         options=dict(self.cfg,prepare_combat=True)
-        if refresh() and perform(h,step.action,step.seen(),options,valid,raw.shape[:2]):
+        if refresh() and perform(h,step.action,step.seen(),options,valid,layout):
             self.event.emit('自动战斗 · '+step.label)
             setup.record(step,CLOCK())
 
@@ -121,6 +122,7 @@ class Worker(QObject):
         vision=None
         update=0
         last_bg=None
+        previous_layout=None
         try:
             while not self.exit.wait(.025):
                 if not self.live and not self.preparing and not self.probe :
@@ -215,13 +217,22 @@ class Worker(QObject):
                         self.exit.wait(.6)
                         continue
                     stamp=CLOCK()
-                    battle=None
-                    small=None
-                    if abs(raw.shape[1]/raw.shape[0]-16/9)<.016:
-                        small=cv2.resize(raw,(1280,720),interpolation=cv2.INTER_AREA)
-                        battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0)
-                    else:
+                    layout=Viewport.detect(raw)
+                    if previous_layout is not None and previous_layout!=layout:
+                        attack.release()
                         guard.reset()
+                        gate=Gate()
+                        setup.suspend()
+                        quest.interrupt()
+                        hotel.interrupt()
+                    previous_layout=layout
+                    raw=layout.frame(raw)
+                    small=task_frame(raw)
+                    if probe=='ocr':
+                        # Explicit, one-shot OCR. Exclude the UID strip, never log the text.
+                        rows=vision.words(small,0,0,1280,673,.78,1.25)
+                        self.ocr_text.emit('  ·  '.join(s for s,_,_ in rows) or '当前画面未识别出文字')
+                    battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0)
                     task_seen=None
                     auto=cfg.get('auto_combat',False)
                     hotel_on=cfg.get('hotel',False)
@@ -252,7 +263,7 @@ class Worker(QObject):
                             self.status.emit('等待退出战斗后核对简化模式')
                             self.exit.wait(.18)
                         else:
-                            self.check_combat(setup,cam,h,bg,raw,small,version)
+                            self.check_combat(setup,cam,h,bg,layout,small,version)
                         continue
                     basic=bool(auto and (not bg or bg_combat) and battle and battle[0]=='战斗中')
                     if not basic or observing or probe:attack.release()
@@ -262,6 +273,11 @@ class Worker(QObject):
                         controller=hotel
                         picture=small if raw.shape[1]>=1280 else None
                         seen=task_seen=hotel.observe(picture,battle,vision,cfg,stamp)
+                        if hotel.result_hits>=2 and self.live and version==self.version and not probe:
+                            attack.release()
+                            self.live=False
+                            self.halted.emit('希尔伯特旅馆已到退房页，任务结束，请手动结算')
+                            continue
                         # Keep the hotel objective, progress and warning checks even
                         # when the game's simplified rotation handles skills.
                         basic=basic and seen.action=='attack'
@@ -284,7 +300,7 @@ class Worker(QObject):
                         quest.combat_hits=0
                         quest.last_combat=-10
                         pending=gate.pending>stamp
-                        if quest_on and not pending and abs(raw.shape[1]/raw.shape[0]-16/9)<.016:
+                        if quest_on and not pending:
                             task_seen=quest.scan(raw,vision,cfg,stamp,bg,probe=probe)
                         if task_seen:
                             seen=task_seen
@@ -302,11 +318,11 @@ class Worker(QObject):
                             prev_task=current
                     allowed=lambda: not observing and self.live and version==self.version and not self.exit.is_set()
                     mode=("后台" if bg else "前台")+("仅识别" if observing or probe else "运行")
-                    self.status.emit(f"{mode} · {cam.method} · {seen.label} / {raw.shape[1]} × {raw.shape[0]}")
+                    self.status.emit(f"{mode} · {cam.method} · {seen.label} / {layout.label}")
                     if probe or stamp>=update:
                         pic=cv2.resize(raw,(640,360),interpolation=cv2.INTER_AREA)
                         pic[337:,:139]=0
-                        if seen.point:
+                        if seen.point and cfg.get('show_marks',True):
                             x,y=[i//4 for i in seen.point]
                             cv2.circle(pic,(x,y),12,(132,240,76),2)
                         self.preview.emit(pic)
@@ -332,7 +348,7 @@ class Worker(QObject):
                         continue
                     if basic:
                         gate=Gate()
-                        if CLOCK()-stamp<.16:attack.update(h,bg,allowed,raw.shape[:2],cfg)
+                        if CLOCK()-stamp<.16:attack.update(h,bg,allowed,layout,cfg)
                         else:attack.release()
                         continue
                     if hotel_on:
@@ -346,7 +362,7 @@ class Worker(QObject):
                         move=gate.choose(seen,cfg,CLOCK())
                     dispatch=background_input if bg else perform
                     if bg and move in ('attack','guard','dodge') and not (bg_combat and battle):continue
-                    if move and dispatch(h,move,seen,cfg,allowed,raw.shape[:2]):
+                    if move and dispatch(h,move,seen,cfg,allowed,layout):
                         if task_seen:controller.record(seen,CLOCK())
                         else:gate.record(seen,move,CLOCK())
                         name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]

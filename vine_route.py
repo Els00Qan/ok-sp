@@ -6,7 +6,13 @@ from spcoffee.coffee_bot import BotError
 
 
 def character_page(g):
-    return (match(g,'role_heading') and match(g,'role_next') and match(g,'challenge'))
+    if not (match(g,'role_heading') and match(g,'role_next') and match(g,'challenge')):
+        return False
+    # On entry the challenge button appears before the portrait animation
+    # finishes. The first character has all three numbered portraits on the right.
+    if match(g,'hero'):
+        return all(match(g,'role_'+str(i),.75) for i in (2,3,4))
+    return True
 
 
 def actor(reader,a,g,menu):

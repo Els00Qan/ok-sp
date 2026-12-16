@@ -12,7 +12,7 @@ class Budgets(unittest.TestCase):
         self.assertEqual(len(set(ALL_NAMES)),26)
         self.assertEqual(Plan().budget,0)
         for p in (dict(name='燃烧实验'),dict(tier=7),dict(budget=-1),dict(budget=270),
-                  dict(budget=40),dict(events=False,gifts=False,stages=False,pass_rewards=False),
+                  dict(budget=40),dict(launch=False,rewards=False),
                   dict(group='重案回顾',name='永恒与瞬息',budget=30)):
             with self.assertRaises(ValueError):Plan(**p)
 
@@ -100,7 +100,7 @@ class Budgets(unittest.TestCase):
     def test_no_spend_default_route(self):
         r=Mock(plan=Plan(),free=0,book=Ledger(Plan()))
         Route.execute(r)
-        r.events.assert_called_once()
+        r.events.assert_not_called()
         r.stages.assert_called_once()
         r.gifts.assert_called_once()
         r.battle_pass.assert_called_once()
@@ -116,11 +116,31 @@ class Budgets(unittest.TestCase):
         r.payout.side_effect=[True,False]
         Route.execute(r)
         self.assertEqual([c[0] for c in r.mock_calls if c[0] not in ('home','page','book.summary')],
-                         ['events','stages','setup','select','enter','battle','payout','battle','payout',
-                          'gifts','battle_pass','attack.release','cam.close'])
-        r.events.side_effect=RuntimeError('unknown')
+                         ['gifts','setup','select','enter','battle','payout','battle','payout',
+                          'battle_pass','stages','attack.release','cam.close'])
+        r.payout.side_effect=[False]
+        r.stages.side_effect=RuntimeError('unknown')
         with self.assertRaises(RuntimeError):Route.execute(r)
         self.assertEqual(r.attack.release.call_count,2)
+
+    def test_launch_only(self):
+        d=Daily()
+        d.plan=Plan(rewards=False)
+        self.assertTrue(d.plan.launch_only)
+        with patch('entry.Entry.loop',return_value='已进入大世界 · 任务完成') as run,patch('daily.locate') as locate:
+            self.assertIn('已进入大世界',d.loop('',None))
+            run.assert_called_once()
+            locate.assert_not_called()
+
+    def test_rewards_only_and_spend_only(self):
+        for claim in (True,False):
+            plan=Plan(launch=False,rewards=claim,budget=0 if claim else 30)
+            r=Mock(plan=plan,free=0,book=Ledger(plan))
+            r.select.return_value=False
+            Route.execute(r)
+            self.assertEqual([c[0] for c in r.method_calls if c[0] in ('events','stages','gifts','battle_pass')],
+                             ['gifts','battle_pass','stages'] if claim else [])
+            self.assertEqual(r.select.called,not claim)
 
     def test_no_fallthrough_login(self):
         d=Daily()

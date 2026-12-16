@@ -1,8 +1,7 @@
-"""Capture just Silver Palace via ok-nte's ok-script WGC backend."""
+"""Capture Silver Palace with the ok-script backends installed by PyAppify."""
 import ctypes as c
-import sys, threading
+import threading
 import time,logging
-from pathlib import Path
 from types import SimpleNamespace
 
 u = c.windll.user32
@@ -13,7 +12,6 @@ import win32gui as w
 import win32process
 import win32api, win32con, win32security
 import psutil
-sys.path.insert(1, str(Path(sys.executable).parent.parent / "repo"))
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 from ok.device.capture_methods.windows_graphics_hdr import WindowsGraphicsCaptureHDRMethod
 from ok.device.capture_methods import bitblt
@@ -93,6 +91,7 @@ def read_only(h):
         return False
 
 class Capture:
+    preferred='WGC'
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
     def __init__(self, validator=None):
@@ -115,9 +114,12 @@ class Capture:
             raise RuntimeError("未找到可见的白银之城窗口")
         _, _, width, height = w.GetClientRect(h)
         sig = h, width, height, win32process.GetWindowThreadProcessId(h)[1]
-        if self.sig != sig or (self.method!='WGC' and time.monotonic()>self.retry_after):
+        preference=self.preferred if not self.validator else 'WGC'
+        if (self.sig!=sig or getattr(self,'requested',None)!=preference
+                or self.method!=preference and time.monotonic()>self.retry_after):
             self.close()
-        choices=list(self.backends)
+        self.requested=preference
+        choices=sorted(self.backends,key=lambda pair:pair[0]!=preference)
         if self.cam:
             choices.sort(key=lambda pair:pair[0]!=self.method)
         for name,ctor in choices:

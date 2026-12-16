@@ -7,7 +7,8 @@ from spcoffee import coffee_bot as core
 from affairs import click720,color720,balance,fraction,digits
 from screen import StaleFrame
 from vine_rules import Rules,plan
-from vine_route import actor,character_page,start_next
+from vine_entry import PATH, entrance, marker, reach_table, card_target, travel_target
+from vine_route import actor,character_page,cleared,locked,start_next
 from vine_vision import (counters,informants,levels,lifted,match,positions,preview,
                          read_hand,rank_at,quill_marks,shop_funds,store_offers,stamps,table)
 
@@ -23,6 +24,7 @@ class VinePlan:
     advance:bool=False
     retry_loss:bool=True
     budget:int=0
+    auto_enter:bool=True
 
     @property
     def max_starts(self):
@@ -57,31 +59,76 @@ SLOTS={'三位之冠','承继之冠','血亲之冠','节俭','偶数至上','长
 SEALS={'生息','趋光','赋权'}
 
 
+ROUND_STAGES={
+    'begin':'回合开始','interlude':'回合过场','win':'回合胜利','shop':'桌边服务',
+    'table':'牌桌','rules':'牌型表','stamp_popup':'印章详情','stamp_target':'印章选牌',
+    'informant_popup':'知情者详情',
+    'loss':'失败结算','lost_options':'失败奖励','victory':'通关统计','claim':'通关奖励','skip_pending':'跳过奖励确认',
+}
+
+
+def stamp_popup(g,name):
+    return (match(g,name+'_use',.80,(827,228,1068,277)) and
+            match(g,'use',.78,(970,248,1179,292)))
+
+
+OVERLAYS=('informant_popup','stamp_popup','stamp_target')
+
+
+def table_overlay(g):
+    if not match(g,'hand8',.74):return ''
+    names=('rose','moon','quill')
+    if match(g,'stamp_back') and any(match(g,k+'_text',.87) for k in names):
+        return 'stamp_target'
+    if match(g,'table') and match(g,'rules_icon',.75):
+        if match(g,'sell',.84,(302,103,374,340)):return 'informant_popup'
+        if any(stamp_popup(g,k) for k in names):return 'stamp_popup'
+        if match(g,'sell',.82,(1030,205,1174,258)) and match(g,'use',.78,(970,248,1179,292)):
+            return 'stamp_popup'
+    return ''
+
+
+SIDE_PAGES={
+    'roam_item':('红藤名束详情',966,165),
+    'roam_got':('红藤漫游已获得道具',640,660),
+    'roam':('红藤漫游',1230,40),
+}
+
+
 def stage(g):
     if match(g,'loss'):
         if match(g,'loss_again') and match(g,'loss_reward') and match(g,'chest'):return 'lost_options'
         if match(g,'loss_info') and match(g,'loss_continue'):return 'loss'
+        if loss_receipt(g):return 'loss_receipt'
         return ''
     if match(g,'success'):
         if match(g,'claim') and match(g,'chest'):return 'claim'
-        if match(g,'leave') and match(g,'retry') and match(g,'received'):return 'receipt'
+        if retry_page(g):return 'receipt' if match(g,'received') else 'skipped'
+        if match(g,'win_info') and match(g,'loss_continue') and not any(
+                match(g,k) for k in ('claim','chest','retry','leave','skip')):return 'victory'
         return ''
     if match(g,'begin') and match(g,'foe'):return 'begin'
     if match(g,'shop') and match(g,'next'):return 'shop'
     if match(g,'round') and match(g,'prize'):return 'win'
     if match(g,'board') and match(g,'rules'):return 'rules'
+    overlay=table_overlay(g)
+    if overlay:return overlay
     if table(g):return 'table'
-    if match(g,'menu') and match(g,'card'):return 'affairs'
-    if match(g,'map') and match(g,'travel'):return 'map'
+    if card_target(g):return 'affairs'
+    if travel_target(g):return 'map'
     if character_page(g):return 'hero'
     if match(g,'game_title') and match(g,'difficulty') and match(g,'start'):return 'start'
     if match(g,'desk') and match(g,'blanks'):return 'interlude'
+    if match(g,'roam_title') and match(g,'roam_label') and match(g,'roam_back'):return 'roam'
+    if match(g,'vine_item') and match(g,'item_label') and match(g,'item_back'):return 'roam_item'
+    if match(g,'roam_got') and match(g,'roam_card') and match(g,'roam_close'):return 'roam_got'
+    if match(g,'loading_title') and match(g,'loading_corner',.68):return 'loading'
     return ''
 
 def retry_page(g):
     # 重新挑战 and 领取 occupy the same coordinates on different panels.
     return (match(g,'success') and match(g,'retry') and match(g,'leave')
-            and not match(g,'claim') and not match(g,'skip'))
+            and not match(g,'claim') and not match(g,'skip') and not match(g,'chest'))
 
 
 def loss_receipt(g):
@@ -100,9 +147,32 @@ def skip_dialog(text):
     if len(choices)==1:return ('skip',*choices[0])
 
 
+def same_round_prompt(before,after):
+    # The blank-area prompt stays in place while the round banner fades in.
+    old,new=stage(before),stage(after)
+    if old not in ('interlude','begin','win'):return False
+    if new==old:return True
+    return (old=='interlude' and new in ('begin','win') and
+            match(before,'blanks') and match(after,'blanks') and match(after,'desk'))
+
+
+def same_shop_next(before,after):
+    from vine_vision import corr
+    if stage(before)!='shop' or stage(after)!='shop':return False
+    # Ignore the gold gradient on Next only. Check its lettering, balance
+    # and the four offer slots independently while the cursor was busy.
+    for x,y,r,b in ((237,29,271,55),(770,635,838,655)):
+        a=before[y:b,x:r]
+        if a.std()<8 or corr(after[y:b,x:r],a)<.94:return False
+    for x in (295,655):
+        for y in (189,338):
+            tile=np.s_[y:y+128,x:x+97]
+            if np.mean(cv2.absdiff(before[tile],after[tile])>34)>.035:return False
+    return True
+
+
 def same_start_target(before,after):
     """The gold glint animates even while the same Start button is idle."""
-    from vine_route import cleared,locked
     from vine_vision import corr
     level=selected_difficulty(before)
     if level is None or selected_difficulty(after)!=level:return False
@@ -214,38 +284,46 @@ class Vine:
         self.pause(delay)
 
     def approach(self):
-        # Only following the verified 红藤秘弈 map destination.
         def position(a,g):
-            if stage(g)=='hero':return 'hero'
-            if not match(g,'venue',.70):return ''
-            text=self.v.words(a,298,0,945,230,.75,1.8)
-            marker=next((y for word,x,y in text if word=='红藤秘弈' and 360<x<756),None)
-            if marker is None:return ''
-            if marker<66:return 'close'
-            return 'near'
-        for _ in range(5):
-            state,_=self.wait(position,'未定位到红藤秘弈牌桌，请走近牌桌后重试',38,1)
-            if state=='hero':return
+            if stage(g) in ('hero','start'):return 'entered'
+            return marker(g)
+
+        for step in range(6):
+            state,_=self.wait(position,'未确认红藤秘弈牌桌标记，请面向牌桌重试',
+                              45 if step==0 else 4)
+            if state=='entered':return
             if state=='close':
-                self.b.interact()
-                self.pause(.5)
+                self.report('已靠近红藤秘弈牌桌 · 按 F 进入')
+                self.b.interact('F')
+                self.wait(lambda a,g:stage(g) in ('hero','start'),
+                          '未进入角色或关卡页，请走近牌桌后重试',12)
                 return
+            if step==5:break
+            self.report(f'正在走向牌桌 · 第 {step+1} 步')
             self.b.interact('near')
-            self.pause(.06)
+            self.pause(.10)
         raise core.BotError('未走近牌桌，已停止')
 
     def same_difficulty(self,state):
-        require(self.difficulty is not None,'缺少初始难度，未改选关卡')
         if state=='hero':
             require(stage(gray(self.sample()))=='hero','未确认红蔷薇入口')
             self.click(1107,632,.5)
         def here(a,g):
-            if selected_difficulty(g) is None:return False
-            return not self.current_level or actor(self.v,a,g,False)==self.current_level[0]
-        _,a=self.wait(here,'未识别原角色和所选难度')
-        if selected_difficulty(gray(a))!=self.difficulty:
+            current=selected_difficulty(g)
+            if current is None or cleared(g) is None or locked(g,current):return
+            who=actor(self.v,a,g,False)
+            if not who or (self.current_level and who!=self.current_level[0]):return
+            if self.difficulty is not None and locked(g,self.difficulty):return
+            return who,current
+        (who,current),_=self.wait(here,'未识别原角色和所选难度')
+        if self.difficulty is None:
+            # A mid-round start has no earlier level screen to restore.
+            self.difficulty=current
+            self.current_level=(who,current)
+            self.report(f'沿用游戏当前选中关卡 · 角色 {who:02d} · 第 {current+1}/8 关')
+        if current!=self.difficulty:
             self.click(106,round(120+73.5*self.difficulty),.4)
-        self.wait(lambda a,g:here(a,g) and selected_difficulty(g)==self.difficulty,'未能恢复本局难度，未开局')
+        self.wait(lambda a,g:here(a,g)==(who,self.difficulty),'未能恢复本局难度，未开局')
         self.click(1118,660,.5)
 
     def settlement(self,failed=False):
@@ -326,8 +404,7 @@ class Vine:
     def stamp(self,name,x,choice,cards):
         self.click(x,177)
         def popup(a,g):
-            return (match(g,name+'_use',.80,(827,228,1068,277)) and
-                    match(g,'use',.78,(970,248,1179,292)))
+            return stamp_popup(g,name)
         self.wait(popup,'未确认印章名称或使用按钮')
         self.click(x,268,.34)
         def panel(a,g):
@@ -371,21 +448,51 @@ class Vine:
         require(stage(gray(self.sample()))=='shop','未确认下一回合按钮')
         self.click(802,646,.5)
 
+    def clear_selection(self,img):
+        cards=read_hand(img,allow_selected=True)
+        picked=lifted(gray(img))
+        require(cards and picked,'未确认选牌，未操作')
+        self.report(f'已选 {len(picked)} 张 · 取消选择后重新计算')
+        def unchanged(a,g):
+            return (stage(g)=='table' and lifted(g)==picked and
+                    read_hand(a,allow_selected=True)==cards)
+        self.wait(unchanged,'接手前选牌有变化，未操作',2)
+        while picked:
+            j=picked[-1]
+            self.click(positions()[j]+36,557,.20)
+            picked=picked[:-1]
+            _,img=self.wait(unchanged,'取消选牌后手牌或选择状态变化，未出牌',3)
+        return img
+
     def play(self,img):
-        cards=read_hand(img)
+        cards=read_hand(img,allow_selected=self.opt.advice)
         require(cards,'未读到完整的 8 张手牌')
         g=gray(img)
         nums=counters(self.v,img)
+        if not nums and not self.opt.advice:
+            # The last eight cards can stay visible while scores animate, even
+            # after there are no plays left. Let the next panel take over.
+            def actionable(a,g):
+                page=stage(g)
+                if page and page!='table':return 'transition'
+                if page=='table' and read_hand(a):return counters(self.v,a)
+            nums,img=self.wait(actionable,'未能核对回合、弃牌次数或双方分数',8)
+            if nums=='transition':return
+            cards=read_hand(img)
+            g=gray(img)
         require(nums,'未能核对回合、弃牌次数或双方分数')
         current,ours,target,discards,plays,total=nums
         if current!=self.round:
             self.round=current
             self.last_play=None
         if self.read_levels:
-            require(match(g,'rules_icon',.75),'未确认牌型按钮')
+            require(not self.opt.advice and match(g,'rules_icon',.75),'未确认牌型按钮')
+            check=self.sample()
+            require(stage(gray(check))=='table' and read_hand(check)==cards,'读取牌型前画面变化，未点击')
             self.click(96,38,.32)
             _,panel=self.wait(lambda a,g:stage(g)=='rules','未确认牌型表，已停止')
             self.levels=levels(self.v,panel)
+            require(stage(gray(self.sample()))=='rules','牌型表已关闭，未点击')
             self.read_levels=False
             self.click(639,647,.32)
             return
@@ -428,11 +535,11 @@ class Vine:
         if 'rhythm' in effects and move.name in ('连环','族中秘闻'):
             self.rhythm_runs+=1
 
-    def after_result(self,again):
+    def after_result(self,again,*,settled=False):
         # Advancing requires a verified return to selection. Repeating can
         # use the result screen's retry button, which preserves the difficulty.
         advance=again and self.opt.advance
-        if not self.opt.claim:
+        if not self.opt.claim and not settled:
             def after_skip(a,g):
                 s=stage(g)
                 if s in ('start','hero','begin'):return s
@@ -498,6 +605,31 @@ class Vine:
         return (f'{reason} · 已开局 {count} 次 · 通关 {self.done} 次'
                 f' · 消耗 {spend} 点空闲行程')
 
+    def pending_skip(self,a,g):
+        # At startup a generic confirmation from a different activity must
+        # never be accepted. Require the Red Vine result behind the dimmer.
+        from vine_vision import BANK,corr
+        for label in ('success','skip','claim'):
+            t=BANK[label]
+            x,y=BANK['xy_'+label]
+            h,w=t.shape
+            if corr(g[y-4:y+h+4,x-4:x+w+4],t)<.78:return False
+        return bool(skip_dialog(self.v.words(a,320,188,966,554,.81,2)))
+
+    def resume_result(self,state,img):
+        if state=='loss_receipt' and not self.opt.retry_loss:
+            return '上局失败，未开启重试'
+        if self.opt.budget:
+            money=balance(self.v,img)
+            require(money is not None,'未核实空闲行程余额，未开局')
+            reason=self.budget_stop(money)
+            if reason:return reason
+        self.report('已识别上局结算 · 不重复领取，从下一局开始计数')
+        if state=='loss_receipt':
+            self.retry_defeat(True)
+        elif self.after_result(True,settled=True) is False:
+            return '没有后续已解锁角色'
+
     def run(self):
         limit=self.opt.max_starts
         self.b.deadline=time.monotonic()+limit*1200
@@ -510,18 +642,47 @@ class Vine:
         last=''
         entry=True
         playing=False
-        nav={'affairs':(527,524),'map':(1080,658),'hero':(1107,632),'start':(1118,660)}
+        nav={'hero':(1107,632),'start':(1118,660)}
+        dismissed=set()
         for _ in range(limit*230):
             def ready(a,g):
                 s=stage(g)
-                if s=='table' and not read_hand(a):return ''
-                if last=='retry' and s=='claim':raise core.BotError('未进入新牌局，禁止重复结算')
-                if last=='retry' and s in ('loss','lost_options','receipt'):return ''
+                if s=='loading' and (last or not entry):return ''
+                if entry and not last and not s:
+                    s=entrance(g)
+                    if not s and not self.opt.advice and self.pending_skip(a,g):s='skip_pending'
+                if s=='table':
+                    resume=entry or last=='rules' or last in OVERLAYS
+                    if not read_hand(a,allow_selected=resume):return ''
+                if last=='retry' and s in ('victory','claim'):raise core.BotError('未进入新牌局，禁止重复结算')
+                if last=='retry' and s in ('loss','lost_options','receipt','skipped','loss_receipt'):return ''
                 if s==last and s!='table':return ''
                 return s
-            s,img=self.wait(ready,'等待画面超时，请确认八张手牌、当前难度或结算界面',
-                            45 if last in ('map','start','retry') else 15)
+            reason=('未识别红藤进度，请关闭其他弹窗，等待游戏画面稳定后重试' if entry and not last
+                    else '等待画面超时，请确认八张手牌、当前难度或结算界面')
+            s,img=self.wait(ready,reason,
+                            45 if last in ('map','start','retry','loading') else 30 if last=='table' else 15)
             if self.opt.advice and s!='table':return '请在牌桌发完 8 张牌后使用提示'
+            if s=='loading':
+                self.report('正在加载红藤秘弈 · 等待牌局画面')
+                last=s
+                continue
+            if s in SIDE_PAGES:
+                require(entry and s not in dismissed,'未能关闭红藤漫游页面，未重复点击')
+                label,x,y=SIDE_PAGES[s]
+                self.report(f'关闭{label} · 返回角色选择')
+                require(stage(gray(self.sample()))==s,'红藤漫游页面已变化，未点击')
+                self.click(x,y,.45)
+                dismissed.add(s)
+                last=s
+                continue
+            if s in PATH or s=='venue':
+                require(entry and not last,'已离开本次牌局，不会重新进场')
+                if not self.opt.auto_enter:
+                    return '自动进入牌桌已关闭，请从角色、关卡或牌桌开始'
+                reach_table(self,s)
+                last='venue'
+                continue
             if self.opt.budget and s in ('start','hero'):
                 money=balance(self.v,img,menu=True)
                 require(money is not None,'未核实空闲行程余额，未开局')
@@ -533,9 +694,18 @@ class Vine:
                 entry=False
                 last='start'
                 continue
-            if self.opt.advance and entry and s not in ('affairs','map'):
-                raise core.BotError('逐关挑战请从角色页或关卡选择页启动')
-            if not playing and s in ('begin','interlude','win','table','rules','shop','loss','lost_options','claim'):
+            if s in ('receipt','skipped','loss_receipt'):
+                require(entry and last in ('','loading'),'结算状态与本局不符，未重试或领取')
+                reason=self.resume_result(s,img)
+                if reason:return self.summary(reason)
+                entry=False
+                last='retry'
+                continue
+            if not playing and s in ROUND_STAGES:
+                if entry and not self.opt.advice:
+                    self.report(f'中途接手 · {ROUND_STAGES[s]} · 当前局计入本次计划')
+                    self.read_levels=s not in ('rules','victory','claim','loss','lost_options','skip_pending')
+                entry=False
                 require(self.started<limit,'开局次数已用完')
                 self.rhythm_runs=0
                 self.upgrades=0
@@ -549,29 +719,42 @@ class Vine:
                 continue
             if s in nav:
                 require(entry,'已离开当前挑战，不会切换难度')
-                self.report({'affairs':'万能事务 · 红藤秘弈','map':'前往牌桌',
-                             'hero':'当前角色 · 打开关卡选择','start':'开始当前选中难度'}[s])
+                self.report({'hero':'当前角色 · 打开关卡选择','start':'开始当前选中难度'}[s])
+                if s=='hero':
+                    self.pause(.38)
+                    require(character_page(gray(self.sample())),'角色页变化，未点击挑战')
                 if s=='start':
                     self.difficulty=selected_difficulty(gray(img))
                     who=actor(self.v,img,gray(img),False)
                     if who and self.difficulty is not None:self.current_level=(who,self.difficulty)
                 self.click(*nav[s],.45)
-                if s=='map':self.approach()
                 if s=='start':entry=False
             elif s in ('begin','interlude','win'):
-                entry=False
+                require(same_round_prompt(gray(img),gray(self.sample())),'回合画面已变化，未点击')
                 self.click(640,646,.45)
             elif s=='shop':
-                entry=False
                 self.shop(img)
+            elif s in OVERLAYS:
+                require(stage(gray(self.sample()))==s,'牌桌弹窗变化，未操作')
+                # Cancel the unfinished target or dismiss just the tooltip.
+                # Do not consume, sell or confirm a seal on the user's behalf.
+                if s=='stamp_target':self.click(471,659,.35)
+                else:self.click(700,347,.35)
+                self.wait(lambda a,g:stage(g)=='table','未返回牌桌，请手动关闭详情页')
             elif s=='table':
-                if entry and not self.opt.advice:self.read_levels=True
-                entry=False
+                if not self.opt.advice and lifted(gray(img)):
+                    img=self.clear_selection(img)
                 self.play(img)
                 if self.opt.advice:return '仅提示 · 已在事务记录显示建议'
             elif s=='rules':
                 self.levels=levels(self.v,img)
+                self.read_levels=False
+                require(stage(gray(self.sample()))=='rules','牌型表已关闭，未点击')
                 self.click(639,647,.3)
+            elif s=='victory':
+                self.wait(lambda a,g:stage(g)=='victory','通关统计已变化，未点击')
+                self.report('竞秘成功 · 查看奖励选项')
+                self.click(640,666,.45)
             elif s in ('loss','lost_options'):
                 import re
                 words=self.v.words(img,465,200,830,310,.76,3)
@@ -590,16 +773,19 @@ class Vine:
                         return self.summary(f'竞秘失败{where}，保留结算页')
                     self.defeat_options(s)
                 self.retry_defeat(bool(self.opt.budget))
-            elif s=='claim':
+            elif s in ('claim','skip_pending'):
                 require(not (self.done or self.spent) or self.round>0,'未确认新一局出牌，已停止重复结算')
-                money=self.settlement()
+                if s=='skip_pending':
+                    require(not self.opt.claim,'正在确认跳过奖励，与领奖设置冲突，请手动处理')
+                    money=None
+                else:money=self.settlement()
                 self.done+=1
                 reason=self.budget_stop(money) if self.opt.budget else ''
                 again=self.started<limit and not reason
                 if self.after_result(again) is False:return self.summary('没有后续已解锁角色')
                 if not again:return self.summary(reason or '已达到开局次数')
             else:raise core.BotError('不在可开始的牌局中，已停止')
-            if s in ('claim','loss','lost_options'):
+            if s in ('claim','skip_pending','loss','lost_options'):
                 playing=False
                 entry=False
                 self.owned.clear()

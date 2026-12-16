@@ -23,10 +23,7 @@ DEFAULT_NAME='实战锻炼'
 @dataclass(frozen=True)
 class Plan:
     launch:bool=True
-    events:bool=True
-    stages:bool=True
-    gifts:bool=True
-    pass_rewards:bool=True
+    rewards:bool=True
     group:str=DEFAULT_GROUP
     name:str=DEFAULT_NAME
     tier:int=0
@@ -38,6 +35,14 @@ class Plan:
     auto_combat:bool=True
     combat_background:bool=False
     estate:bool=False
+    coffee:bool=True
+    consumable:bool=True
+    exit_after:bool=False
+    monthly_prompt:bool=True
+
+    @property
+    def launch_only(self):
+        return self.launch and not (self.estate or self.budget or self.rewards)
 
     @property
     def unit(self):
@@ -48,7 +53,7 @@ class Plan:
             raise ValueError('请重新选择历练分类、副本和难度')
         if type(self.budget)!=int or not 0<=self.budget<=240 or self.budget%self.unit:
             raise ValueError(f'预算需为 {self.unit} 的倍数，最多 240 点')
-        if not any((self.events,self.stages,self.gifts,self.pass_rewards,self.estate,self.budget)):
+        if not any((self.launch,self.rewards,self.estate,self.budget)):
             raise ValueError('请至少开启一项日常内容')
 
 with np.load(Path(__file__).with_name('daily_hud.npz'),allow_pickle=False) as data:
@@ -225,18 +230,12 @@ def collected(img,tier):
     y=459-round((tier//20-1)*57.5)
     return scene(img)=='roam' and has(gray(img),'check',.73,(194,y-23,245,y+24)) and not red(img,235,y-14)
 
-def event_reward(img,kind):
-    # The fourteenth-day page and the opening-week page have different card spacing.
-    if kind not in ('first','opening') or scene(img)!=kind:return None
-    g=gray(img)
-    if kind=='first':
-        for y in (383,565):
-            pt=locate(g,'claim_light',(602,y-27,1210,y+30),.80)
-            if pt and red(img,pt[0]+32,pt[1]-89,14):return pt[0],pt[1]-54
-    else:
-        pt=locate(g,'claim_blue',(345,600,1264,660),.78)
-        if pt and red(img,pt[0]+32,pt[1]-147,14):return pt[0],pt[1]-89
-    return ()
+def activity_step(img):
+    """Prefer any remaining red dot. The 100-point tick is final even above 100."""
+    target=milestone(img)
+    if target==() and collected(img,100):
+        return 'complete'
+    return target
 
 def stage_reward(img):
     if scene(img)!='plan':return None

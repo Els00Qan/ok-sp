@@ -71,6 +71,32 @@ class TestEntry(unittest.TestCase):
             if key=='mini_alt':self.assertEqual(step.action,'menu')
             else:self.assertIsNone(step)
 
+    def test_monthly_overlay(self):
+        hint=[('点击空白处继续',640,632)]
+        cue=Cue('reward',(640,632))
+        self.assertEqual(classify(hint),cue)
+        self.assertFalse(classify(hint,True).point)
+        for other in ('账号登录','验证码','用户协议','支付','购买','确认','充值','选择奖励'):
+            self.assertFalse(classify(hint+[(other,640,357)],reward=cue.point).point)
+        self.assertFalse(classify([('点击空白处关闭',640,632)]).point)
+        self.assertFalse(classify(hint,reward=(640,514)).point)
+        rows=[(10,classify(TITLE))]*3+[(10,Cue('world'))]+[(10,cue)]*2+[(10,Cue('world'))]*2
+        self.assertEqual(self.replay(rows),(entry.READY,[(10,(642,575)),(10,(640,632))],0))
+        result,events,_=self.replay([(10,cue)]*12)
+        self.assertIn('需要手动',result)
+        self.assertEqual(events,[(10,(640,632))]*2)
+
+    def test_monthly_font(self):
+        img=np.full((720,1280,3),34,np.uint8)
+        label=entry.REWARD_LABELS[0]
+        h,w=label.shape
+        img[600:600+h,580:580+w]=label[:,:,None]
+        reader=Mock()
+        reader.words.return_value=[]
+        self.assertEqual(entry.recognize(img,False,reader),Cue('reward',(580+w//2,600+h//2)))
+        reader.words.return_value=[('密码',640,260)]
+        self.assertEqual(entry.recognize(img,False,reader).kind,'auth')
+
     def test_repeat_and_freshness(self):
         f=Flow()
         s=classify(UPDATE)

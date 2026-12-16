@@ -3,6 +3,7 @@ import logging,threading,time
 from pathlib import Path
 from screen import Capture,w,locate,read_only,is_game,cv2,win32api,win32process,win32con
 from actions import down,perform,background_input,send
+from viewport import Viewport, task_frame
 from vision import Seen,Vision
 from affairs import Affairs,CafeBot
 from race import Race,RacePlan
@@ -37,6 +38,7 @@ class Bridge:
         self.last_frame=None
         self.payment_check=None
         self.bg_clicked=False
+        self.coffee_click=False
 
     def valid(self):
         return (not self.stop.is_set() and not down(0x77)
@@ -57,10 +59,12 @@ class Bridge:
     def raw(self):
         self.check()
         img=self.cam.grab(self.h)
-        self.dims=img.shape[:2]
+        layout=Viewport.detect(img)
+        if self.dims is not None and layout!=self.dims:
+            raise core.AbortRequested('游戏画面布局变化，请重新启动事务')
+        self.dims=layout
+        img=layout.frame(img)
         if self.cursor_sync:self.last_frame=img
-        if abs(img.shape[1]/img.shape[0]-16/9)>.016:
-            raise core.BotError('万能事务需要 16:9 画面')
         if time.monotonic()>=self.next_preview:
             pic=cv2.resize(img,(640,360),interpolation=cv2.INTER_AREA)
             pic[337:,:139]=0
@@ -93,28 +97,40 @@ class Bridge:
             self.check()
             after=self.raw()
             if before is None or before.shape!=after.shape:return False
-            a,b=(cv2.resize(pic,(1280,720),interpolation=cv2.INTER_AREA) for pic in (before,after))
+            a,b=(task_frame(pic) for pic in (before,after))
             if self.payment_check is not None and not self.payment_check(b):return False
             from vine import stage,gray,lifted,read_hand
             ga,gb=gray(a),gray(b)
-            if stage(ga)!=stage(gb):return False
-            if pixel==(2236,1320) and stage(ga)=='start':
+            from vine_entry import entrance
+            page=stage(ga)
+            if pixel==(1280,1292) and page in ('interlude','begin','win'):
+                from vine import same_round_prompt
+                return same_round_prompt(ga,gb)
+            if (page or entrance(ga))!=(stage(gb) or entrance(gb)):return False
+            if pixel==(1604,1292) and page=='shop':
+                from vine import same_shop_next
+                return same_shop_next(ga,gb)
+            if pixel==(2236,1320) and page=='start':
                 from vine import same_start_target
                 return same_start_target(ga,gb)
-            if stage(ga)=='table' and (read_hand(a)!=read_hand(b) or lifted(ga)!=lifted(gb)):return False
+            if page=='table':
+                if lifted(ga)!=lifted(gb):return False
+                if read_hand(a,allow_selected=True)!=read_hand(b,allow_selected=True):return False
             x0,y0=pixel[0]//2,pixel[1]//2
             crop=(slice(max(0,y0-18),y0+18),slice(max(0,x0-45),x0+45))
             return cv2.absdiff(ga[crop],gb[crop]).mean()<14
-        opts=dict(background=self.background,cursor_sync=self.cursor_sync,refresh=refreshed)
+        opts=dict(background=self.background,cursor_sync=self.cursor_sync,refresh=refreshed,
+                  coffee_click=self.coffee_click)
         if not method(self.h,'click',Seen('事务','click',pixel),opts,self.valid,self.dims):
             raise core.AbortRequested('点击条件变化，已暂停事务')
-        self.stop.wait(.05)
+        self.stop.wait(.100 if self.coffee_click else .05)
 
     def interact(self,move='F'):
-        if move not in ('F','near'):
+        if move not in ('F','near','menu'):
             raise ValueError('未知交互')
         method=background_input if self.check() else perform
-        if not method(self.h,move,Seen('事务',move),dict(background=self.background),self.valid,self.dims):
+        opts=dict(background=self.background,vine_entry=move=='menu')
+        if not method(self.h,move,Seen('事务',move),opts,self.valid,self.dims):
             raise core.AbortRequested('交互中止')
 
     def key_down(self,key):
@@ -200,16 +216,11 @@ class Coffee(QObject):
             if isinstance(plan,RacePlan):
                 message=Race(bridge,self.event.emit,plan,Vision()).run()
                 return
+            # Only the coffee paths use the slower click cadence.
+            bridge.coffee_click=True
             bot=CafeBot(cfg)
             bot.screen=bot.input=bridge
-            if plan is not None:
-                session=Affairs(bridge,bot,self.event.emit,plan,Vision())
-                message=session.run()
-            else:
-                bridge.deadline=time.monotonic()+720
-                bot._enter_from_menu()
-                bot._run_session()
-                message='营业已结束 · 请手动查看结算'
+            message=Affairs(bridge,bot,self.event.emit,plan,Vision() if plan else None).run()
         except core.BotError as exc:
             message=str(exc).replace('Esc','F8')
         except Exception as exc:

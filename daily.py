@@ -4,6 +4,8 @@ import cv2
 from actions import BasicAttack, down, perform, background_input, background_combat
 from combat import Guard, active
 import daily_vision as dv
+import daily_roam as roam
+from viewport import Viewport, game_frame, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, is_game, locate, read_only, w
 from simple_combat import Setup
@@ -20,6 +22,7 @@ class Ledger:
     def __init__(self,plan):
         self.plan=plan
         self.confirmed=0
+        self.leisure=0
         self.pending=0
         self.remaining=None
 
@@ -49,7 +52,8 @@ class Ledger:
         return min(self.left,self.remaining)>=self.plan.unit
 
     def summary(self):
-        msg=f'已核对 {self.confirmed}/{self.plan.budget} 点'
+        msg=f'历练 {self.confirmed}/{self.plan.budget} 点'
+        if self.leisure:msg+=f' · 咖啡 {self.leisure} 点空闲行程'
         if self.pending:msg+=f' · {self.pending} 点待核对，勿重复领'
         return msg
 
@@ -95,13 +99,16 @@ class Route:
             self.note('已回到游戏 · 重新识别')
         raw=self.cam.grab(self.h)
         self.stamp=clock()
-        height,width=self.shape=raw.shape[:2]
-        if width<1280 or abs(width/height-16/9)>.016:
-            raise RuntimeError('请使用 16:9 窗口，至少 1280 × 720')
+        layout=Viewport.detect(raw)
+        if self.shape is not None and self.shape!=layout:
+            self.attack.release()
+            self.epoch+=1
+        self.shape=layout
+        raw=layout.frame(raw)
         if not self.valid(allow_background):
             self.attack.release()
             raise RuntimeError('窗口切换，已取消本次输入')
-        return cv2.resize(raw,(1280,720),interpolation=cv2.INTER_AREA)
+        return task_frame(raw)
 
     def stable(self,read,reason,timeout=7):
         # Independent captures, including a new OCR reading before a debit.
@@ -124,7 +131,7 @@ class Route:
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
     def send(self,move,point=(),delay=.56):
-        seen=Seen('日常一条龙',move,tuple(2*v for v in point))
+        seen=Seen('每日任务',move,tuple(2*v for v in point))
         if clock()-self.stamp>1.1 or not perform(self.h,move,seen,dict(prepare_combat=True,daily_nav=True),
                                                 self.valid,self.shape):
             raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
@@ -213,27 +220,8 @@ class Route:
             self.send('click',(x,y),.14 if op.startswith('pick') else .38)
         raise RuntimeError('未能确认地产协助结果')
 
-    def events(self):
-        self.note('免费奖励 · 城中大事签到')
-        self.menu('events',258,305)
-        for kind,tab,y in (('first','first_tab',157),('opening','login_tab',218)):
-            if self.page(*EVENTS)!=kind:
-                def tab_ready(img):
-                    if dv.scene(img) in EVENTS:
-                        return bool(dv.has(dv.gray(img),tab,.71))
-                if not self.stable(tab_ready,'未找到签到入口'):
-                    self.note('对应签到活动未显示，跳过')
-                    continue
-                self.click(120,y)
-                self.page(kind)
-            pt=self.stable(lambda a:dv.event_reward(a,kind),'签到卡片状态不稳定')
-            if pt:
-                self.click(*pt)
-                self.received(kind)
-        self.home()
-
     def stages(self):
-        self.note('免费奖励 · 阶段计划')
+        self.note('日常奖励 · 阶段计划')
         self.menu('plan',518,390)
         self.page('plan')
         seen=set()
@@ -284,13 +272,12 @@ class Route:
                 self.pass_finish(tab)
         self.home()
 
-    def gifts(self):
-        self.note('日常活跃 · 城中漫游')
-        self.todo('roam')
+    def collect_tiers(self):
         seen=set()
         for _ in range(5):
-            step=self.stable(dv.milestone,'未能确认活跃奖励')
-            if not step:break
+            step=self.stable(dv.activity_step,'未能确认活跃奖励')
+            if step=='complete':return True
+            if not step:return False
             level,x,y=step
             if level in seen:raise RuntimeError('活跃奖励状态未刷新')
             seen.add(level)
@@ -298,7 +285,32 @@ class Route:
             self.click(x,y)
             self.received('roam')
             self.stable(lambda a:True if dv.collected(a,level) else None,'未见活跃档位领取标记')
-        self.home()
+            if level==100:return True
+        return False
+
+    def gifts(self,supplement=True):
+        coffee=supplement and self.plan.coffee
+        item=supplement and self.plan.consumable
+        # At most one attempt per resource. Re-read activity after each change.
+        for _ in range(3):
+            self.note('日常活跃 · 城中漫游')
+            self.todo('roam')
+            full=self.collect_tiers()
+            action='' if full else roam.next_task(self,coffee,item)
+            if action=='item':
+                item=False
+                roam.use_food(self)
+                continue
+            self.home()
+            if action=='coffee':
+                coffee=False
+                self.note('城中漫游 · 精力未满 150，峰值营业限一局、10 点空闲行程')
+                if not self.valid():raise RuntimeError('游戏窗口变化，已取消咖啡')
+                self.book.leisure=roam.run_coffee(self)
+                self.page('world',timeout=20)
+                continue
+            self.note('100 点档已领' if full else '已检查当前可领档位，不等待活跃增长')
+            return full
 
     def setup(self):
         self.note('历练 · 核对简化模式和战斗辅助')
@@ -501,14 +513,21 @@ class Route:
         try:
             extra=('estate_city','estate_list') if self.plan.estate else ()
             initial=self.page('world','menu',*F2,*extra,timeout=16)
+            # Collect before other tasks. Delay optional spending until estate
+            # and training have contributed their activity for the day.
+            pending=self.plan.estate or bool(self.plan.budget)
+            full=False
+            if self.plan.rewards:
+                if initial in dv.ESTATE:self.home()
+                full=self.gifts(supplement=not pending)
+                initial='world'
             if self.plan.estate:
                 if initial in F2:
                     self.home()
                     initial='world'
                 self.estate(initial)
-            elif self.plan.events or self.plan.stages or self.plan.budget or (self.plan.pass_rewards and not self.plan.gifts):self.home()
-            if self.plan.events:self.events()
-            if self.plan.stages:self.stages()
+            elif not self.plan.rewards:
+                self.home()
             if self.plan.budget:
                 if self.plan.auto_combat:self.setup()
                 if self.select():
@@ -517,8 +536,10 @@ class Route:
                         self.battle()
                         if not self.payout():break
                     self.page('world',timeout=60)
-            if self.plan.gifts:self.gifts()
-            if self.plan.pass_rewards:self.battle_pass()
+            if self.plan.rewards:
+                if pending and not full:self.gifts()
+                self.battle_pass()
+                self.stages()
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         finally:
             self.attack.release()
@@ -530,37 +551,61 @@ class Daily(Entry):
         super().__init__()
         self.attack=BasicAttack()
         self.plan=dv.Plan()
+        self.close_assistant=False
         self.book=Ledger(self.plan)
 
     def begin(self,plan,path,folder):
         if self.thread and self.thread.is_alive():return
         self.plan=plan
+        self.close_assistant=False
         self.book=Ledger(plan)
         self.start(path,folder)
 
     def detect(self,img,launcher,reader):
         if not launcher:
-            h,w=img.shape[:2]
-            if w>=1280 and abs(w/h-16/9)<.016:
-                state=dv.navigation(cv2.resize(img,(1280,720),interpolation=cv2.INTER_AREA))
-                if state in (*F2,'menu') or self.plan.estate and state in ('estate_city','estate_list'):
-                    return Cue('world')
-        return super().detect(img,launcher,reader)
+            try:img=game_frame(img)
+            except ValueError:return Cue('idle')
+            state=dv.navigation(task_frame(img))
+            if not self.plan.launch_only and (state in (*F2,'menu') or self.plan.estate and state in ('estate_city','estate_list')):
+                return Cue('world')
+        cue=super().detect(img,launcher,reader)
+        if cue.kind=='reward' and not self.plan.monthly_prompt:
+            return Cue('manual_reward')
+        return cue
 
     def stopped(self):
         return '日常已停止 · '+self.book.summary()
 
+    def finish(self,h,identity,result):
+        if not self.plan.exit_after:return result
+        # One standard close request, only to the game used by this run.
+        self.progress.emit('每日任务完成 · 3 秒后退出游戏和助手，F8 取消')
+        for _ in range(30):
+            if self.stop.wait(.1) or down(0x77):return result+' · 已取消退出'
+        if not is_game(h) or owner(h)!=identity or read_only(h):
+            return result+' · 游戏窗口变化，未退出'
+        w.PostMessage(h,0x0010,0,0)  # WM_CLOSE
+        for _ in range(120):
+            if self.stop.wait(.1) or down(0x77):return result+' · 已取消退出助手'
+            if not w.IsWindow(h) or owner(h)!=identity:
+                self.close_assistant=True
+                return result
+        return result+' · 需要手动确认退出游戏，已保留助手'
+
     def loop(self,path,folder):
         if self.plan.launch:
             msg=super().loop(path,folder)
-            if msg!=READY:return msg
+            if msg!=READY or (self.plan.launch_only and not self.plan.exit_after):return msg
         h=locate()
         if not h:return '请先进入游戏大世界，或勾选启动游戏'
         if read_only(h):return PERMISSION
         if self.stop.is_set():return self.stopped()
         focus(h)
         try:
-            return Route(self,h).execute()
+            if self.plan.launch_only:return self.finish(h,owner(h),READY)
+            route=Route(self,h)
+            result=route.execute()
+            return self.finish(h,route.identity,result)
         except Exception as exc:
             reason=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
             return '日常中止 · '+reason[:70]+' · '+self.book.summary()

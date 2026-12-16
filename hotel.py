@@ -175,7 +175,7 @@ class Hotel:
 
     def interrupt(self):
         self.route.interrupt()
-        self.hits=self.start_hits=0
+        self.hits=self.start_hits=self.result_hits=0
         self.path.last=None
         self.last_frame=self.read_at=-100.
         self.current=None
@@ -183,13 +183,15 @@ class Hotel:
     def observe(self,img,battle,v,cfg,now):
         if img is None:
             self.interrupt()
-            return Seen(PREFIX+'需要 16:9 游戏窗口')
+            return Seen(PREFIX+'需要至少 1280 × 720 的游戏窗口')
         if now-self.last_frame>.52:
             self.interrupt()
         self.last_frame=now
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+        if battle:self.result_hits=0
         if not battle:
             stage=room(g)
+            self.result_hits=self.result_hits+1 if stage=='result' else 0
             self.hits=0
             self.current=None
             self.start_hits=self.start_hits+1 if stage=='start' else 0

@@ -10,12 +10,12 @@ DARK = dict(base='#1b1b1e', title='#27272c', canvas='#121219', panel='#17171e',
             inset='#1d1d26', chip='#24242e', edge='#2a2a34', ink='#f3f4fa', dim='#a3a4b3',
             hover='#25252e', selected='#15283a', border='#20486b', blue='#60b9ff',
             manual='#9ccaff', trigger='#f5a2b8', mint='#88e0d1', gold='#e9c781',
-            lilac='#cab6ff', gray='#888b97')
+            lilac='#cab6ff', gray='#888b97', danger='#ff888e', navon='#2b2b2f', navline='#434349')
 LIGHT = dict(base='#f3f4f7', title='#ebedf2', canvas='#f8f9fc', panel='#ffffff',
              inset='#fafbfe', chip='#eef0f5', edge='#dfe2ea', ink='#191c26', dim='#5f6574',
              hover='#eef2f8', selected='#e2f1ff', border='#a1cefa', blue='#076abd',
              manual='#176dc2', trigger='#b13862', mint='#087870', gold='#976215',
-             lilac='#7750ae', gray='#777e8d')
+             lilac='#7750ae', gray='#777e8d', danger='#b52434', navon='#e6e7ed', navline='#cfd1dc')
 
 
 def colors():
@@ -31,6 +31,7 @@ def stylesheet(c):
     #divider {background:%(edge)s}
     #clear, #scroll, #scroll > QWidget > QWidget {background:transparent; border:none}
     QLabel[ink] {color:%(ink)s; background:transparent; border:none}
+    QLabel[ink="danger"] {color:%(danger)s}
     QLabel[ink="dim"] {color:%(dim)s}
     QLabel[ink="chip"] {color:%(dim)s; background:%(chip)s; border:1px solid %(edge)s;
                          border-radius:5px; padding:1px 9px}
@@ -40,7 +41,8 @@ def stylesheet(c):
     QPushButton[kind] {background:transparent; color:%(ink)s; border:1px solid transparent;
                        border-radius:7px; padding:0px; text-align:center}
     QPushButton[kind]:hover {background:%(hover)s}
-    QPushButton[kind="nav"]:checked, QPushButton[kind="task"]:checked {
+    QPushButton[kind="nav"]:checked {background:%(navon)s; border:1px solid %(navline)s}
+    QPushButton[kind="task"]:checked {
         background:%(selected)s; border:1px solid %(border)s}
     QPushButton[kind="filter"]:checked {background:%(selected)s}
     QPushButton[kind="small"] {background:%(chip)s; border:1px solid %(edge)s}
@@ -205,6 +207,14 @@ def toggle(checked, title):
     w.setToolTip(title)
     return w
 
+class WindowButton(Button):
+    def sizeHint(self):
+        return self.layout().sizeHint() if self.layout() else super().sizeHint()
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+
 class Shell(FramelessWindow):
     """Window chrome and navigation. The owner supplies actions and pages."""
     def build_shell(self):
@@ -248,11 +258,12 @@ class Shell(FramelessWindow):
         self.method = label('WGC 优先', 12, ink='chip')
         self.input_mode = label('', 12, ink='chip')
         self.summary = label('', 12, ink='dim', elide=True)
-        for widget in (self.dot, self.client, self.connection, self.method, self.input_mode):
-            run.addWidget(widget, 0, Qt.AlignVCenter)
-        self.capture_link = Button('flat', icon=Icon.CHEVRON_DOWN_MED,
-                                   slot=lambda: self.switchTo(self.pages['capture']))
-        self.capture_link.setFixedWidth(27)
+        self.capture_link = WindowButton('small',slot=self.open_window_panel,height=39)
+        self.capture_link.setAccessibleName('游戏窗口设置')
+        strip=layout(self.capture_link,True,(10,0,9,0),9)
+        for widget in (self.dot,self.client,self.connection,self.method,self.input_mode):
+            strip.addWidget(widget,0,Qt.AlignVCenter)
+        strip.addWidget(Glyph(Icon.CHEVRON_DOWN_MED,'dim',13))
         self.capture_link.setToolTip('窗口采集与后台运行')
         run.addWidget(self.capture_link)
         run.addWidget(self.summary, 1)
@@ -269,23 +280,33 @@ class Shell(FramelessWindow):
         body.setSpacing(0)
         main.addLayout(body, 1)
         self.sidebar = surface('sidebar')
-        self.nav = layout(self.sidebar, margins=(10,11,10,12), gap=3)
+        rail = layout(self.sidebar, margins=(9,6,9,10), gap=6)
+        self.nav_scroll = scroll()
+        self.nav_scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        rail.addWidget(self.nav_scroll, 1)
+        self.nav = layout(self.nav_scroll.widget(), margins=(0,0,2,3), gap=2)
+        self.nav.setAlignment(Qt.AlignTop)
+        rule(rail)
+        self.footer = QVBoxLayout()
+        self.footer.setSpacing(2)
+        rail.addLayout(self.footer)
+        self.nav_buttons = []
         self.content = QStackedWidget()
         self.content.setObjectName('content')
         body.addWidget(self.sidebar)
         body.addWidget(self.content, 1)
 
     def section(self, text):
-        header = label(text, 12, ink='dim')
-        header.setContentsMargins(12,8,0,3)
+        header = label(text, 12, True, ink='dim')
+        header.setContentsMargins(11,16 if self.sections else 9,0,4)
         self.sections.append(header)
         self.nav.addWidget(header)
 
-    def add_link(self, key, title, icon, action=None):
+    def add_link(self, key, title, icon, action=None, *, footer=False):
         btn = Button('nav', height=37)
         btn.setAccessibleName(title)
         btn.setToolTip(title)
-        row = layout(btn, True, (13,0,0,0), 10)
+        row = layout(btn, True, (11,0,0,0), 10)
         btn.glyph = Glyph(icon, 'dim', 16)
         btn.caption = label(title, 14)
         row.addWidget(btn.glyph)
@@ -293,19 +314,42 @@ class Shell(FramelessWindow):
         row.addStretch()
         if action is None:
             btn.setCheckable(True)
-            btn.clicked.connect(lambda: self.switchTo(self.pages[key]))
             self.links[key] = btn
+            btn.clicked.connect(lambda: self.switchTo(self.pages[key]))
         else:
             btn.clicked.connect(action)
-        self.nav.addWidget(btn)
+        self.nav_buttons.append(btn)
+        (self.footer if footer else self.nav).addWidget(btn)
         return btn
+
+    def build_navigation(self, extra=()):
+        self.section('运行')
+        self.add_link('tasks','任务',Icon.MIX_VOLUMES)
+        self.add_link('logs','日志',Icon.DOCUMENT)
+        self.section('工具')
+        self.add_link('capture','窗口采集',Icon.CAMERA)
+        for heading,entries in extra:
+            self.section(heading)
+            for key,title,icon in entries:
+                self.add_link(key,title,icon)
+        self.add_link('settings','设置',Icon.SETTING,footer=True)
+        self.add_link('about','关于',Icon.INFO,footer=True)
+        self.fold_button=self.add_link('fold','收起',Icon.LAYOUT,self.fold,footer=True)
+        self.fit_sidebar()
+        self.switchTo(self.pages['tasks'])
+
+    def open_task(self, key):
+        # Only focus the existing editor. The play button remains a separate action.
+        self.tasks.filter('all')
+        self.tasks.select(key)
+        self.switchTo(self.tasks)
 
     def switchTo(self, page):
         self.content.setCurrentWidget(page)
         for key, btn in self.links.items():
             on = self.pages[key] is page
             btn.setChecked(on)
-            btn.glyph.tint = 'blue' if on else 'dim'
+            btn.glyph.tint = 'ink' if on else 'dim'
             btn.glyph.refresh()
             btn.caption.setFont(font(14, on))
 
@@ -319,10 +363,12 @@ class Shell(FramelessWindow):
         self.sidebar.setFixedWidth(64 if folded else min(220, self.width()//6 + 17))
         for section in self.sections:
             section.setVisible(not folded)
-        for button in [*self.links.values(), self.fold_button]:
+        for button in self.nav_buttons:
             button.caption.setVisible(not folded)
+            button.layout().setContentsMargins(14 if folded else 11,0,0,0)
         self.fold_button.setVisible(not compact)
         self.fold_button.setToolTip('展开' if folded else '收起')
+        self.fold_button.setAccessibleName(self.fold_button.toolTip())
         self.client.setText('SilverPalace' if compact else 'SilverPalaceClient-Win64-Shipping.exe')
         self.client.setToolTip('SilverPalaceClient-Win64-Shipping.exe')
 

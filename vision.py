@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 from pathlib import Path
 import cv2
+from viewport import game_frame
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
@@ -21,9 +22,8 @@ def match(g, k):
     return score, pos
 
 def normalized(frame):
+    frame = game_frame(frame)
     h, w = frame.shape[:2]
-    if w < 1280 or abs(w/h-16/9) > .016:
-        raise ValueError("请选 16:9 分辨率，最低 1280 × 720")
     return frame if (w,h)==(2560,1440) else cv2.resize(frame, (2560,1440))
 
 def story(top, bottom, mid, cfg, pending):
