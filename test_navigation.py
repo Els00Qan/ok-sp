@@ -89,14 +89,14 @@ class Navigation(unittest.TestCase):
 
     def test_vine_strategy_shared_by_advice_and_auto(self):
         p=self.p
-        self.assertEqual(p.vine_strategy.currentData(),'smart')
-        p.vine_strategy.setCurrentIndex(1)
-        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_strategy'],'flush')
+        self.assertEqual(p.vine_strategy.currentData(),'flush')
+        p.vine_strategy.setCurrentIndex(2)
+        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_strategy'],'classic')
         with patch.object(p,'toggle_coffee') as run:
             for button,advice in ((p.vine_tip,True),(p.vine_go,False)):
                 button.click()
                 job=run.call_args.kwargs['vine']
-                self.assertEqual((job.strategy,job.advice,job.claim),('flush',advice,False))
+                self.assertEqual((job.strategy,job.advice,job.claim),('classic',advice,False))
 
     def test_vine_zero_round_switch(self):
         p=self.p

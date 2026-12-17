@@ -7,6 +7,7 @@ from random import Random
 RANKS='23456789TJQKA'
 SUITS='YBRG'
 STRATEGIES={'smart':'综合速通','flush':'同色优先','classic':'原版估分'}
+DEFAULT_STRATEGY='flush'
 SUIT_NAMES={'Y':'月牙','B':'雪花','R':'蔷薇','G':'羽毛','YR':'月牙和蔷薇','BG':'雪花和羽毛'}
 SUIT_BONUS={'Y':'gold_moon','R':'rose_bonus','B':'snow','G':'wind'}
 BASE={'族中秘闻':(100,10),'四家族':(80,8),'三二互证':(60,6),'同族':(50,6),

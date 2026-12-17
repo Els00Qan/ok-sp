@@ -14,7 +14,7 @@ from qfluentwidgets import (FluentIcon as Icon, ComboBox, SpinBox, ListWidget,
 from panel_kit import (Button, Glyph, label, caption, layout, surface, scroll, toggle, rule)
 from task_view import Tasks
 from vine import VinePlan
-from vine_rules import STRATEGIES
+from vine_rules import DEFAULT_STRATEGY,STRATEGIES
 
 ROOT = Path(__file__).resolve().parent
 THEMES = {'dark':Theme.DARK, 'light':Theme.LIGHT, 'system':Theme.AUTO}
@@ -282,7 +282,7 @@ def manual_pages(p,cfg):
     tasks=p.tasks
     def reset_vine():
         p.vine_mode.setCurrentIndex(0)
-        p.vine_strategy.setCurrentIndex(0)
+        p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(DEFAULT_STRATEGY))
         p.vine_claim.setChecked(False)
         p.vine_rounds.setValue(1)
         p.vine_budget.setValue(5)
@@ -306,7 +306,7 @@ def manual_pages(p,cfg):
     if cfg['vine_strategy'] in STRATEGIES:
         p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(cfg['vine_strategy']))
     p.vine_strategy.setFixedWidth(204)
-    field(box,'打牌策略','综合速通兼顾同色和高分牌型。同色优先会留三、四张同色牌。也可切回原版估分。',p.vine_strategy)
+    field(box,'打牌策略','默认同色优先会留三、四张同色牌追同族；综合速通兼顾同色和高分牌型；也可切回原版估分。',p.vine_strategy)
     p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
     field(box,'开局次数',f'不领奖时，0 表示最多 {VinePlan.MAX_ROUNDS} 局。开启领奖后，0 表示忽略体力预算。',p.vine_rounds)

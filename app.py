@@ -20,6 +20,7 @@ from entry import AUTH,STOP
 import launcher_ui
 from race import RacePlan
 from vine import VinePlan
+from vine_rules import DEFAULT_STRATEGY
 from affairs import Plan
 from panel_kit import Shell
 import psutil
@@ -52,7 +53,7 @@ class Panel(Shell):
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
-                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy='smart',cafe_entry_restore=False)
+                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
         legacy=False
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))

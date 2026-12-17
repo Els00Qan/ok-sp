@@ -7,7 +7,7 @@ import numpy as np
 from spcoffee import coffee_bot as core
 from affairs import click720,color720,balance,fraction,digits
 from screen import CaptureUnavailable,StaleFrame
-from vine_rules import STRATEGIES,Rules,mark_key,plan
+from vine_rules import DEFAULT_STRATEGY,STRATEGIES,Rules,mark_key,plan
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
@@ -29,7 +29,7 @@ class VinePlan:
     retry_loss:bool=True
     budget:int=0
     auto_enter:bool=True
-    strategy:str='smart'
+    strategy:str=DEFAULT_STRATEGY
 
     @property
     def until_empty(self):

@@ -78,6 +78,10 @@ class QuickStrategy(TestCase):
         rules=Rules(informants=effects,discards=discards)
         return plan(hand.split(),rules,need,plays,discards,strategy=strategy,seen=seen)[1]
 
+    def test_default_strategy_is_flush(self):
+        from vine import VinePlan
+        self.assertEqual(VinePlan().strategy,'flush')
+
     def test_blue_opening_then_full_house(self):
         # BV1yvmSzEEsk, 00:59 and 01:12. Indices refer to screen order.
         opening='AB KR KG QY 9B 6B 5G 3G'
