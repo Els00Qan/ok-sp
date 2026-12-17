@@ -265,7 +265,8 @@ class Route:
         seen=Seen('每日任务',move,tuple(2*v for v in point))
         if foreground and not self.valid(False):raise RuntimeError('历练 · 游戏已离开前台，已取消鼠标点击')
         bg=not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
-        cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg)
+        cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
+                 cursor_sync=self.plan.cursor_sync)
         dispatch=background_input if bg else perform
         if clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
             if move in ('turn_left','turn_right','walk','near'):

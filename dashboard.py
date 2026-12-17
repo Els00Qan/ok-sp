@@ -286,7 +286,7 @@ def manual_pages(p,cfg):
         p.vine_claim.setChecked(False)
         p.vine_rounds.setValue(1)
         p.vine_budget.setValue(5)
-        for w in (p.vine_enter,p.vine_retry,p.vine_cursor):
+        for w in (p.vine_enter,p.vine_retry):
             w.setChecked(True)
         p.vine_status.setText('等待开始  ·  F8 停止')
     p.vine_go=control(Icon.PLAY_SOLID,'自动闯关',lambda:p.start_vine(False),True)
@@ -312,8 +312,6 @@ def manual_pages(p,cfg):
     field(box,'开局次数',f'不领奖时，0 表示最多 {VinePlan.MAX_ROUNDS} 局。开启领奖后，0 表示忽略体力预算。',p.vine_rounds)
     p.vine_retry=toggle(True,'失败后自动重试')
     field(box,'失败后自动重试','失败后继续挑战原关卡。关闭后首败即停。',p.vine_retry)
-    p.vine_cursor=toggle(cfg['vine_restore'],'后台点击后归位')
-    field(box,'后台点击后归位','鼠标空闲时约 0.1 秒完成点击并归位。关闭后仅发窗口消息。',p.vine_cursor)
     p.vine_claim=toggle(False,'领取体力奖励')
     field(box,'领取体力奖励','胜负都领，每份 5 点。开局次数为 0 时，领到不足 5 点就暂停。',p.vine_claim)
     p.vine_budget=number(5,300,5,5,' 点')
@@ -338,7 +336,7 @@ def manual_pages(p,cfg):
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
-    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_budget,p.vine_cursor,p.vine_claim,p.vine_tip)
+    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_budget,p.vine_claim,p.vine_tip)
 
     def reset_coffee():
         p.cafe_claim.setChecked(False)

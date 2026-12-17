@@ -57,6 +57,7 @@ class Plan:
     exit_after:bool=False
     monthly_prompt:bool=True
     background:bool=True
+    cursor_sync:bool=True
 
     @property
     def launch_only(self):

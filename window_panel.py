@@ -24,6 +24,7 @@ def configure(p,cfg):
     p.method.setText(dict((k,title) for k,title,_ in METHODS)[p.capture_preference])
     p.method.setToolTip('优先截图方式。不可用时会自动回退，实际方式见窗口采集。')
     p.show_marks=cfg.get('show_marks',True)
+    p.cursor_sync=bool(cfg.get('cursor_sync',True))
 
 
 class WindowPanel(QFrame):
@@ -55,6 +56,12 @@ class WindowPanel(QFrame):
         content.setAlignment(Qt.AlignTop)
         self.capture=self.radios(content,'截图方式',METHODS,self.prefer)
         self.interact=self.radios(content,'交互方式',INPUTS,self.input)
+        self.cursor=toggle(p.cursor_sync,'后台点击时短暂移动鼠标并归位')
+        self.cursor.checkedChanged.connect(self.set_cursor)
+        cursor=QHBoxLayout()
+        cursor.addWidget(caption('后台点击时短暂移动鼠标并归位'),1)
+        cursor.addWidget(self.cursor)
+        content.addLayout(cursor)
         self.marks=toggle(p.show_marks,'在预览中标记交互位置')
         self.marks.checkedChanged.connect(self.set_marks)
         marks=QHBoxLayout()
@@ -106,7 +113,7 @@ class WindowPanel(QFrame):
         self.capture[self.p.capture_preference].setChecked(True)
         self.interact[self.p.buttons['background'].isChecked()].setChecked(True)
         ready=not (self.p.entering or self.p.brewing or self.p.worker.preparing)
-        for widget in (*self.capture.values(),*self.interact.values(),self.marks,self.preview):
+        for widget in (*self.capture.values(),*self.interact.values(),self.marks,self.cursor,self.preview):
             widget.setEnabled(ready)
         self.ocr.setEnabled(ready and not self.p.running)
 
@@ -124,7 +131,7 @@ class WindowPanel(QFrame):
         self.raise_()
 
     def prefer(self,key):
-        configure(self.p,dict(capture_preference=key,show_marks=self.p.show_marks))
+        configure(self.p,dict(capture_preference=key,show_marks=self.p.show_marks,cursor_sync=self.p.cursor_sync))
         self.p.sync()
 
     def input(self,enabled):
@@ -132,6 +139,10 @@ class WindowPanel(QFrame):
 
     def set_marks(self,enabled):
         self.p.show_marks=enabled
+        self.p.sync()
+
+    def set_cursor(self,enabled):
+        self.p.cursor_sync=enabled
         self.p.sync()
 
     def navigate(self,page):

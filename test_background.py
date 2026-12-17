@@ -27,8 +27,10 @@ class Background(unittest.TestCase):
                     w.PumpWaitingMessages()
                     return ok
                 self.assertFalse(op('F',dict(DEFAULTS,background=False)))
+                # This test asserts the pure message sequence. Cursor syncing is
+                # covered separately in test_cursor_click_default_on.
                 for key in ('F','Space','click','hold'):
-                    self.assertTrue(op(key,dict(DEFAULTS,hold=60)))
+                    self.assertTrue(op(key,dict(DEFAULTS,hold=60,cursor_sync=False)))
                 self.assertEqual([m for m,_,_ in events],[256,257,256,257,wc.WM_ACTIVATE,512,513,514,513,514])
                 self.assertEqual([v for _,v,_ in events[:4]],[70,70,32,32])
                 self.assertTrue(events[1][2]&0xc0000000==0xc0000000)
@@ -54,7 +56,7 @@ class Background(unittest.TestCase):
                 self.assertEqual(events[-5][1],wc.VK_F2)
                 self.assertFalse(op('turn_right',daily))
                 self.assertTrue(DEFAULTS['background'] and DEFAULTS['combat_background'])
-                setup=dict(DEFAULTS,auto_combat=True,prepare_combat=True)
+                setup=dict(DEFAULTS,auto_combat=True,prepare_combat=True,cursor_sync=False)
                 for key in ('menu','scroll_up','click'):
                     self.assertTrue(op(key,setup))
                     self.assertFalse(op(key,dict(setup,background=False)))
@@ -73,7 +75,7 @@ class Background(unittest.TestCase):
                 cursor.assert_not_called()
                 self.assertTrue(op('attack',dict(DEFAULTS,quest=True,quest_fight=True,verified_battle=True)))
                 self.assertTrue(op('guard',dict(DEFAULTS,verified_battle=True)))
-                hotel=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True)
+                hotel=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,cursor_sync=False)
                 def room(move,options=hotel):
                     seen=Seen('希尔伯特旅馆 · 测试',move,(1200,750))
                     ok=background_input(h,move,seen,options,lambda:True,(720,1280))
@@ -201,6 +203,8 @@ class Background(unittest.TestCase):
             win.GetCursorPos.side_effect=[old,old,old,goal,(107,114)]
             move.reset_mock()
             self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
+            # The game moved the cursor after the click. The guarded path never
+            # drags it back over whatever the game or user did meanwhile.
             move.assert_called_once_with(goal)
             win.GetCursorPos.side_effect=[old,old]
             win.PostMessage.reset_mock()
@@ -236,6 +240,56 @@ class Background(unittest.TestCase):
             self.assertFalse(cursor_message(10,780,180,123,lambda:allowed,lambda:True,changed))
             move.assert_not_called()
             win.PostMessage.assert_not_called()
+
+    def test_cursor_click_moves_clicks_and_restores(self):
+        from actions import cursor_click
+        old,goal=(11,12),(803,218)
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+                patch('actions.time.sleep') as sleep:
+            win.ClientToScreen.return_value=goal
+            win.GetCursorPos.return_value=old
+            self.assertTrue(cursor_click(10,780,180,123,lambda:True,lambda:True))
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                             [wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+            self.assertTrue(all(c.args[0]==10 for c in win.PostMessage.call_args_list))
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[.001,.025,.020,.020])
+
+    def test_cursor_click_restores_even_when_the_game_grabs_the_cursor(self):
+        from actions import cursor_click
+        goal=(803,218)
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+                patch('actions.time.sleep'):
+            win.ClientToScreen.return_value=goal
+            # The game keeps pulling the cursor away from where we put it.
+            win.GetCursorPos.return_value=(640,360)
+            cursor_click(10,780,180,123,lambda:True,lambda:True)
+            # A grabbed cursor must never turn into an endless retry loop. The
+            # click is sent exactly once and the position is restored once.
+            self.assertEqual([c.args[0] for c in move.call_args_list],[goal,(640,360)])
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                             [wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+
+    def test_cursor_click_default_on_for_background_click(self):
+        from actions import DEFAULTS
+        self.assertTrue(DEFAULTS['cursor_sync'])
+        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+                patch('actions.win32process.GetWindowThreadProcessId',return_value=(1,2)), \
+                patch('actions.is_game',return_value=True),patch('actions.down',return_value=False), \
+                patch('actions.time.sleep'):
+            win.IsWindow.return_value=True
+            win.IsIconic.return_value=False
+            win.GetForegroundWindow.return_value=99
+            win.WindowFromPoint.return_value=10
+            win.GetClientRect.return_value=(0,0,1280,720)
+            win.GetCursorPos.return_value=(40,50)
+            win.ClientToScreen.side_effect=lambda h,p:p
+            cfg=dict(DEFAULTS,background=True)
+            cfg.pop('cursor_sync')
+            self.assertTrue(background_input(10,'click',Seen('测试','click',(600,400)),
+                                             cfg,lambda:True,(720,1280)))
+            # Missing key still syncs, so hand-built configs behave the same.
+            self.assertEqual([c.args[0] for c in move.call_args_list],[(300,200),(40,50)])
 
     def test_foreground_click(self):
         with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move,patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),patch('actions.send') as send:
