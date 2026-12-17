@@ -27,10 +27,7 @@ jobs:
           add_version_name: true
           package_update: true # HTTP setup and portable ZIP share one update manifest
 
-      - name: Install YAML parser for netdisk.yml
-        run: python -m pip install PyYAML==6.0.3
-
-      - name: Prepare bilingual release notes and verify downloads
+      - name: Prepare update-only release notes and verify downloads
         shell: pwsh
         run: |
           python -m unittest discover -s .github/scripts

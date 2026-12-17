@@ -539,7 +539,7 @@ class Route:
         here=self.stable(at_gate,'未能核对当前位置')
         for step in range(3):
             if here!='clock':break
-            if not step:self.note('历练 · 已识别发光摆钟，靠近并等待 F 开启历练')
+            if not step:self.note('历练 · 已识别历练入口（摆钟或沙漏），靠近并等待 F 开启历练')
             self.send('near',delay=.30)
             here=self.stable(at_gate,'未能重新定位历练入口')
         if here is True:

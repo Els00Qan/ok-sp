@@ -365,6 +365,31 @@ class Budgets(unittest.TestCase):
                 self.assertTrue(dv.clock_in_front(a))
                 self.assertFalse(dv.clock_in_front(np.roll(a,284,axis=1)))
 
+    def test_hourglass_entrance_with_crossing_light(self):
+        import daily_vision as dv
+        import numpy as np
+        import cv2
+        for scale in (1,2,3):
+            img=np.zeros((720,1280,3),np.uint8)
+            w,h=66*scale,100*scale
+            mask=cv2.resize(dv.T['hourglass_profile'],(w,h))>.42
+            light=(255,230,200)
+            img[120:120+h,640-w//2:640+w//2][mask]=light
+            img[120+h//2:122+h//2,350:930]=light
+            self.assertIsNone(dv.marker(img))
+            with patch('daily_vision.navigation',return_value='world'):
+                self.assertTrue(dv.clock_in_front(img))
+                self.assertTrue(dv.clock_in_front(cv2.flip(img,1)))
+                self.assertFalse(dv.clock_in_front(np.roll(img,220,axis=1)))
+            with patch('daily_vision.navigation',return_value='menu'):
+                self.assertFalse(dv.clock_in_front(img))
+        self.assertIsNone(dv.clock_center(np.maximum(img,np.roll(img,265,axis=1))))
+        img[:]=0
+        for y in (200,380):img[y:y+18,585:695]=light
+        self.assertIsNone(dv.clock_center(img))
+        img[290:293,350:930]=light
+        self.assertIsNone(dv.clock_center(img))
+
     def test_wolf_badge_tracking(self):
         import daily_vision as dv
         import numpy as np

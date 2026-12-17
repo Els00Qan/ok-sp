@@ -52,7 +52,7 @@ class Panel(Shell):
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,vine_restore=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
-                 daily_auto_combat=True,vine_auto_enter=True,cafe_entry_restore=False)
+                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy='smart',cafe_entry_restore=False)
         legacy=False
         try:
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
@@ -211,6 +211,7 @@ class Panel(Shell):
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
+                 vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),vine_restore=self.vine_cursor.isChecked(),
                  cafe_entry_restore=self.cafe_entry_restore.isChecked(),
                  daily_budget=self.daily_budget_preference)
@@ -392,7 +393,7 @@ class Panel(Shell):
         if budget%5:
             self.vine_status.setText('体力预算必须为 5 的倍数，尚未启动')
             return
-        job=VinePlan(rounds=rounds,
+        job=VinePlan(rounds=rounds,strategy=self.vine_strategy.currentData(),
                      shop=not advice,claim=paid,advice=advice,
                      cursor_sync=self.vine_cursor.isChecked() and not advice,
                      advance=self.vine_mode.currentData()=='advance' and not advice,

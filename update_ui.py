@@ -34,6 +34,11 @@ def newest(entries):
     return best
 
 
+def notes_text(entry):
+    """The update dialog shows only the release changelog, without boilerplate."""
+    return "\n".join(pyappify.entry_notes(entry, "zh_CN") or []).strip()
+
+
 def start_install(job_path):
     """Start PyAppify's applier for a downloaded package; it waits for this process to exit."""
     from pyappify import package_update
@@ -171,14 +176,12 @@ class Updates(QObject):
         self.prompt_timer.stop()
         p = self.panel
         entry = self.offered
-        notes = "\n".join(pyappify.entry_notes(entry, "zh_CN") or []).strip()
+        notes = notes_text(entry)
         box = QMessageBox(p)
         box.setWindowTitle("发现 OK-SP 新版本")
         box.setTextFormat(Qt.PlainText)
         box.setText(f"{VERSION}  →  {entry['version']}")
-        box.setInformativeText((notes or "发现新的正式版。") +
-                               "\n\n已填写 Mirror酱 CD-KEY 时从 Mirror酱下载，否则从 GitHub 下载。"
-                               "下载时可继续使用助手，任务结束后再安装并重启，保留设置和日志。")
+        box.setInformativeText(notes or "发现新的正式版。")
         install = box.addButton("下载并安装", QMessageBox.AcceptRole)
         manager = None
         if pyappify.is_package_install() and pyappify.can_show_updater():

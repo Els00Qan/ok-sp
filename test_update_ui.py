@@ -46,6 +46,11 @@ class UpdatesTest(unittest.TestCase):
         self.assertEqual(ui.newest(entries), {"version": "v0.2.0"})
         self.assertIsNone(ui.newest([{"version": "v0.1.3"}]))
 
+    def test_update_text_is_only_changelog_notes(self):
+        entry = {"version": "v0.2.4", "update_note": ["- 新增功能", "- 修复问题"]}
+        self.assertEqual(ui.notes_text(entry), "- 新增功能\n- 修复问题")
+        self.assertEqual(ui.notes_text({"version": "v0.2.4"}), "")
+
     def test_stalled_startup_check_is_skipped(self):
         cancelled = threading.Event()
 

@@ -1,8 +1,4 @@
 import unittest
-from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
-
-import yaml
 
 from release_notes import changes, filenames, render
 
@@ -17,46 +13,35 @@ class ReleaseNotesTests(unittest.TestCase):
         "ok-sp-win32-Standard-update.json",
     ]
 
-    def test_bilingual_links(self):
-        notes = render(self.repo, self.tag, self.assets, "")
-        self.assertEqual(notes.count("| --- | --- |"), 2)
-        for name in self.assets:
-            url = f"https://github.com/{self.repo}/releases/download/{self.tag}/{name}"
-            self.assertEqual(notes.count(url), 0 if name.endswith(".json") else 2)
-        self.assertIn("rid=ok-sp&", notes)
-        self.assertIn("自定义脚本", notes)
-        self.assertNotIn("内置项目", notes)
-        self.assertNotIn("Global", notes)
-
-    def test_netdisk_links_match_readme_and_stable_release(self):
-        root = Path(__file__).resolve().parents[2]
-        mirrors = yaml.safe_load((root / "netdisk.yml").read_text(encoding="utf-8"))["mirrors"]
-        readme = (root / "README.md").read_text(encoding="utf-8")
-        notes = render(self.repo, self.tag, self.assets, "")
-        self.assertEqual({urlsplit(m["url"]).hostname for m in mirrors},
-                         {"pan.baidu.com", "pan.quark.cn"})
-        for mirror in mirrors:
-            url = urlsplit(mirror["url"])
-            for text in (readme, notes):
-                self.assertIn(f"[{mirror['label']}]({mirror['url']})", text)
-                if url.hostname == "pan.baidu.com":
-                    code = parse_qs(url.query)["pwd"][0]
-                    self.assertIn(f"`{code}`", text)
+    def test_announcement_contains_only_changelog_bullets(self):
+        log = (
+            "# 更新记录\n\n"
+            "## OK-SP v0.2.0 · 测试版本\n\n"
+            "- 第一项更新\n"
+            "- 第二项更新\n\n"
+            "[完整更新记录](https://example.invalid/)\n\n"
+            "## OK-SP v0.1.9\n\n"
+            "- 旧版本内容\n"
+        )
+        notes = render(self.repo, self.tag, self.assets, log)
+        self.assertEqual(notes, "- 第一项更新\n- 第二项更新\n")
+        for unwanted in ("下载", "安装", "http", "|", "风险", "旧版本内容"):
+            self.assertNotIn(unwanted, notes)
 
     def test_missing_asset(self):
         for name in self.assets:
             with self.subTest(name=name), self.assertRaises(ValueError):
-                render(self.repo, self.tag, set(self.assets) - {name}, "")
+                render(self.repo, self.tag, set(self.assets) - {name}, "## OK-SP v0.2.0\n- 更新")
+
+    def test_missing_notes(self):
+        with self.assertRaises(ValueError):
+            render(self.repo, self.tag, self.assets, "## OK-SP v0.1.9\n- 旧版本内容")
 
     def test_prerelease(self):
         tag = "v0.2.0-beta.1"
         assets = [name.replace("0.2.0", "0.2.0-beta.1") for name in self.assets]
-        notes = render(self.repo, tag, assets, "")
-        self.assertIn("setup-0.2.0-beta.1-http-update.exe", notes)
-        self.assertNotIn("mirrorchyan.com", notes)
-        self.assertNotIn("pan.baidu.com", notes)
-        self.assertNotIn("pan.quark.cn", notes)
-        self.assertNotIn("releases/latest/download", notes)
+        notes = render(self.repo, tag, assets, "## OK-SP v0.2.0-beta.1\n- 测试版更新")
+        self.assertEqual(notes, "- 测试版更新\n")
 
     def test_only_current_notes(self):
         log = "## OK-SP v0.2.0-beta.1\n- beta\n## OK-SP v0.2.0 · 版本说明\n\n- 本次更新\n## OK-SP v0.1.17\n- old"
@@ -66,3 +51,7 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_invalid_label(self):
         with self.assertRaises(ValueError):
             filenames("v0.2.0/test")
+
+
+if __name__ == "__main__":
+    unittest.main()

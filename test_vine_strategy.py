@@ -71,3 +71,71 @@ class Strategy(TestCase):
         seal,turn=plan(drawn,rules,1500,4,3,{'quill','rose'})
         self.assertEqual((seal,turn.score),('rose',1557))
         self.assertEqual([drawn[i][0] for i in turn.picks],['T','8'])
+
+
+class QuickStrategy(TestCase):
+    def decide(self,hand,need=500,plays=4,discards=4,strategy='smart',effects=(),seen=()):
+        rules=Rules(informants=effects,discards=discards)
+        return plan(hand.split(),rules,need,plays,discards,strategy=strategy,seen=seen)[1]
+
+    def test_blue_opening_then_full_house(self):
+        # BV1yvmSzEEsk, 00:59 and 01:12. Indices refer to screen order.
+        opening='AB KR KG QY 9B 6B 5G 3G'
+        for strategy in ('smart','flush'):
+            draw=self.decide(opening,150,strategy=strategy)
+            self.assertEqual((draw.name,draw.picks),('弃牌',(1,2,3,6,7)))
+            move=self.decide('AR AB TB 9B 8G 6Y 6B 6G',150,discards=3,strategy=strategy)
+            self.assertEqual((move.name,move.picks,move.score),('三二互证',(0,1,5,6,7),600))
+        self.assertEqual(self.decide(opening,150,strategy='classic').name,'成对')
+
+    def test_feathers_then_cash_out_or_conserve(self):
+        hand='JY TR 2R KB KG JG 6G 3G'
+        self.assertEqual(self.decide(hand,strategy='flush').picks,(0,1,2,3))
+        self.assertEqual(self.decide(hand,150,strategy='flush').name,'双发')
+        self.assertEqual(self.decide(hand,discards=1,strategy='flush').name,'双发')
+        self.assertEqual(self.decide(hand,plays=1,discards=1,strategy='flush').name,'弃牌')
+        self.assertEqual(self.decide(hand,plays=1,discards=0,strategy='flush').name,'双发')
+        self.assertEqual(self.decide('KG JG TG 6G 3G 8Y QR 7B',strategy='flush').name,'同族')
+
+    def test_known_outs_and_suit_bonuses_break_ties(self):
+        hand='AB KB 9B 7G 5G 2G QR 4Y'
+        self.assertEqual(self.decide(hand,strategy='flush').picks,(3,4,5,6,7))
+        for extra in (dict(effects=('wind',)),dict(seen={'TB','JB','3B'})):
+            self.assertEqual(self.decide(hand,strategy='flush',**extra).picks,(0,1,2,6,7))
+
+    def test_alliance_keeps_original_suit_bonuses_and_ranks(self):
+        hand='AB KG QB JG TB 2R 5R 7Y'
+        united=self.decide(hand,effects=('alliance','snow'))
+        self.assertEqual((united.name,united.score),('族中秘闻',151*19))
+        self.assertEqual(self.decide(hand).name,'连环')
+        repeated='AB AG QB JG TB 2R 5R 7Y'
+        self.assertEqual(self.decide(repeated,effects=('alliance',)).name,'同族')
+        self.assertEqual(self.decide('AY KR QY JR TY 2B 5G 7G',effects=('alliance',)).name,'族中秘闻')
+
+    def test_paired_forecast_is_repeatable_and_never_selects_absent_cards(self):
+        hand='AY AR QB QG 9G 7B 6Y 4G'
+        move=self.decide(hand,1200,plays=2,effects=('pair_mult',))
+        self.assertEqual(move,self.decide(hand,1200,plays=2,effects=('pair_mult',)))
+        self.assertTrue(1<=len(move.picks)<=5)
+        self.assertEqual(tuple(sorted(set(move.picks))),move.picks)
+        self.assertTrue(set(move.picks)<=set(range(8)))
+        self.assertEqual(self.decide(hand,900,plays=1,discards=1).name,'弃牌')
+
+    def test_shop_targets_played_types_but_respects_price_and_capacity(self):
+        from collections import Counter
+        from unittest.mock import Mock,patch
+        from vine import shop_order,shop_pick,VinePlan
+        played=Counter({'三二互证':4,'连环':2})
+        reader=Mock()
+        reader.words.return_value=[('知情者5/5',0,0)]
+        items=[('同盟',7,1,1),('同心拉格',3,2,2),('烟熏拉格',3,3,3),('挑剔',1,4,4)]
+        with patch('vine.store_offers',return_value=items),patch('vine.shop_funds',return_value=7):
+            def pick(key):return shop_pick(reader,None,set(),shop_order(key,played))
+            self.assertEqual(pick('smart')[0],'烟熏拉格')
+            self.assertEqual(pick('flush')[0],'同心拉格')
+            reader.words.return_value=[('知情者4/5',0,0)]
+            self.assertEqual(pick('smart')[0],'同盟')
+            self.assertEqual(pick('classic')[0],'同心拉格')
+            items[:]=[items[-1]]
+            self.assertIsNone(pick('flush'))
+        with self.assertRaises(ValueError):VinePlan(strategy='invalid')

@@ -519,6 +519,43 @@ def clock_mask(img):
     return ((b>209)&(g>164)&(r>143)&(cv2.subtract(b,r)>=12)).astype('uint8')
 
 
+def hourglass_center(mask):
+    """Locate the paired rails independently of the horizontal ribbon of light."""
+    joined=cv2.morphologyEx(mask,cv2.MORPH_CLOSE,np.ones((3,3),np.uint8))
+    # At close range the bright glass itself can join the rails. A wider
+    # opening separates them again without losing distant silhouettes.
+    hits=[]
+    for width in (25,65):
+        hits.extend(_hourglass_candidates(mask,joined,width))
+    # One rail may split into several bright strips. Reject separate gates.
+    if hits:
+        xs,ys=zip(*hits)
+        if max(xs)-min(xs)<=20 and max(ys)-min(ys)<=20:
+            return sum(xs)//len(xs)
+
+
+def _hourglass_candidates(mask,joined,width):
+    rails=cv2.morphologyEx(joined,cv2.MORPH_OPEN,np.ones((3,width),np.uint8))
+    bars=[(int(x+w//2),int(y+h//2),int(w)) for x,y,w,h,_ in
+          cv2.connectedComponentsWithStats(rails)[2][1:] if w>=32 and h<=.48*w]
+    centers=[]
+    for x,y,w in bars:
+        for u,v,b in bars:
+            gap=v-y
+            if not 56<=gap<=390 or abs(u-x)>.23*gap:continue
+            if not (.43*gap<w<.84*gap and .43*gap<b<.84*gap and .68<w/b<1.5):continue
+            cx=(x+u)//2
+            dx=round(gap*.39)
+            pad=round(gap*.09)
+            if y<pad or v+pad>mask.shape[0] or cx<dx or cx+dx>mask.shape[1]:continue
+            cut=mask[y-pad:v+pad,cx-dx:cx+dx]
+            shape=cv2.resize(cut.astype('f'),(20,30),interpolation=cv2.INTER_AREA)
+            if any(cv2.matchTemplate(view,T['hourglass_profile'],cv2.TM_CCOEFF_NORMED)[0,0]>.61
+                   for view in (shape,shape[:,::-1])):
+                centers.append((cx,(y+v)//2))
+    return centers
+
+
 def clock_center(img):
     """Find a single floating gate by its lit canopy, pillars and tapered foot.
     Side views have no dial. Ignore the quest diamond and the reward badge.
@@ -534,6 +571,7 @@ def clock_center(img):
         if any(cv2.matchTemplate(shape,t,cv2.TM_CCOEFF_NORMED)[0,0]>.66 for t in T['gate_profiles']):
             candidates.append(int(x+w//2))
     if len(candidates)==1:return candidates[0]
+    if not candidates:return hourglass_center(mask)
 
 
 def clock_in_front(img):

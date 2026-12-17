@@ -14,6 +14,7 @@ from qfluentwidgets import (FluentIcon as Icon, ComboBox, SpinBox, ListWidget,
 from panel_kit import (Button, Glyph, label, caption, layout, surface, scroll, toggle, rule)
 from task_view import Tasks
 from vine import VinePlan
+from vine_rules import STRATEGIES
 
 ROOT = Path(__file__).resolve().parent
 THEMES = {'dark':Theme.DARK, 'light':Theme.LIGHT, 'system':Theme.AUTO}
@@ -281,6 +282,7 @@ def manual_pages(p,cfg):
     tasks=p.tasks
     def reset_vine():
         p.vine_mode.setCurrentIndex(0)
+        p.vine_strategy.setCurrentIndex(0)
         p.vine_claim.setChecked(False)
         p.vine_rounds.setValue(1)
         p.vine_budget.setValue(5)
@@ -298,6 +300,14 @@ def manual_pages(p,cfg):
     p.vine_mode.addItem('逐关挑战 · 自动换角色',userData='advance')
     p.vine_mode.setFixedWidth(204)
     field(box,'挑战模式','可中途接手。逐关挑战先打完当前局，再继续未通关关卡。',p.vine_mode)
+    p.vine_strategy=ComboBox()
+    for strategy,title in STRATEGIES.items():
+        p.vine_strategy.addItem(title,userData=strategy)
+    if cfg['vine_strategy'] in STRATEGIES:
+        p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(cfg['vine_strategy']))
+    p.vine_strategy.setFixedWidth(204)
+    field(box,'打牌策略','综合速通兼顾同色和高分牌型。同色优先会留三、四张同色牌。也可切回原版估分。',p.vine_strategy)
+    p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
     field(box,'开局次数',f'不领奖时，0 表示最多 {VinePlan.MAX_ROUNDS} 局。开启领奖后，0 表示忽略体力预算。',p.vine_rounds)
     p.vine_retry=toggle(True,'失败后自动重试')
@@ -328,7 +338,7 @@ def manual_pages(p,cfg):
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
-    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_retry,p.vine_rounds,p.vine_budget,p.vine_cursor,p.vine_claim,p.vine_tip)
+    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_budget,p.vine_cursor,p.vine_claim,p.vine_tip)
 
     def reset_coffee():
         p.cafe_claim.setChecked(False)

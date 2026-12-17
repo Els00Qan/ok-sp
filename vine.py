@@ -1,12 +1,13 @@
 """One round set of 红藤秘弈 through the existing window-only input bridge."""
 import time
+from collections import Counter
 from dataclasses import dataclass
 import cv2
 import numpy as np
 from spcoffee import coffee_bot as core
 from affairs import click720,color720,balance,fraction,digits
 from screen import CaptureUnavailable,StaleFrame
-from vine_rules import Rules,mark_key,plan
+from vine_rules import STRATEGIES,Rules,mark_key,plan
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
@@ -28,6 +29,7 @@ class VinePlan:
     retry_loss:bool=True
     budget:int=0
     auto_enter:bool=True
+    strategy:str='smart'
 
     @property
     def until_empty(self):
@@ -44,6 +46,7 @@ class VinePlan:
         return self.budget//5 if self.budget else self.rounds or self.MAX_ROUNDS
 
     def __post_init__(self):
+        if self.strategy not in STRATEGIES:raise ValueError('未知红藤打法')
         if type(self.rounds)!=int or not 0<=self.rounds<=self.MAX_ROUNDS:
             raise ValueError(f'开局次数需为 0 至 {self.MAX_ROUNDS}')
         if type(self.budget)!=int or not 0<=self.budget<=300 or self.budget%5:
@@ -61,10 +64,13 @@ COST={'三位之冠':4,'同心拉格':3,'五月拉格':3,'烟熏拉格':3,'双�
       '趋光':2,'长风之冠':5,'同谋':4,'三花拉格':3,
       '双射之冠':5,'饱和集':5,'首秀':5,'众者之冠':4,'流淌之冠':4,'四彩拉格':3,'琥珀拉格':3,'孤独拉格':3,
       '穷途之冠':7,'镜中之冠':5,'偶合之冠':9,'节律之冠':5,'完美拉格':3,
-      '储君之冠':5,'安可':6,'公信之冠':6}
+      '储君之冠':5,'安可':6,'公信之冠':6,
+      '同盟':7,'挑剔':7,'同乐之冠':4,'金月之冠':8,'霜雪之冠':5,'血蔷之冠':5}
 # These shop effects commute. Track confirmed purchases even before we have
 # matching in-hand icons for the new informants.
-SHOP_EFFECTS={'储君之冠':'heir','安可':'encore','公信之冠':'trust',
+SHOP_EFFECTS={'同盟':'alliance','挑剔':'extra_draw','同乐之冠':'flush_mult',
+              '金月之冠':'gold_moon','霜雪之冠':'snow','血蔷之冠':'rose_bonus',
+              '储君之冠':'heir','安可':'encore','公信之冠':'trust',
               '穷途之冠':'spare','镜中之冠':'two_pair_mult','偶合之冠':'even_mult','节律之冠':'rhythm',
               '双射之冠':'pair_mult','饱和集':'five_mult','首秀':'debut','众者之冠':'triple_mult','流淌之冠':'run_mult'}
 SLOTS={'三位之冠','承继之冠','血亲之冠','节俭','偶数至上','长风之冠','同谋'}|set(SHOP_EFFECTS)
@@ -351,15 +357,33 @@ def bill(v,img,failed=False):
     return n,limit,money
 
 
-def shop_pick(v,img,bought):
+LAGERS={'族中秘闻':'完美拉格','同族':'同心拉格','三二互证':'烟熏拉格','四家族':'四彩拉格',
+        '连环':'五月拉格','三方':'三花拉格','双发':'双料拉格','成对':'琥珀拉格','散证':'孤独拉格'}
+CLASSIC_SHOP=('公信之冠','同谋','节俭','偶数至上','首秀','储君之冠','安可','双射之冠','流淌之冠','众者之冠','饱和集',
+                 '穷途之冠','偶合之冠','镜中之冠','节律之冠','长风之冠','血亲之冠','三位之冠','承继之冠',
+                 '同心拉格','五月拉格','烟熏拉格','双料拉格','三花拉格','赋权','生息','趋光',
+                 '琥珀拉格','四彩拉格','孤独拉格','完美拉格')
+
+
+def shop_order(strategy,played):
+    if strategy=='classic':return CLASSIC_SHOP
+    common=[LAGERS[name] for name,_ in played.most_common(2) if name in LAGERS]
+    focus=['同盟','同乐之冠','血亲之冠','同心拉格']
+    scoring=['公信之冠','同谋','节俭','穷途之冠','储君之冠']
+    color=['金月之冠','长风之冠','霜雪之冠','血蔷之冠']
+    if strategy=='flush':
+        priority=focus+['挑剔','完美拉格']+scoring+color+common+['生息','趋光']
+    else:
+        priority=['同盟']+scoring+common+focus+['挑剔','烟熏拉格','完美拉格']+color
+    return tuple(dict.fromkeys(priority+list(CLASSIC_SHOP)))
+
+
+def shop_pick(v,img,bought,order=CLASSIC_SHOP):
     cash=shop_funds(v,img)
     if not cash:return None
     options=store_offers(v,img)
     # Do not replace or sell an existing informant or refresh a store.
-    for name in ('公信之冠','同谋','节俭','偶数至上','首秀','储君之冠','安可','双射之冠','流淌之冠','众者之冠','饱和集',
-                 '穷途之冠','偶合之冠','镜中之冠','节律之冠','长风之冠','血亲之冠','三位之冠','承继之冠',
-                 '同心拉格','五月拉格','烟熏拉格','双料拉格','三花拉格','赋权','生息','趋光',
-                 '琥珀拉格','四彩拉格','孤独拉格','完美拉格'):
+    for name in order:
         for title,cost,x,y in options:
             if title!=name or cost!=COST[name] or cash<cost or name in bought:continue
             if name in SLOTS|SEALS:
@@ -403,6 +427,8 @@ class Vine:
         self.done=self.spent=self.started=0
         self.rhythm_runs=0
         self.upgrades=0
+        self.seen=set()
+        self.played=Counter()
         self.current_level=None
         self.difficulty=None
         self.owned=set()
@@ -692,13 +718,14 @@ class Vine:
 
     def shop(self,img):
         if self.opt.shop:
+            order=shop_order(self.opt.strategy,self.played)
             purchased=set()
             for _ in range(4):
-                offer=shop_pick(self.v,img,purchased|self.owned)
+                offer=shop_pick(self.v,img,purchased|self.owned,order)
                 if not offer:break
                 name,x,y,cash=offer
                 current=self.sample()
-                if stage(gray(current))!='shop' or offer!=shop_pick(self.v,current,purchased|self.owned):
+                if stage(gray(current))!='shop' or offer!=shop_pick(self.v,current,purchased|self.owned,order):
                     self.report('桌边服务 · 商品或余额变化，跳过本轮剩余购买')
                     break
                 expected=cash-COST[name]
@@ -760,6 +787,7 @@ class Vine:
         current,ours,target,discards,plays,total=nums
         if current!=self.round:
             self.skipped_seals.clear()
+            self.seen.clear()
             self.round=current
             self.last_play=None
         if self.read_levels:
@@ -787,10 +815,13 @@ class Vine:
                     rhythm_runs=self.rhythm_runs,upgrades=self.upgrades)
         seals=stamps(g)
         available=seals.keys()-self.skipped_seals
-        key,move=plan(cards,rules,target-ours,plays,discards,available)
+        self.seen.update(cards)
+        key,move=plan(cards,rules,target-ours,plays,discards,available,
+                      strategy=self.opt.strategy,seen=self.seen)
         label={'rose':'生息转红','moon':'趋光转黄','quill':'赋权'}.get(key,move.name)
         self.report(f'回合 {current}/{total} · {ours}/{target} · {label} {move.text(cards)}'+
-                    (f' · 预计 {move.score:,}' if move.score else ''))
+                    (f' · 预计 {move.score:,}' if move.score else '')+
+                    (f' · {move.reason}' if move.reason else ''))
         if self.opt.advice:return
         if self.last_play==(nums,cards):
             def advanced(a,g):
@@ -820,6 +851,7 @@ class Vine:
         self.wait(ready_to_submit,'手牌、选中状态或按钮已变化，未提交',2)
         self.last_play=nums,cards
         self.click(*SUBMIT_POINTS[action],delay=1.25 if discard else 1.0)
+        if not discard:self.played[move.name]+=1
         # Only a submitted run counts. The bonus persists across rounds of this game.
         if 'rhythm' in effects and move.name in ('连环','族中秘闻'):
             self.rhythm_runs+=1
@@ -1009,6 +1041,9 @@ class Vine:
                 require(limit is None or self.started<limit,'开局次数已用完')
                 self.rhythm_runs=0
                 self.upgrades=0
+                self.seen.clear()
+                self.played.clear()
+                self.report(f'红藤打法 · {STRATEGIES[self.opt.strategy]}')
                 self.started+=1
                 playing=True
                 if self.opt.until_empty:
