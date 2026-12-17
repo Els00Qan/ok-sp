@@ -2,6 +2,7 @@
 import ctypes as c
 from dataclasses import dataclass
 from viewport import client_point, physical_shape
+import logging
 import time
 import threading
 import win32api
@@ -73,6 +74,9 @@ VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('1')
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 COFFEE_SETTLE=.100
 COFFEE_PRESS=.096
+CURSOR_STILL=.100
+CURSOR_WAIT=10.
+log=logging.getLogger('coffee_bot')
 
 def duration(move,cfg,default):
     if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
@@ -246,6 +250,7 @@ class InputAttempt:
     pressed:bool=False
     cursor_busy:str=''
     cursor_moved:bool=False
+    cursor_wait_timeout:bool=False
 
 
 def mode_matches(h,background,attempt):
@@ -351,24 +356,43 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
         if guarded:attempt.cursor_busy='鼠标移动' if moved else '按键占用'
         return False
     quiet=.100 if coffee_retry else .030
-    # Bounded attempts. A game that keeps pulling the cursor back to the centre
-    # would otherwise spin here forever with no sleep, which looks like the
-    # assistant and the game fighting over the mouse. Guarded callers already
-    # retry with their own deadline, so they get a single attempt here.
-    for attempt_no in range(1 if guarded else 3):
-        if not safe():return False
-        old=w.GetCursorPos()
-        time.sleep(quiet)
-        # If the user is active, require a longer quiet period before retrying.
-        quiet=.120 if coffee_retry else .080
+    waiting=False
+    wait_ticks=0
+    max_wait_ticks=round(CURSOR_WAIT/CURSOR_STILL)
+    def wait_still():
+        nonlocal wait_ticks
+        if wait_ticks==0:
+            log.info('点击复核 · 后台点击暂停，等待鼠标停止移动 0.1 秒后继续（最多 10 秒）')
+        while safe() and wait_ticks<max_wait_ticks:
+            before=w.GetCursorPos()
+            time.sleep(CURSOR_STILL)
+            wait_ticks+=1
+            if w.GetCursorPos()==before and idle():
+                log.info('点击复核 · 鼠标已停止 0.1 秒，继续原点击')
+                return before
+        if wait_ticks>=max_wait_ticks and safe() and attempt is not None:
+            attempt.cursor_wait_timeout=True
+        return None
+    # A transient cursor/input busy state must wait and resume, not abort the
+    # task. Monitor for up to 10 seconds, resuming after 0.1 seconds of quiet.
+    while safe():
+        if waiting:
+            old=wait_still()
+            if old is None:return False
+        else:
+            old=w.GetCursorPos()
+            time.sleep(quiet)
+            quiet=.120 if coffee_retry else .100
         if not idle_at(old):
             if guarded:return False
+            waiting=True
             continue
         if not safe():return False
         if refresh and not refresh():return False
         if not safe():return False
         if not idle_at(old):
             if guarded:return False
+            waiting=True
             continue
         goal=w.ClientToScreen(h,(x,y))
         try:
@@ -378,6 +402,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             time.sleep(settle)
             if not idle_at(goal):
                 if coffee_retry:return False
+                waiting=True
                 continue
             if not safe():return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
@@ -392,7 +417,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             return safe()
         finally:
             # Never pull the cursor back out from under the user. A game that
-            # grabbed it is handled by the bounded retry, not by a wait here.
+            # grabbed it is handled by the still-cursor monitor, not by a wait here.
             if w.GetCursorPos()==goal and idle():win32api.SetCursorPos(old)
     return False
 

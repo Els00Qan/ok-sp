@@ -83,7 +83,7 @@ class CoffeeTiming(TestCase):
             win.IsIconic.return_value=False
             win.ClientToScreen.return_value=goal
             # Initial mouse movement postpones even the final check.
-            win.GetCursorPos.side_effect=[(0,1),old,old,old,old,goal,goal]
+            win.GetCursorPos.side_effect=[(0,1),old,old,old,old,old,goal,goal]
             guard=Mock(return_value=True)
             b.click(goal,retry_check=guard)
             guard.assert_called_once_with()

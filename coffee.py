@@ -319,6 +319,7 @@ class Bridge:
             height,width=physical_shape(self.dims)
             if current!=bg:issue='游戏前后台切换'
             elif w.GetClientRect(self.h)!=(0,0,width,height):issue='游戏窗口尺寸变化'
+            elif attempt.cursor_wait_timeout:issue='等待鼠标停止移动 10 秒超时，未继续'
             else:issue='点击时窗口或输入状态变化'
             break
         mode='后台' if bg else '前台'
