@@ -178,9 +178,13 @@ class Bridge:
         # capture updates last_frame, including while waiting for mouse idle.
         before=self.last_frame
         vine=self.vine_report is not None
+        coffee=self.coffee_click and not vine
         issue=''
         skip_retry=False
         recovering=False
+        def note(text):
+            if self.vine_report:self.vine_report(text)
+            else:core.log.info(text.replace('识别复核','点击复核'))
         def refreshed(switched=False):
             nonlocal issue,skip_retry,recovering
             if coffee_retry:
@@ -202,11 +206,11 @@ class Bridge:
             for delay in checks:
                 if delay==RECHECK_DELAY:
                     recovering=True
-                    self.vine_report(RECHECK_NOTE)
+                    note(RECHECK_NOTE)
                 if delay and self.stop.wait(delay):raise core.AbortRequested('事务已停止')
                 if self.check()!=bg:
                     attempt.switched=True
-                    issue='' if vine else '游戏前后台切换'
+                    issue='' if vine or coffee else '游戏前后台切换'
                     return False
                 try:after=self.raw()
                 except StaleFrame:
@@ -235,7 +239,7 @@ class Bridge:
                     if not (recovering or switched):return True
                     hits+=1
                     if hits>=2:
-                        self.vine_report(RESUME_NOTE)
+                        note(RESUME_NOTE)
                         return True
                     issue='等待第二帧核实'
                     continue
@@ -246,14 +250,14 @@ class Bridge:
         opts=dict(background=self.background,cursor_sync=self.cursor_sync or coffee_retry,
                   refresh=refreshed,coffee_retry=coffee_retry,
                   coffee_click=self.coffee_click,card_retry=bool(self.card_retry),vine_entry=move=='menu')
-        switching=vine and self.last_background is not None and self.last_background!=bg
+        switching=(vine or coffee) and self.last_background is not None and self.last_background!=bg
         notified=False
         while True:
             attempt=InputAttempt()
-            if vine or entry:opts['attempt']=attempt
+            if vine or entry or (coffee and not coffee_retry):opts['attempt']=attempt
             if switching:
                 if not notified:
-                    self.vine_report('识别复核 · 前后台切换，等待画面稳定后继续')
+                    note('识别复核 · 前后台切换，等待画面稳定后继续')
                     notified=True
                 if self.stop.wait(.15):raise core.AbortRequested('事务已停止')
                 bg=self.check()
@@ -305,14 +309,14 @@ class Bridge:
                 if self.stop.wait(.12):raise core.AbortRequested('事务已停止')
                 current=self.check()
             waited_for_focus=not self.background and self.last_background is True
-            if vine and (attempt.switched or current!=bg or waited_for_focus):
+            if (vine or coffee) and (attempt.switched or current!=bg or waited_for_focus):
                 if attempt.pressed:
                     # The backend released in finally. Let the caller check the
                     # result, even if focus changed before the release.
                     height,width=physical_shape(self.dims)
                     if w.GetClientRect(self.h)!=(0,0,width,height):
                         raise core.AbortRequested('游戏窗口尺寸变化，已停止事务')
-                    self.vine_report('识别复核 · 切窗前已按下，核对结果，不重复操作')
+                    note('识别复核 · 切窗前已按下，核对结果，不重复操作')
                     return
                 switching=True
                 continue

@@ -461,3 +461,19 @@ class FocusSwitch(WindowFixture):
         with self.assertRaisesRegex(core.AbortRequested,'游戏已切出'):
             self.b.click(self.point)
         self.b.stop.wait.assert_not_called()
+
+
+class CoffeeFocusSwitch(WindowFixture):
+    def setUp(self):
+        super().setUp()
+        self.b.vine_report=None
+        self.b.coffee_click=True
+
+    def test_foreground_switch_during_coffee_cursor_wait_resumes(self):
+        self.b.raw()
+        self.win.PostMessage.side_effect=lambda *args:self.focus(1)
+        with patch('coffee.core.log.info') as info:
+            self.b.click(self.point)
+        self.assertEqual(self.send.call_args_list,[call('click',False),call('click',True)])
+        self.assertEqual(self.buttons(),[])
+        self.assertTrue(any('前后台切换' in c.args[0] for c in info.call_args_list))

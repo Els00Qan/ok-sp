@@ -592,6 +592,17 @@ if __name__=='__main__':
     win.show()
     if '--daily' in sys.argv and '--test' not in sys.argv:
         QTimer.singleShot(2500,win.start_daily)
+    for arg in sys.argv:
+        if arg.startswith('--coffee-rounds=') and '--test' not in sys.argv:
+            win.rounds.setValue(int(arg.split('=',1)[1]))
+        if arg.startswith('--coffee-budget=') and '--test' not in sys.argv:
+            win.budget.setValue(int(arg.split('=',1)[1]))
+        if arg.startswith('--coffee-mode=') and '--test' not in sys.argv:
+            win.cafe_mode.setCurrentIndex(win.cafe_mode.findData(arg.split('=',1)[1]))
+    if '--coffee-claim' in sys.argv and '--test' not in sys.argv:
+        win.cafe_claim.setChecked(True)
+    if '--coffee' in sys.argv and '--test' not in sys.argv:
+        QTimer.singleShot(2500,win.toggle_coffee)
     if '--test' not in sys.argv:
         launcher_ui.choose_launcher(win,first=True)
         QTimer.singleShot(1600,win.updates.startup)
