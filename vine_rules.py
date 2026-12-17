@@ -39,14 +39,15 @@ class Rules:
                     ('encore' in self.informants and c[0] in 'JQK'))
             for _ in range(1+int(repeat)):
                 chips+=POINTS[c[0]]
-                if 'heir' in self.informants and not mark:
-                    chips+=3
-                    mult+=2
                 if SUIT_BONUS[c[1]] in self.informants:mult+=3
                 if 'even_mult' in self.informants and c[0] in '2468T':mult+=4
                 if 'debut' in self.informants and c[0] in 'JQK':mult+=6
                 if mark=='quill':mult+=4
                 if mark=='gift':mult*=2
+            # 储君之冠 counts unmarked cards, not each extra scoring trigger.
+            if 'heir' in self.informants and not mark:
+                chips+=3
+                mult+=2
         # Slots can be moved. Apply effects in the order seen on screen.
         for effect in self.informants:
             if effect=='crown' and name in ('三方','三二互证','四家族'):chips+=80
@@ -348,7 +349,12 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
     if plays>1:
         if strong:return replace(top,reason='已有高分牌型')
         # Keep the last redraw for a difficult finish. Avoid breaking spare's +15.
-        if discards==1 or (discards==2 and 'spare' in rules.informants):
+        if discards==2 and 'spare' in rules.informants:
+            return replace(top,reason='保留弃牌次数，先拿分')
+        # Saving the final redraw only helps when repeating the current best
+        # hand can still reach the target. If even that is short, spend the
+        # redraw now while there are still plays left to use the new hand.
+        if discards==1 and top.score*plays>=needed:
             return replace(top,reason='保留弃牌次数，先拿分')
         if draws and (strategy=='flush' or len(draws[0].picks)==len(cards)-4
                       or top.name=='散证' or top.score<=180):

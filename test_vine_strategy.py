@@ -116,6 +116,22 @@ class QuickStrategy(TestCase):
         self.assertEqual(self.decide(repeated,effects=('alliance',)).name,'同族')
         self.assertEqual(self.decide('AY KR QY JR TY 2B 5G 7G',effects=('alliance',)).name,'族中秘闻')
 
+    def test_heir_bonus_counts_each_unmarked_card_once_on_even_retrigger(self):
+        rules=Rules(informants=('heir','even','even_mult'))
+        self.assertEqual(rules.score('连环','6G 5Y 4R 3G 2B'.split()),3306)
+        self.assertEqual(rules.score('连环','QY JG TR 9B 8R'.split()),3600)
+        self.assertEqual(rules.score('散证',['8G']),319)
+        self.assertEqual(rules.score('散证',['6G']),275)
+
+    def test_last_redraw_is_spent_when_keeping_it_cannot_reach_the_target(self):
+        hand='2Y 5Y 9Y KY 3B 7R JG 4G'.split()
+        move=plan(hand,Rules(discards=1),15000,4,1,strategy='flush',seen=hand)[1]
+        self.assertEqual((move.name,move.picks,move.reason),
+                         ('弃牌',(4,5,6,7),'留4张月牙，追同族'))
+        # Repeating the current best hand can reach 80, so keep the redraw.
+        move=plan(hand,Rules(discards=1),80,4,1,strategy='flush',seen=hand)[1]
+        self.assertEqual((move.name,move.reason),('散证','保留弃牌次数，先拿分'))
+
     def test_paired_forecast_is_repeatable_and_never_selects_absent_cards(self):
         hand='AY AR QB QG 9G 7B 6Y 4G'
         move=self.decide(hand,1200,plays=2,effects=('pair_mult',))
