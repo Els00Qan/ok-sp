@@ -36,7 +36,7 @@ class CoffeeTiming(TestCase):
             send=mock('send',side_effect=lambda k,up:event('up' if up else 'down'))
             method=actions.background_input if bg else actions.perform
             result=method(1,'click',Seen('事务','click',(800,800)),
-                          dict(background=True,coffee_click=coffee_click),
+                          dict(background=True,coffee_click=coffee_click,cursor_sync=False),
                           lambda:elapsed<stop_at,(720,1280))
             if bg:
                 move.assert_not_called()
@@ -74,7 +74,7 @@ class CoffeeTiming(TestCase):
              patch('actions.win32process.GetWindowThreadProcessId',return_value=(1,2)), \
              patch('actions.is_game',return_value=True),patch('actions.down',return_value=False), \
              patch('actions.win32api.SetCursorPos') as move,patch('actions.time.sleep') as sleep:
-            b=coffee.Bridge(1,Mock(baseline=(2560,1440)),Mock(),True,Mock())
+            b=coffee.Bridge(1,Mock(baseline=(2560,1440)),Mock(),True,Mock(),cursor_sync=False)
             b.check=b.valid=Mock(return_value=True)
             b.dims=(1440,2560)
             b.coffee_click=True

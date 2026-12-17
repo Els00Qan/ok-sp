@@ -29,12 +29,12 @@ def stop_requested(stop):
 
 
 class Bridge:
-    def __init__(self,h,config,stop,background,preview):
+    def __init__(self,h,config,stop,background,preview,cursor_sync=True):
         self.h=h
         self.config=config
         self.stop=stop
         self.background=background
-        self.cursor_sync=False
+        self.cursor_sync=cursor_sync
         self.cam=Capture()
         self.preview=preview
         self.next_preview=0
@@ -375,12 +375,12 @@ class Coffee(QObject):
         self.stop=threading.Event()
         self.thread=None
 
-    def start(self,background,plan=None):
+    def start(self,background,plan=None,cursor_sync=True):
         self.stop.clear()
-        self.thread=threading.Thread(target=self.run,args=(background,plan),name='Coffee',daemon=True)
+        self.thread=threading.Thread(target=self.run,args=(background,plan,cursor_sync),name='Coffee',daemon=True)
         self.thread.start()
 
-    def run(self,background,plan=None):
+    def run(self,background,plan=None,cursor_sync=True):
         pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
         bridge=None
         handler=CoffeeLog(self.event.emit)
@@ -402,7 +402,10 @@ class Coffee(QObject):
                     if self.stop.wait(.05):raise core.AbortRequested('事务已停止')
                     if w.GetForegroundWindow()==h:break
             cfg=core.load_config(CONFIG)
-            bridge=Bridge(h,cfg,self.stop,background,self.preview.emit)
+            # Coffee and race plans carry no cursor flag, so they follow the
+            # global setting. Vine passes its own value through the plan.
+            sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
+            bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync)
             if isinstance(plan,VinePlan):
                 message=Vine(bridge,self.event.emit,plan,Vision()).run()
                 return

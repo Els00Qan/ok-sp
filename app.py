@@ -50,7 +50,7 @@ class Panel(Shell):
         self.prev={}
         self.cfgpath=CONFIG/'settings-standard.json'
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
-                 check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,vine_restore=True,
+                 check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy='smart',cafe_entry_restore=False)
         legacy=False
@@ -58,6 +58,9 @@ class Panel(Shell):
             data=json.loads(self.cfgpath.read_text(encoding='utf8'))
             legacy=isinstance(data,dict) and 'launcher_path' in data and 'launcher_setup_done' not in data
             cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
+            if 'cursor_sync' not in data and isinstance(data.get('vine_restore'),bool):
+                # The old per-feature switch was the only cursor control.
+                cfg['cursor_sync']=data['vine_restore']
             if 'daily_rewards' not in data:
                 # Preserve an explicit opt-out when consolidating older reward choices.
                 cfg['daily_rewards']=all(data.get(k,True) is True for k in ('daily_stages','daily_gifts','daily_pass'))
@@ -166,7 +169,8 @@ class Panel(Shell):
         if self.entering:return
         cfg=self.worker.edition_config(DEFAULTS)
         cfg.update({k:v.isChecked() for k,v in self.buttons.items()})
-        cfg.update(capture_preference=self.capture_preference,show_marks=self.show_marks,hotel=self.hotel_active)
+        cfg.update(capture_preference=self.capture_preference,show_marks=self.show_marks,hotel=self.hotel_active,
+                   cursor_sync=self.cursor_sync)
         cfg['combat_background']=cfg['background']
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
@@ -210,9 +214,10 @@ class Panel(Shell):
                  daily_rewards=self.daily_rewards.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
+                 cursor_sync=self.cursor_sync,
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
-                 vine_auto_enter=self.vine_enter.isChecked(),vine_restore=self.vine_cursor.isChecked(),
+                 vine_auto_enter=self.vine_enter.isChecked(),
                  cafe_entry_restore=self.cafe_entry_restore.isChecked(),
                  daily_budget=self.daily_budget_preference)
         cfg.pop('combat_background',None)
@@ -288,7 +293,7 @@ class Panel(Shell):
                            auto_combat=self.daily_auto_combat.isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
-                           dodge_ms=self.delay.value())
+                           dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync)
         except ValueError as exc:
             self.entry_note(str(exc))
             return
@@ -395,7 +400,7 @@ class Panel(Shell):
             return
         job=VinePlan(rounds=rounds,strategy=self.vine_strategy.currentData(),
                      shop=not advice,claim=paid,advice=advice,
-                     cursor_sync=self.vine_cursor.isChecked() and not advice,
+                     cursor_sync=self.cursor_sync and not advice,
                      advance=self.vine_mode.currentData()=='advance' and not advice,
                      retry_loss=self.vine_retry.isChecked(),
                      auto_enter=self.vine_enter.isChecked() and not advice,
@@ -403,7 +408,7 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.hotel_go,self.monthly_prompt,self.vine_restore,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
+        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
         return items
 
     def toggle_coffee(self,*,race=None,vine=None):
@@ -452,7 +457,7 @@ class Panel(Shell):
                       retry_cursor=self.cafe_entry_restore.isChecked())
             fee=f'体力上限 {budget} 点' if budget else '不领取奖励'
             self.note(f'{self.cafe_mode.currentText()} · 最多 {plan.rounds} 局 · {fee}')
-        self.coffee.start(self.buttons["background"].isChecked(),plan)
+        self.coffee.start(self.buttons["background"].isChecked(),plan,self.cursor_sync)
 
     def coffee_note(self,text):
         self.note(text)

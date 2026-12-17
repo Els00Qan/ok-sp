@@ -12,7 +12,8 @@ from screen import u, w, is_game
 DEFAULTS=dict(background=True, talk=True, skip=False,
               auto_combat=False, combat_background=True, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
-              hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100)
+              hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100,
+              cursor_sync=True)
 class Gate:
     def __init__(self):
         self.last=None
@@ -350,7 +351,12 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
         if guarded:attempt.cursor_busy='鼠标移动' if moved else '按键占用'
         return False
     quiet=.100 if coffee_retry else .030
-    while safe():
+    # Bounded attempts. A game that keeps pulling the cursor back to the centre
+    # would otherwise spin here forever with no sleep, which looks like the
+    # assistant and the game fighting over the mouse. Guarded callers already
+    # retry with their own deadline, so they get a single attempt here.
+    for attempt_no in range(1 if guarded else 3):
+        if not safe():return False
         old=w.GetCursorPos()
         time.sleep(quiet)
         # If the user is active, require a longer quiet period before retrying.
@@ -385,8 +391,41 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             time.sleep(COFFEE_SETTLE if coffee_retry else .020)
             return safe()
         finally:
+            # Never pull the cursor back out from under the user. A game that
+            # grabbed it is handled by the bounded retry, not by a wait here.
             if w.GetCursorPos()==goal and idle():win32api.SetCursorPos(old)
     return False
+
+
+def cursor_click(h,x,y,pos,safe,target_exists,attempt=None):
+    """Move the real cursor, click through window messages, then put it back.
+
+    Unreal reads the real cursor for UMG buttons, so a plain WM_LBUTTONDOWN
+    misses them. This follows ok-script's GenshinInteraction.do_click: one
+    SetCursorPos, one WM_MOUSEMOVE, DOWN/UP, then restore. There is no idle
+    wait and no retry loop, so a game that keeps pulling the cursor back can
+    never trap the caller here.
+    """
+    if not safe():return False
+    old=w.GetCursorPos()
+    goal=w.ClientToScreen(h,(x,y))
+    try:
+        win32api.SetCursorPos(goal)
+        time.sleep(.001)
+        if not safe():return False
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
+        time.sleep(.025)
+        if not safe():return False
+        w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+        try:
+            if attempt is not None:attempt.pressed=True
+            time.sleep(.020)
+        finally:
+            if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
+        time.sleep(.020)
+        return safe()
+    finally:
+        win32api.SetCursorPos(old)
 
 
 def background_input(h, move, seen, cfg, allowed, shape):
@@ -471,9 +510,15 @@ def background_input(h, move, seen, cfg, allowed, shape):
             # window or direct physical clicks to the desktop.
             w.PostMessage(h,wc.WM_ACTIVATE,wc.WA_ACTIVE,0)
             if not safe():return False
-            if cfg.get('cursor_sync'):
-                return cursor_message(h,x,y,pos,safe,target_exists,cfg.get('refresh'),
-                                      cfg.get('card_retry',False),attempt,coffee_retry=cfg.get('coffee_retry',False))
+            # Unreal reads the real cursor for UMG buttons, so a message-only
+            # click misses cards, buttons and menus. Verified retries keep the
+            # guarded path that re-reads the screen before pressing.
+            if cfg.get('cursor_sync',True):
+                if cfg.get('refresh') or cfg.get('card_retry') or cfg.get('coffee_retry'):
+                    return cursor_message(h,x,y,pos,safe,target_exists,cfg.get('refresh'),
+                                          cfg.get('card_retry',False),attempt,
+                                          coffee_retry=cfg.get('coffee_retry',False))
+                return cursor_click(h,x,y,pos,safe,target_exists,attempt)
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
             time.sleep(COFFEE_SETTLE if cfg.get('coffee_click') else .065 if cfg.get('card_retry') else .035)
     else:
