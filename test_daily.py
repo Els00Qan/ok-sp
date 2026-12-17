@@ -119,6 +119,23 @@ class DailyTakeover(unittest.TestCase):
         fg.assert_called_once()
         bg.assert_not_called()
 
+    def test_background_click_reclaims_foreground_before_claiming_estate(self):
+        r=self.route(budget=210)
+        r.h=1
+        r.stamp=0
+        r.shape=(720,1280)
+        r.wait=Mock()
+        foreground={'window':2}
+        with patch('daily.w.GetForegroundWindow',side_effect=lambda:foreground['window']), \
+             patch('daily.focus',side_effect=lambda h:foreground.__setitem__('window',h)) as focus, \
+             patch('daily.clock',return_value=0), \
+             patch('daily.perform') as fg,patch('daily.background_input') as bg:
+            fg.return_value=True
+            Route.send(r,'click',(237,76),.38)
+        focus.assert_called_once_with(1)
+        fg.assert_called_once()
+        bg.assert_not_called()
+
     def test_setup_esc_returns_directly_or_through_menu(self):
         from test_defense import settings,exit_frame
         for via_menu in (True,False):

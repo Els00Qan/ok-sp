@@ -265,7 +265,7 @@ class Route:
         seen=Seen('每日任务',move,tuple(2*v for v in point))
         if foreground and not self.valid(False):raise RuntimeError('历练 · 游戏已离开前台，已取消鼠标点击')
         if (not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
-                and move in ('turn_left','turn_right','walk','near')):
+                and move in ('turn_left','turn_right','walk','near','click','F')):
             # Camera and movement messages are ignored while the game is in the
             # background. Reclaim the game window before navigating; otherwise
             # a turn loop can spin without changing the HUD marker position.
