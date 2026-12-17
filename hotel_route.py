@@ -11,6 +11,12 @@ with np.load(Path(__file__).with_suffix('.npz'),allow_pickle=False) as archive:
 
 PREFIX='希尔伯特旅馆 · '
 DOORS={'normal':'普通战斗','hard':'困难战斗','final':'首领战斗','supply':'补给商店','event':'随机事件'}
+# Route waits have no outer deadline. Turn a long wait into a manual prompt
+# instead of polling silently forever. Before giving up on the selected-card
+# state, retry the known confirm button a bounded number of times: lit() can
+# miss an enabled button on a darker background.
+WAIT_TIMEOUT=3.
+CONFIRM_RETRIES=2
 
 
 def match(g,key,dx=0,dy=0):
@@ -114,6 +120,10 @@ class Route:
         self.team='open'
         self.ack=False
         self.card=self.card_stage=''
+        self.now=0.
+        self.waiting=''
+        self.wait_since=0.
+        self.confirm_retries=0
         self.in_menu=False
         self.click_ms=100
         self.until=0.
@@ -124,6 +134,8 @@ class Route:
     def interrupt(self):
         self.last=None
         self.pending=None
+        self.waiting=''
+        self.confirm_retries=0
         self.cross_until=0.
         self.recover_at=0.
         self.back_steps=0
@@ -141,6 +153,11 @@ class Route:
 
     def wait(self,label):
         self.last=None
+        if label!=self.waiting:
+            self.waiting=label
+            self.wait_since=self.now
+        if self.now-self.wait_since>=WAIT_TIMEOUT and '请手动' not in label:
+            return Seen(PREFIX+label+' · 已停滞，请手动处理')
         return Seen(PREFIX+label)
 
     def propose(self,name,label,point,move='click'):
@@ -217,15 +234,18 @@ class Route:
         return self.propose(kind,'走向'+label,(x,y),'walk')
 
     def observe(self,img,g,stage,now):
+        self.now=now
         self.pending=None
         self.in_menu=stage in ('cards','gift')
         if stage in ('approach','start','lobby','doors','buy'):
             self.card=self.card_stage=''
+            self.confirm_retries=0
         # Elite encounters can award both pages without returning to the room.
         if stage in ('cards','gift') and stage!=self.card_stage:
             self.card_stage=stage
             self.card=''
             self.last=None
+            self.confirm_retries=0
         if stage in ('approach','start','buy','cards','gift','result'):
             self.reset_door()
         if stage!='doors':
@@ -250,7 +270,14 @@ class Route:
             if not self.card:
                 return self.propose('pick','选择首张'+('礼宾卡' if stage=='gift' else '催化剂'),(340,216),
                                     'hotel_card' if stage=='gift' else 'click')
-            return self.wait('等待选卡确认按钮点亮')
+            label='等待选卡确认按钮点亮'
+            if self.waiting==label and now-self.wait_since>=WAIT_TIMEOUT:
+                if self.confirm_retries<CONFIRM_RETRIES:
+                    return self.propose('confirm_retry',
+                                        f'补点确认当前选卡（{self.confirm_retries+1}/{CONFIRM_RETRIES}）',
+                                        (1146,660))
+                return Seen(PREFIX+label+' · 已停滞，请手动处理')
+            return self.wait(label)
         if stage=='doors':return self.navigate(img,g,now)
         self.last=None
         return None
@@ -261,7 +288,10 @@ class Route:
         if name=='preset':self.team='list'
         elif name=='apply':self.team='applied'
         elif name=='register':self.team='entered'
-        elif name=='pick':self.card='picked'
+        elif name=='pick':
+            self.card='picked'
+            self.confirm_retries=0
+        elif name=='confirm_retry':self.confirm_retries+=1
         elif name=='confirm':self.card='done'
         elif name=='recast':self.card='recast'
         else:
@@ -280,5 +310,6 @@ class Route:
                     self.approaching=True
                     if point[1]<168:self.cross_until=now+.85
         self.last=self.pending=None
+        self.waiting=''
         self.until=now+(max(40,min(400,self.click_ms))/1000 if move in ('click','hotel_card') else .10)
         return True

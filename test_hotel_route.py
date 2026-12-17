@@ -168,6 +168,54 @@ class TestRoute(unittest.TestCase):
             for t in (.12,.16,.6,.9):
                 self.assertFalse(route.observe(img,g,'cards',t).action)
 
+    def test_route_wait_turns_into_manual_prompt(self):
+        g=draw()
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        first=self.route.observe(img,g,'cards',0)
+        self.assertIn('等待三选一界面',first.label)
+        self.assertNotIn('已停滞',first.label)
+        self.assertNotIn('已停滞',self.route.observe(img,g,'cards',2.9).label)
+        late=self.route.observe(img,g,'cards',3.0)
+        self.assertIn('已停滞，请手动处理',late.label)
+        self.assertFalse(late.action)
+        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',4.0).label)
+
+    def test_recast_wait_also_times_out(self):
+        g=draw('recast','recast_hint')
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        self.assertIn('等待重塑结束',self.route.observe(img,g,'cards',0).label)
+        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',3.0).label)
+
+    def test_selected_card_retries_confirm_then_stops(self):
+        g=draw('one','two','three')
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        route=Route()
+        self.assertFalse(route.observe(img,g,'cards',0).action)
+        pick=route.observe(img,g,'cards',.04)
+        self.assertEqual(pick.action,'click')
+        route.record(pick.action,.04)
+        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',.2).label)
+        self.assertNotIn('已停滞',route.observe(img,g,'cards',3.19).label)
+        retry1=route.observe(img,g,'cards',3.2)
+        self.assertFalse(retry1.action)
+        self.assertIn('核对补点确认当前选卡',retry1.label)
+        retry1=route.observe(img,g,'cards',3.24)
+        self.assertEqual((retry1.action,retry1.point),('click',(2292,1320)))
+        route.record(retry1.action,3.24)
+        self.assertEqual(route.confirm_retries,1)
+        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',3.4).label)
+        self.assertFalse(route.observe(img,g,'cards',6.41).action)
+        retry2=route.observe(img,g,'cards',6.44)
+        self.assertEqual((retry2.action,retry2.point),('click',(2292,1320)))
+        route.record(retry2.action,6.44)
+        self.assertEqual(route.confirm_retries,2)
+        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',6.6).label)
+        self.assertNotIn('已停滞',route.observe(img,g,'cards',9.5).label)
+        stopped=route.observe(img,g,'cards',9.61)
+        self.assertIn('已停滞，请手动处理',stopped.label)
+        self.assertFalse(stopped.action)
+        self.assertIn('已停滞，请手动处理',route.observe(img,g,'cards',12.0).label)
+
     def test_room_transition_and_focus(self):
         with patch('hotel_route.doorway',return_value=('event',640,86)) as marker:
             g=draw('floor6')
