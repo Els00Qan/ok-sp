@@ -8,7 +8,8 @@ from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
 from affairs import Affairs,CafeBot,CoffeeInputBusy
 from race import Race,RacePlan
-from vine import Vine,VinePlan,delayed_click_check,RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE
+from vine import (Vine,VinePlan,ResumablePageChange,delayed_click_check,
+                  RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE)
 from spcoffee import coffee_bot as core
 from PySide6.QtCore import QObject,Signal
 import pythoncom
@@ -325,6 +326,12 @@ class Bridge:
         mode='后台' if bg else '前台'
         issue=issue or '窗口或输入状态变化'
         detail=f'{mode}点击暂停 · {issue} · 位置 {pixel} · 等待 {time.monotonic()-since:.2f} 秒'
+        if vine and not attempt.pressed and issue.startswith('页面变化'):
+            # A user's accidental click can move to a recognized game page
+            # while we were waiting to click. Only the Vine state loop knows
+            # how to verify and continue from that page, and this attempt did
+            # not press, so let it re-read instead of ending the task.
+            raise ResumablePageChange(detail)
         raise core.AbortRequested(detail)
 
     def key_down(self,key):

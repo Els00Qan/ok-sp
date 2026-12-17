@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from test_vine_entry import canvas, paste
-from vine import Vine, VinePlan, core, stage, gray, same_round_prompt, same_shop_next, delayed_click_check
+from vine import (Vine, VinePlan, ResumablePageChange, core, stage, gray,
+                  same_round_prompt, same_shop_next, delayed_click_check)
 from vine_vision import BANK, lifted, positions, informants
 
 
@@ -77,6 +78,30 @@ class ExchangeGuideTests(TestCase):
         b.run()
         self.assertEqual(b.clicks,[(468,659),(640,673),(467,659)])
         self.assertEqual((b.started,b.done,b.spent),(1,1,0))
+
+    def test_page_changed_before_click_reenters_state_loop(self):
+        loss=screen('loss','loss_info','loss_continue')
+
+        class RecoveryRun(Run):
+            def __init__(self,*screens,**options):
+                super().__init__(*screens,**options)
+                self.raised=False
+
+            def click(self,x,y,delay=.19):
+                if (x,y)==(639,647) and not self.raised:
+                    self.raised=True
+                    self.frames[0]=loss
+                    raise ResumablePageChange(
+                        '前台点击暂停 · 页面变化（rules → loss） · 位置 (1278,1294) · 等待 0.40 秒')
+                return super().click(x,y,delay)
+
+        b=RecoveryRun(screen('board','rules'))
+        with patch('vine.levels',return_value={}):
+            message=b.run()
+        self.assertEqual(b.clicks,[])
+        self.assertIn('竞秘失败',message)
+        self.assertEqual((b.started,b.done),(1,0))
+        self.assertTrue(any('重新识别当前画面后继续' in note for note in b.log))
 
     def test_no_click_for_unrelated_dialog_disabled_or_ambiguous_button(self):
         disabled=self.guide.copy()

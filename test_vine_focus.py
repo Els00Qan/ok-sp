@@ -6,6 +6,7 @@ from unittest.mock import Mock, call, patch
 import win32con as wc
 
 from coffee import Bridge, core
+from vine import ResumablePageChange
 from test_vine_takeover import screen
 
 
@@ -367,11 +368,11 @@ class FocusSwitch(WindowFixture):
         self.assertEqual(self.send.call_args_list,[call('click',False),call('click',True)])
         self.assertEqual(self.b.cam.grab.call_count,3)
 
-    def test_changed_page_blocks_send_after_switch(self):
+    def test_changed_page_blocks_send_and_hands_back_to_vine_loop(self):
         self.b.raw()
         self.focus(1)
         self.b.cam.grab.return_value=screen('begin','foe')
-        with self.assertRaisesRegex(core.AbortRequested,'页面变化'):
+        with self.assertRaisesRegex(ResumablePageChange,'页面变化'):
             self.b.click(self.point)
         self.move.assert_not_called()
         self.send.assert_not_called()

@@ -414,6 +414,14 @@ class FrameTimeout(core.BotError):
     """No stable match, distinct from a stop request or an input failure."""
 
 
+class ResumablePageChange(core.BotError):
+    """A click was blocked because an accidental touch changed the page.
+
+    Vine's state loop can re-read the new screen and continue. No click was
+    sent by this attempt, so it is safe to resume from the recognized page.
+    """
+
+
 class Vine:
     def __init__(self,bridge,report,options,reader):
         self.b=bridge
@@ -989,166 +997,171 @@ class Vine:
             if settling_final:reason='已点结算，未等到通关统计、奖励或选关页，不重复点击'
             timeout=45 if last in ('map','start','retry','loading') else 30 if settling_final or last=='table' else 15
             s,img=self.wait(ready,reason,timeout)
-            if self.opt.advice and s!='table':return '请在牌桌发完 8 张牌后使用提示'
-            if s=='loading':
-                self.report('正在加载红藤秘弈 · 等待牌局画面')
-                last=s
-                continue
-            if s in SIDE_PAGES:
-                require(entry and s not in dismissed,'未能关闭红藤漫游页面，未重复点击')
-                label,x,y=SIDE_PAGES[s]
-                self.report(f'关闭{label} · 返回角色选择')
-                require(stage(gray(self.sample()))==s,'红藤漫游页面已变化，未点击')
-                self.click(x,y,.45)
-                dismissed.add(s)
-                last=s
-                continue
-            if s in PATH or s=='venue':
-                require(entry and not last,'已离开本次牌局，不会重新进场')
-                if not self.opt.auto_enter:
-                    return '自动进入牌桌已关闭，请从角色、关卡或牌桌开始'
-                reach_table(self,s)
-                last='venue'
-                continue
-            returned=settling_final and s in ('start','hero')
-            if returned:
-                self.done+=1
-                self.report('结算已返回选关，未操作体力奖励')
-                if limit is not None and self.started>=limit:return self.summary('已达到开局次数')
-            if self.opt.auto_shares and s in ('start','hero'):
-                money=balance(self.v,img,menu=True)
-                require(money is not None,'未核实空闲行程余额，未开局')
-                reason=self.budget_stop(money)
-                if reason:return self.summary(reason)
-            if self.opt.advance and entry and s in ('start','hero'):
-                if not start_next(self,s,stage,selected_difficulty):
-                    return self.summary('没有后续已解锁角色')
-                entry=False
-                last='start'
-                continue
-            if s in ('receipt','skipped','loss_receipt'):
-                require(entry and last in ('','loading'),'结算状态与本局不符，未重试或领取')
-                reason=self.resume_result(s,img)
-                if reason:return self.summary(reason)
-                entry=False
-                last='retry'
-                continue
-            if not playing and s in ROUND_STAGES:
-                if entry and not self.opt.advice:
-                    self.report(f'中途接手 · {ROUND_STAGES[s]} · 当前局计入本次计划')
-                    self.read_levels=s not in ('rules','final_choice','victory','claim','loss','lost_options','skip_pending')
-                entry=False
-                require(limit is None or self.started<limit,'开局次数已用完')
-                self.rhythm_runs=0
-                self.upgrades=0
-                self.seen.clear()
-                self.played.clear()
-                self.report(f'红藤打法 · {STRATEGIES[self.opt.strategy]}')
-                self.started+=1
-                playing=True
-                if self.opt.until_empty:
-                    steps=230
-                    self.b.deadline=time.monotonic()+1200
-                    self.report(f'第 {self.started} 局 · 已消耗 {self.spent} 点 · 空闲行程不足 5 点时暂停')
-                elif self.opt.budget:
-                    self.report(f'第 {self.started} 局 · 剩余体力预算 {self.opt.budget-self.spent} 点')
-                else:self.report(f'开局 {self.started}/{limit} · 已通关 {self.done} 次')
-            if last=='retry' and s in ('start','hero'):
-                self.same_difficulty(s)
-                last='start'
-                continue
-            if returned:
-                if self.opt.advance:
+            try:
+                if self.opt.advice and s!='table':return '请在牌桌发完 8 张牌后使用提示'
+                if s=='loading':
+                    self.report('正在加载红藤秘弈 · 等待牌局画面')
+                    last=s
+                    continue
+                if s in SIDE_PAGES:
+                    require(entry and s not in dismissed,'未能关闭红藤漫游页面，未重复点击')
+                    label,x,y=SIDE_PAGES[s]
+                    self.report(f'关闭{label} · 返回角色选择')
+                    require(stage(gray(self.sample()))==s,'红藤漫游页面已变化，未点击')
+                    self.click(x,y,.45)
+                    dismissed.add(s)
+                    last=s
+                    continue
+                if s in PATH or s=='venue':
+                    require(entry and not last,'已离开本次牌局，不会重新进场')
+                    if not self.opt.auto_enter:
+                        return '自动进入牌桌已关闭，请从角色、关卡或牌桌开始'
+                    reach_table(self,s)
+                    last='venue'
+                    continue
+                returned=settling_final and s in ('start','hero')
+                if returned:
+                    self.done+=1
+                    self.report('结算已返回选关，未操作体力奖励')
+                    if limit is not None and self.started>=limit:return self.summary('已达到开局次数')
+                if self.opt.auto_shares and s in ('start','hero'):
+                    money=balance(self.v,img,menu=True)
+                    require(money is not None,'未核实空闲行程余额，未开局')
+                    reason=self.budget_stop(money)
+                    if reason:return self.summary(reason)
+                if self.opt.advance and entry and s in ('start','hero'):
                     if not start_next(self,s,stage,selected_difficulty):
                         return self.summary('没有后续已解锁角色')
-                else:self.same_difficulty(s)
-            elif s in nav:
-                require(entry,'已离开当前挑战，不会切换难度')
-                self.report({'hero':'当前角色 · 打开关卡选择','start':'开始当前选中难度'}[s])
-                if s=='hero':
-                    self.pause(.38)
-                    require(character_page(gray(self.sample())),'角色页变化，未点击挑战')
-                if s=='start':
-                    self.difficulty=selected_difficulty(gray(img))
-                    who=actor(self.v,img,gray(img),False)
-                    if who and self.difficulty is not None:self.current_level=(who,self.difficulty)
-                self.click(*nav[s],.45)
-                if s=='start':entry=False
-            elif s=='final_choice':
-                point,_=self.wait(lambda a,g:settlement_target(self.v,a,g),
-                                  '未核实末回合、结算和红藤尽头按钮，未点击',8)
-                self.report('识别复核 · 末回合通过，选择左侧「结算」，等待奖励或选关')
-                self.click(*point,.45)
-                settling_final=True
-            elif s in ('begin','interlude','win'):
-                current=gray(self.sample())
-                if stage(current)=='final_choice':continue
-                require(same_round_prompt(gray(img),current),'回合画面已变化，未点击')
-                self.click(640,646,.45)
-            elif s=='shop':
-                self.shop(img)
-            elif s in OVERLAYS:
-                require(stage(gray(self.sample()))==s,'牌桌弹窗变化，未操作')
-                # Cancel the unfinished target or dismiss just the tooltip.
-                # Do not consume, sell or confirm a seal on the user's behalf.
-                if s=='stamp_target':self.click(471,659,.35)
-                else:self.click(700,347,.35)
-                self.wait(lambda a,g:stage(g)=='table','未返回牌桌，请手动关闭详情页')
-            elif s=='table':
-                if not self.opt.advice and lifted(gray(img)):
-                    img=self.clear_selection(img)
-                self.play(img)
-                if self.opt.advice:return '仅提示 · 已在事务记录显示建议'
-            elif s=='rules':
-                self.levels=levels(self.v,img)
-                self.read_levels=False
-                require(stage(gray(self.sample()))=='rules','牌型表已关闭，未点击')
-                self.click(639,647,.3)
-            elif s=='victory':
-                self.wait(lambda a,g:stage(g)=='victory','通关统计已变化，未点击')
-                self.report('竞秘成功 · 查看奖励选项')
-                self.click(640,666,.45)
-            elif s in ('loss','lost_options'):
-                import re
-                words=self.v.words(img,465,200,830,310,.76,3)
-                progress=next((m[0] for t,_,_ in words if (m:=re.search(r'[1-9][0-9]?/[1-9][0-9]?',t))),None)
-                where=f' · 回合 {progress}' if progress else ''
-                if self.opt.auto_shares:
-                    require(not self.spent or self.round>0,'未确认新一局出牌，不重复领取')
-                    self.report(f'竞秘失败{where} · 核对可领份数')
-                    self.defeat_options(s)
-                    reason=self.budget_stop(self.settlement(failed=True))
-                    if reason or not self.opt.retry_loss:
-                        return self.summary(reason or '失败后已领取，未开启重试')
-                else:
-                    self.report(f'竞秘失败{where} · 本局计入开局次数')
-                    if not self.opt.retry_loss or self.started>=limit:
-                        return self.summary(f'竞秘失败{where}，保留结算页')
-                    self.defeat_options(s)
-                self.retry_defeat(self.opt.auto_shares)
-            elif s in ('claim','skip_pending'):
-                require(not (self.done or self.spent) or self.round>0,'未确认新一局出牌，已停止重复结算')
-                if s=='skip_pending':
-                    require(not self.opt.claim,'正在确认跳过奖励，与领奖设置冲突，请手动处理')
-                    money=None
-                else:money=self.settlement()
-                self.done+=1
-                reason=self.budget_stop(money) if self.opt.auto_shares else ''
-                if reason and self.opt.until_empty:return self.summary(reason)
-                again=(limit is None or self.started<limit) and not reason
-                if self.after_result(again) is False:return self.summary('没有后续已解锁角色')
-                if not again:return self.summary(reason or '已达到开局次数')
-            else:raise core.BotError('不在可开始的牌局中，已停止')
-            if returned or s in ('claim','skip_pending','loss','lost_options'):
-                settling_final=False
-                playing=False
-                entry=False
-                self.owned.clear()
-                self.levels.clear()
-                self.marks={}
-                self.round=0
-                self.last_play=None
-                self.read_levels=False
-                s='start' if returned else 'retry'
-            last=s
+                    entry=False
+                    last='start'
+                    continue
+                if s in ('receipt','skipped','loss_receipt'):
+                    require(entry and last in ('','loading'),'结算状态与本局不符，未重试或领取')
+                    reason=self.resume_result(s,img)
+                    if reason:return self.summary(reason)
+                    entry=False
+                    last='retry'
+                    continue
+                if not playing and s in ROUND_STAGES:
+                    if entry and not self.opt.advice:
+                        self.report(f'中途接手 · {ROUND_STAGES[s]} · 当前局计入本次计划')
+                        self.read_levels=s not in ('rules','final_choice','victory','claim','loss','lost_options','skip_pending')
+                    entry=False
+                    require(limit is None or self.started<limit,'开局次数已用完')
+                    self.rhythm_runs=0
+                    self.upgrades=0
+                    self.seen.clear()
+                    self.played.clear()
+                    self.report(f'红藤打法 · {STRATEGIES[self.opt.strategy]}')
+                    self.started+=1
+                    playing=True
+                    if self.opt.until_empty:
+                        steps=230
+                        self.b.deadline=time.monotonic()+1200
+                        self.report(f'第 {self.started} 局 · 已消耗 {self.spent} 点 · 空闲行程不足 5 点时暂停')
+                    elif self.opt.budget:
+                        self.report(f'第 {self.started} 局 · 剩余体力预算 {self.opt.budget-self.spent} 点')
+                    else:self.report(f'开局 {self.started}/{limit} · 已通关 {self.done} 次')
+                if last=='retry' and s in ('start','hero'):
+                    self.same_difficulty(s)
+                    last='start'
+                    continue
+                if returned:
+                    if self.opt.advance:
+                        if not start_next(self,s,stage,selected_difficulty):
+                            return self.summary('没有后续已解锁角色')
+                    else:self.same_difficulty(s)
+                elif s in nav:
+                    require(entry,'已离开当前挑战，不会切换难度')
+                    self.report({'hero':'当前角色 · 打开关卡选择','start':'开始当前选中难度'}[s])
+                    if s=='hero':
+                        self.pause(.38)
+                        require(character_page(gray(self.sample())),'角色页变化，未点击挑战')
+                    if s=='start':
+                        self.difficulty=selected_difficulty(gray(img))
+                        who=actor(self.v,img,gray(img),False)
+                        if who and self.difficulty is not None:self.current_level=(who,self.difficulty)
+                    self.click(*nav[s],.45)
+                    if s=='start':entry=False
+                elif s=='final_choice':
+                    point,_=self.wait(lambda a,g:settlement_target(self.v,a,g),
+                                      '未核实末回合、结算和红藤尽头按钮，未点击',8)
+                    self.report('识别复核 · 末回合通过，选择左侧「结算」，等待奖励或选关')
+                    self.click(*point,.45)
+                    settling_final=True
+                elif s in ('begin','interlude','win'):
+                    current=gray(self.sample())
+                    if stage(current)=='final_choice':continue
+                    require(same_round_prompt(gray(img),current),'回合画面已变化，未点击')
+                    self.click(640,646,.45)
+                elif s=='shop':
+                    self.shop(img)
+                elif s in OVERLAYS:
+                    require(stage(gray(self.sample()))==s,'牌桌弹窗变化，未操作')
+                    # Cancel the unfinished target or dismiss just the tooltip.
+                    # Do not consume, sell or confirm a seal on the user's behalf.
+                    if s=='stamp_target':self.click(471,659,.35)
+                    else:self.click(700,347,.35)
+                    self.wait(lambda a,g:stage(g)=='table','未返回牌桌，请手动关闭详情页')
+                elif s=='table':
+                    if not self.opt.advice and lifted(gray(img)):
+                        img=self.clear_selection(img)
+                    self.play(img)
+                    if self.opt.advice:return '仅提示 · 已在事务记录显示建议'
+                elif s=='rules':
+                    self.levels=levels(self.v,img)
+                    self.read_levels=False
+                    require(stage(gray(self.sample()))=='rules','牌型表已关闭，未点击')
+                    self.click(639,647,.3)
+                elif s=='victory':
+                    self.wait(lambda a,g:stage(g)=='victory','通关统计已变化，未点击')
+                    self.report('竞秘成功 · 查看奖励选项')
+                    self.click(640,666,.45)
+                elif s in ('loss','lost_options'):
+                    import re
+                    words=self.v.words(img,465,200,830,310,.76,3)
+                    progress=next((m[0] for t,_,_ in words if (m:=re.search(r'[1-9][0-9]?/[1-9][0-9]?',t))),None)
+                    where=f' · 回合 {progress}' if progress else ''
+                    if self.opt.auto_shares:
+                        require(not self.spent or self.round>0,'未确认新一局出牌，不重复领取')
+                        self.report(f'竞秘失败{where} · 核对可领份数')
+                        self.defeat_options(s)
+                        reason=self.budget_stop(self.settlement(failed=True))
+                        if reason or not self.opt.retry_loss:
+                            return self.summary(reason or '失败后已领取，未开启重试')
+                    else:
+                        self.report(f'竞秘失败{where} · 本局计入开局次数')
+                        if not self.opt.retry_loss or self.started>=limit:
+                            return self.summary(f'竞秘失败{where}，保留结算页')
+                        self.defeat_options(s)
+                    self.retry_defeat(self.opt.auto_shares)
+                elif s in ('claim','skip_pending'):
+                    require(not (self.done or self.spent) or self.round>0,'未确认新一局出牌，已停止重复结算')
+                    if s=='skip_pending':
+                        require(not self.opt.claim,'正在确认跳过奖励，与领奖设置冲突，请手动处理')
+                        money=None
+                    else:money=self.settlement()
+                    self.done+=1
+                    reason=self.budget_stop(money) if self.opt.auto_shares else ''
+                    if reason and self.opt.until_empty:return self.summary(reason)
+                    again=(limit is None or self.started<limit) and not reason
+                    if self.after_result(again) is False:return self.summary('没有后续已解锁角色')
+                    if not again:return self.summary(reason or '已达到开局次数')
+                else:raise core.BotError('不在可开始的牌局中，已停止')
+                if returned or s in ('claim','skip_pending','loss','lost_options'):
+                    settling_final=False
+                    playing=False
+                    entry=False
+                    self.owned.clear()
+                    self.levels.clear()
+                    self.marks={}
+                    self.round=0
+                    self.last_play=None
+                    self.read_levels=False
+                    s='start' if returned else 'retry'
+                last=s
+            except ResumablePageChange as exc:
+                self.report(f'识别复核 · {exc} · 重新识别当前画面后继续')
+                last=''
+                continue
         raise core.BotError('超过本次牌局操作上限，已停止')
