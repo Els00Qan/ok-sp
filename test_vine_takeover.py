@@ -103,6 +103,50 @@ class ExchangeGuideTests(TestCase):
         self.assertEqual((b.started,b.done),(1,0))
         self.assertTrue(any('重新识别当前画面后继续' in note for note in b.log))
 
+    def test_accidental_rules_page_during_play_reenters_loop_and_continues(self):
+        from vine_rules import Choice
+        rules=screen('board','rules')
+        table=screen('table','wax','hand8','rules_icon','empty')
+        cards=tuple('AY AR QY TR TG 7B 6Y 4G'.split())
+
+        class StopAfterRecovery(Exception):
+            pass
+
+        class RecoveryRun(Run):
+            def __init__(self,*screens,**options):
+                super().__init__(*screens,**options)
+                self.click_calls=[]
+                self.play_calls=0
+
+            def click(self,x,y,delay=.19):
+                self.click_calls.append((x,y))
+                if (x,y)==(96,38):
+                    self.frames[0]=rules
+                    raise ResumablePageChange(
+                        '前台点击暂停 · 页面变化（table → rules） · 位置 (192,76) · 等待 1.08 秒')
+                if (x,y)==(639,647):
+                    self.frames[0]=table
+                    return
+                return super().click(x,y,delay)
+
+            def play(self,img):
+                self.play_calls+=1
+                if not self.read_levels:raise StopAfterRecovery
+                return super().play(img)
+
+        b=RecoveryRun(table)
+        with patch('vine.read_hand',return_value=cards), \
+             patch('vine.counters',return_value=(3,0,300,4,4,14)), \
+             patch('vine.lifted',return_value=False), \
+             patch('vine.levels',return_value={}), \
+             patch('vine.plan',return_value=('',Choice('弃牌',(0,1,2,3),0))):
+            with self.assertRaises(StopAfterRecovery):b.run()
+        self.assertEqual(b.click_calls,[(96,38),(639,647)])
+        self.assertEqual(b.play_calls,2)
+        self.assertFalse(b.read_levels)
+        self.assertEqual((b.started,b.round),(1,3))
+        self.assertTrue(any('重新识别当前画面后继续' in note for note in b.log))
+
     def test_no_click_for_unrelated_dialog_disabled_or_ambiguous_button(self):
         disabled=self.guide.copy()
         disabled[660:687,550:730]=60
