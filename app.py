@@ -590,6 +590,8 @@ if __name__=='__main__':
             lock.unlock()
         sys.exit(0)
     win.show()
+    if '--daily' in sys.argv and '--test' not in sys.argv:
+        QTimer.singleShot(2500,win.start_daily)
     if '--test' not in sys.argv:
         launcher_ui.choose_launcher(win,first=True)
         QTimer.singleShot(1600,win.updates.startup)

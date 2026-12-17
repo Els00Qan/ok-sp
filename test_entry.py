@@ -319,7 +319,16 @@ class TestEntry(unittest.TestCase):
         self.assertIn('小月卡关闭页仍在',result)
         self.assertEqual(events,[(10,close.point)]*2)
         result,events,_=self.replay([(10,claim)]*4+display*9,background=True)
-        self.assertEqual(events,[(10,claim.point)]*2+[(10,close.point)])
+        self.assertEqual(events,[(10,claim.point)]*2+[(10,close.point)]*2)
+
+    def test_monthly_claim_retry_does_not_block_the_close_retry(self):
+        days=('剩余天数:28',658,202)
+        claim=classify([days,('点击领取',640,565)])
+        close=classify([days,('点击空白区域关闭',640,566)])
+        trace=[(10,claim)]*4+[(10,close)]*6+[(10,Cue('world'))]*3
+        result,events,_=self.replay(trace,background=True,step=1.3)
+        self.assertEqual(result,entry.READY)
+        self.assertEqual(events,[(10,claim.point)]*2+[(10,close.point)]*2)
 
     def test_background_launcher_title_and_monthly(self):
         frames=[(1,classify(LAUNCH,True))]*3+[(10,classify(TITLE))]*3

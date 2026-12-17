@@ -264,6 +264,15 @@ class Route:
     def send(self,move,point=(),delay=.56,*,foreground=False):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
         if foreground and not self.valid(False):raise RuntimeError('历练 · 游戏已离开前台，已取消鼠标点击')
+        if (not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
+                and move in ('turn_left','turn_right','walk','near')):
+            # Camera and movement messages are ignored while the game is in the
+            # background. Reclaim the game window before navigating; otherwise
+            # a turn loop can spin without changing the HUD marker position.
+            if not focus(self.h):
+                try:w.SwitchToThisWindow(self.h,True)
+                except Exception:pass
+            if w.GetForegroundWindow()==self.h:self.wait(.10)
         bg=not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
         cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
                  cursor_sync=self.plan.cursor_sync)
@@ -799,6 +808,11 @@ class Route:
         self.note(f'历练 · {n} 倍 · 本次 {self.book.pending} 点 · 原有 {b.available} 点')
         self.click(754,510)
         result=self.stable(lambda a:dv.receipt(self.reader,a),'未见历练结算，停止重复领取',18)
+        # The x2 badge is close to reward-count digits and can false-match on
+        # a single-reward result. The printed cost is authoritative: once it
+        # equals this pending debit, derive the multiplier from the debit.
+        if result and result[0]==self.book.pending:
+            result=(self.plan.unit,self.book.pending//self.plan.unit)
         # A resumed fight need not be the configured dungeon. Never retry it
         # blindly. Settle exactly one debit, then select the configured target.
         again=self.book.settle(result) and not resumed

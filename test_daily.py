@@ -1,6 +1,6 @@
 """Budget and daily route tests. No game input."""
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from pathlib import Path
 from daily import Daily, Ledger, Route, RewardApproach, start_stage
 from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
@@ -101,6 +101,23 @@ class DailyTakeover(unittest.TestCase):
             Route.send(r,'click',(458,159),foreground=True)
             self.assertEqual(fg.call_args.args[2].point,(916,318))
             bg.assert_not_called()
+
+    def test_navigation_turn_reclaims_foreground_after_user_switch(self):
+        r=self.route(budget=210)
+        r.h=1
+        r.stamp=0
+        r.shape=(720,1280)
+        r.wait=Mock()
+        foreground={'window':2}
+        with patch('daily.w.GetForegroundWindow',side_effect=lambda:foreground['window']), \
+             patch('daily.focus',side_effect=lambda h:foreground.__setitem__('window',h)) as focus, \
+             patch('daily.clock',return_value=0), \
+             patch('daily.perform') as fg,patch('daily.background_input') as bg:
+            fg.return_value=True
+            Route.send(r,'turn_left',(240,180),.12)
+        focus.assert_called_once_with(1)
+        fg.assert_called_once()
+        bg.assert_not_called()
 
     def test_setup_esc_returns_directly_or_through_menu(self):
         from test_defense import settings,exit_frame
@@ -489,6 +506,18 @@ class Budgets(unittest.TestCase):
             with self.assertRaises(RuntimeError):r.payout()
         r.click.assert_called_once_with(754,510)
         self.assertIn('60 点待核对',r.book.summary())
+
+    def test_matching_receipt_cost_ignores_false_x2_badge(self):
+        r=Route.__new__(Route)
+        r.reader=None
+        r.note=Mock()
+        r.plan=Plan(budget=30)
+        r.book=Ledger(r.plan)
+        r.click=Mock()
+        r.stable=Mock(side_effect=[Bill(60,30,1,2),(30,2)])
+        self.assertFalse(r.payout())
+        self.assertEqual((r.book.confirmed,r.book.pending),(30,0))
+        self.assertEqual(r.click.call_args_list,[call(754,510),call(470,660)])
 
     def test_result_fee_requires_whole_line_above_retry(self):
         import daily_vision as dv

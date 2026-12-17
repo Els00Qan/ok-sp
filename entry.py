@@ -453,7 +453,7 @@ class Entry(QObject):
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
         pending_card=None
-        card_retried=False
+        card_retried=set()
         allow_start=getattr(getattr(self,'plan',None),'launch',True)
         previous_layout=None
         last=''
@@ -655,7 +655,7 @@ class Entry(QObject):
                             show('小月卡 · 等待鼠标空闲后复核领取页')
                         else:
                             pending_card=None
-                            card_retried=True
+                            card_retried.add(cue.kind)
                             if result in ('sent','restore'):
                                 flow.monthly_time=time.monotonic()
                                 note='原窗口未恢复，请手动切回' if result=='restore' else '等待奖励提示或大世界'
@@ -701,7 +701,7 @@ class Entry(QObject):
                     deadline=min(loading_limit,now+300)
                     show('已确认更新 · 等待游戏重启')
                 elif cue.kind in CARDS:
-                    if bg and not launcher and cue.monthly_days and not card_retried:
+                    if bg and not launcher and cue.monthly_days and cue.kind not in card_retried:
                         pending_card=(identity,layout,cue)
                     label='点击领取' if cue.kind=='monthly' else '点击空白区域关闭'
                     watch=now+150,f'小月卡 · 已点「{label}」，仍未确认后续页面','enter'
