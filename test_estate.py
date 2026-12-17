@@ -37,13 +37,14 @@ class EstateTest(unittest.TestCase):
 
     def test_takeover_normalizes_start_page_before_training(self):
         plan=dv.Plan(estate=True,budget=210)
-        for state in ('estate_list','estate_city','menu','training','roam'):
+        for state in ('estate_list','estate_city','menu','training','roam','todo'):
             r=Mock(plan=plan,book=Ledger(plan),free=0)
             r.page.return_value=state
             r.payout.return_value=False
             Route.execute(r)
-            self.assertEqual([c[0] for c in r.method_calls if c[0] not in ('page','attack.release','cam.close')],
-                             ['home','setup','select','enter','battle','payout','estate','gifts','battle_pass','stages'])
+            before=[] if state in ('training','roam','todo') else ['home','setup']
+            self.assertEqual([c[0] for c in r.method_calls if c[0] not in ('page','note','attack.release','cam.close')],
+                             before+['select','enter','battle','payout','estate','gifts','battle_pass','stages'])
             r.estate.assert_called_once_with('world')
 
     def test_exact_action_and_region(self):

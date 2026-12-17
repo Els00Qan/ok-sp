@@ -17,7 +17,7 @@ from vine import VinePlan
 
 ROOT = Path(__file__).resolve().parent
 THEMES = {'dark':Theme.DARK, 'light':Theme.LIGHT, 'system':Theme.AUTO}
-COMBAT_HINT = '开战时按一次鼠标中键锁定，按住左键直到战斗结束。最小化暂停，F8 停止。游戏设置会保留。'
+COMBAT_HINT = '跟随「后台运行」设置。开战时按一次鼠标中键锁定，按住左键直到战斗结束。最小化暂停，F8 停止。游戏设置会保留。'
 
 
 def line(container, space=12):
@@ -115,7 +115,7 @@ def trigger_pages(p,cfg):
             else:
                 item=toggle(cfg[name],title)
                 p.buttons[name]=item
-                item.checkedChanged.connect(p.choose_combat_background if name=='combat_background' else p.sync)
+                item.checkedChanged.connect(p.sync)
             field(formbox,title,hint,item)
         info=caption(details)
         body.addWidget(info)
@@ -124,7 +124,6 @@ def trigger_pages(p,cfg):
     p.delay=number(0,600,cfg['dodge_ms'],25,' ms')
     p.combat_state=add('auto_combat',
         COMBAT_HINT,[
-        ('combat_background','允许后台自动战斗','默认关闭。需先打开「窗口采集 → 后台运行」。确认风险后仅本次有效，也适用于历练战斗。'),
         ('guard','辅助化解','看到画面中央的「化解」和右键提示时，保持左键按下，同时按一次右键。'),
         ('dodge','辅助闪避','看到画面中央的「闪避」和 Shift 提示时，保持左键按下，同时按一次 Shift。'),
         ('dodge_ms','红光闪避延时','仅单独使用红光识别时生效。屏幕按键提示会立即响应。')],p.delay)
@@ -137,7 +136,7 @@ def trigger_pages(p,cfg):
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_go=control(Icon.PLAY_SOLID,'运行任务',p.toggle_hotel,True)
-    p.hotel_status=add('hotel','在选角页或房间点「运行任务」，切出游戏暂停。使用自动战斗前请在大世界完成简化模式检查。商店、事件和结算由你操作，F8 停止。',[
+    p.hotel_status=add('hotel','在选角页或房间点「运行任务」，跟随「后台运行」设置。使用自动战斗前请在大世界完成简化模式检查。商店、事件和结算由你操作，F8 停止。',[
         ('hotel_start','自动跑向沙漏并开战','对准蓝色或红色沙漏，分段靠近。确认「F 开启战斗」后按一次 F。'),
         ('hotel_route','推荐编队和自动过门（测试）','需开启上方开战选项。应用首个可用推荐，三选一默认选首张，优先普通战斗门。'),
         ('hotel_click_ms','点击延迟','编队和选卡后最少等待的时间。仍会核对两帧画面，漏点时可调高。')],p.hotel_delay,p.hotel_go)
@@ -164,10 +163,10 @@ def daily_page(p,cfg):
         p.daily_name.setCurrentIndex(0)
         p.daily_tier.setCurrentIndex(0)
         p.daily_budget.setValue(DEFAULT_BUDGET)
-        p.daily_status.setText('等待开始  ·  前台运行，F8 停止')
+        p.daily_status.setText('等待开始  ·  跟随「后台运行」设置，F8 停止')
 
     p.daily_go=control(Icon.PLAY_SOLID,'运行任务',p.start_daily,True)
-    p.daily_status=label('等待开始  ·  前台运行，F8 停止',13,True,wrap=True)
+    p.daily_status=label('等待开始  ·  跟随「后台运行」设置，F8 停止',13,True,wrap=True)
     content=tasks.detail_page('daily',p.daily_go,reset)
     box=tasks.forms['daily']
     from PySide6.QtWidgets import QGridLayout, QWidget
@@ -185,7 +184,7 @@ def daily_page(p,cfg):
         c.setToolTip(tip)
         grid.addWidget(c,index//2,index%2)
         return c
-    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'进大世界后等待小月卡提示，遇到登录验证时提醒')
+    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'手动登录后自动继续，可从小月卡领取或关闭页接手')
     p.daily_spend=check('按预算清体力',cfg['daily_spend'],1,'记住勾选状态，按本次上限刷历练，不购买精力')
     p.daily_estate=check('一键派遣',cfg['daily_estate'],2,'先领左上角地产收益，再打开右侧协助并一键派遣。进行中不召回。')
     p.daily_rewards=check('领取日常奖励',cfg['daily_rewards'],3,'历练和派遣后检查城中漫游，再领侦探行令和阶段计划')
@@ -212,7 +211,7 @@ def daily_page(p,cfg):
     area=card(content)
     area.addWidget(label('历练副本',16,True))
     p.daily_auto_combat=toggle(cfg['daily_auto_combat'],'历练自动战斗')
-    form(area,Icon.GAME,'历练自动战斗','后台权限沿用「自动战斗」设置。关闭此项后由你战斗，结束后助手继续领奖。',p.daily_auto_combat)
+    form(area,Icon.GAME,'历练自动战斗','跟随「窗口采集 → 后台运行」。关闭此项后由你战斗，结束后助手继续领奖。',p.daily_auto_combat)
     p.daily_tier=combo(TIER,cfg['daily_tier'] if cfg['daily_tier'] in range(7) else 0)
     p.daily_budget=number(30,MAX_BUDGET,cfg['daily_budget'],30,' 点')
     p.daily_budget_preference=p.daily_budget.value()
@@ -274,7 +273,7 @@ def daily_page(p,cfg):
         option.checkedChanged.connect(summary)
     change_group(initial=True)
 
-    content.addWidget(caption('只开启「启动并进入游戏」时，检查小月卡提示并确认已回到大世界后结束。'))
+    content.addWidget(caption('可从小月卡、历练、派遣或奖励页接手。接手当前历练时，单份费用相符才按预算领取，下一局刷所选副本。只开「启动并进入游戏」时，回到大世界后结束。'))
 
 
 def manual_pages(p,cfg):
@@ -396,7 +395,7 @@ def capture(p,cfg):
     p.buttons['background']=background
     background.checkedChanged.connect(p.sync)
     form(side,Icon.VIDEO,'后台运行',widget=background)
-    side.addWidget(caption('点击顶部游戏窗口栏可切换截图方式。游戏可能忽略后台输入。后台战斗需单独确认。'))
+    side.addWidget(caption('点击顶部游戏窗口栏可切换截图方式。游戏可能忽略后台输入。所有任务默认允许后台运行，关闭后切出暂停。'))
     p.ocr_result=caption()
     p.ocr_result.setTextInteractionFlags(Qt.TextSelectableByMouse)
     p.ocr_result.setAttribute(Qt.WA_TransparentForMouseEvents,False)

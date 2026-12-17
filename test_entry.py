@@ -143,9 +143,10 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((1,3),s))
         self.assertFalse(f.can_send((6,4),s))
 
-    def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3):
+    def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
+        if background is not None:task.plan=Mock(background=background)
         tick=[-1]
         launches=[]
         events=[]
@@ -159,6 +160,10 @@ class TestEntry(unittest.TestCase):
         def dispatch(who,p,*args):
             events.append((who[0],p))
             return True
+        def retry(who,cue,layout,stop,refresh):
+            if not refresh():return 'changed'
+            dispatch(who,cue.point)
+            return 'sent'
         with ExitStack() as stack:
             def stub(name,**kwargs):
                 return stack.enter_context(patch('entry.'+name,**kwargs))
@@ -174,14 +179,16 @@ class TestEntry(unittest.TestCase):
             stub('subprocess.Popen',side_effect=lambda *a,**k:launches.append(a))
             stub('owner',side_effect=lambda h:(h,h))
             stub('read_only',return_value=denied)
-            stub('focus')
-            stub('w',GetForegroundWindow=lambda:state()[0],IsIconic=lambda h:False)
+            focus=stub('focus')
+            stub('w',GetForegroundWindow=lambda:state()[0] if background is None else 99,IsIconic=lambda h:False)
             stub('Capture').return_value.grab.return_value=np.full((720,1280,3),56,np.uint8)
             stub('Vision')
             stub('recognize',side_effect=detect)
             stub('click',side_effect=dispatch)
+            stub('retry_monthly',side_effect=retry)
             stack.enter_context(patch.object(task.stop,'wait',side_effect=advance))
             result=task.loop('Launcher.exe',folder)
+            if background:focus.assert_not_called()
         return result,events,len(launches)
 
     def test_cold_start_update_to_world(self):
@@ -238,7 +245,7 @@ class TestEntry(unittest.TestCase):
     def test_auto_restart_and_auth(self):
         trace=[(10,classify(UPDATE))]*4+[(0,None)]*2+[(11,Cue('auth'))]*2
         result,events,count=self.replay(trace)
-        self.assertEqual(result,entry.AUTH)
+        self.assertEqual(result,entry.STOP)  # trace ended while waiting for manual login
         self.assertEqual(events,[(10,(642,474))])
         self.assertEqual(count,0)
         self.assertEqual(self.replay(trace,denied=True),(entry.PERMISSION,[],0))
@@ -246,6 +253,153 @@ class TestEntry(unittest.TestCase):
         self.assertIn('重复重启',result)
         self.assertEqual(len(events),1)
         self.assertEqual(count,0)
+
+    def test_saved_login_has_no_action(self):
+        for label in ('一键登录','键登录'):
+            rows=[(label,640,454),('登录其他账号',640,494)]
+            self.assertEqual(classify(rows+TITLE),Cue('saved_login'))
+            self.assertEqual(classify(rows+[('短信验证码',640,315)]),Cue('auth'))
+            self.assertFalse(classify(rows+[('用户协议',640,319)]).point)
+        self.assertEqual(classify([('连接中',644,104)]+TITLE),Cue('connecting'))
+
+    def test_monthly_claim_needs_both_anchors(self):
+        claim=('点击领取',641,566)
+        for days,value in [('剩余天数：28','28'),('剩余天数:1','1'),('剩余天数：115天','115')]:
+            title=(days,656,202)
+            self.assertEqual(classify([title,claim]),Cue('monthly',(641,566),value))
+            for bad in ('支付','订阅','是否','确认','用户协议','验证码','购买','充值','点击空白处继续','点击领取'):
+                self.assertFalse(classify([title,claim,(bad,600,310)]).point)
+            self.assertFalse(classify([title]).point)
+            self.assertFalse(classify([title,('点击领取',890,567)]).point)
+        self.assertFalse(classify([claim]).point)
+        self.assertFalse(classify([('剩余天数:28',100,650),claim]).point)
+
+    def test_wait_for_account_then_monthly_before_world(self):
+        title=(10,classify(TITLE))
+        card=(10,classify([('剩余天数：28',656,202),('点击领取',640,565)]))
+        # Manual input takes longer than both the click (150 s) and launch (300 s) timeouts.
+        frames=[title]*2+[(10,Cue('saved_login'))]*165+[(10,Cue('auth'))]*2
+        frames+=[(10,Cue('idle'))]*2+[title]*2+[(10,Cue('connecting'))]*2
+        frames+=[(10,Cue('loading'))]*2+[card]*2+[(10,Cue('reward',(640,665)))]*2+[(10,Cue('world'))]*2
+        with patch('entry.Entry.login_required') as signal:
+            result,events,_=self.replay(frames,background=True,step=2)
+            signal.emit.assert_called_once()
+        self.assertEqual(result,entry.READY)
+        self.assertEqual(events,[(10,(642,575))]*2+[(10,(640,565)),(10,(640,665))])
+        result,events,_=self.replay([card]*18,background=True)
+        self.assertIn('小月卡领取页仍在',result)
+        self.assertEqual(events,[(10,(640,565))]*2)
+        for change in [(10,Cue('idle')),(10,Cue('world')),(10,Cue('saved_login')),
+                       (11,card[1]),(10,Cue('monthly',(640,565),'27'))]:
+            trace=[card]*2+[change]+[card]*12
+            self.assertEqual(self.replay(trace,background=True)[1],[(10,(640,565))])
+        self.assertEqual(self.replay([card]*14)[1],[(10,(640,565))])
+        self.assertEqual(self.replay([card]+[(10,Cue('world'))]*10,background=True)[1],[])
+
+    def test_monthly_reward_card_needs_its_own_click(self):
+        days=('剩余天数:28',658,202)
+        footer=('点击空白区域关闭',640,566)
+        claim=classify([days,('点击领取',640,565)])
+        close=classify([days,footer])
+        self.assertEqual(close,Cue('monthly_close',(640,566),'28'))
+        world=[(10,Cue('world'))]*3
+        display=[(10,close)]*2
+        for start in ([],[(10,claim)]*2):
+            result,events,_=self.replay(start+display+world,background=True)
+            self.assertEqual(result,entry.READY)
+            self.assertEqual(events,([(10,claim.point)] if start else [])+[(10,close.point)])
+        # Stable card, same days, same button area. Never click just for an
+        # isolated close string, a paid prompt, or a changing overlay.
+        self.assertFalse(claim.matches(close))
+        self.assertFalse(close.matches(Cue('monthly_close',close.point,'29')))
+        for rows in ([footer],[days,('点击空白区域关闭',100,120)],[days,footer,('购买',700,380)],
+                     [days,footer,('点击领取',640,565)],[days,footer,footer]):
+            self.assertFalse(classify(rows).point)
+        result,events,_=self.replay(display*10,background=True)
+        self.assertIn('小月卡关闭页仍在',result)
+        self.assertEqual(events,[(10,close.point)]*2)
+        result,events,_=self.replay([(10,claim)]*4+display*9,background=True)
+        self.assertEqual(events,[(10,claim.point)]*2+[(10,close.point)])
+
+    def test_background_launcher_title_and_monthly(self):
+        frames=[(1,classify(LAUNCH,True))]*3+[(10,classify(TITLE))]*3
+        frames+=[(10,Cue('loading'))]*2+[(10,Cue('reward',(640,632)))]*2+[(10,Cue('world'))]*3
+        result,events,_=self.replay(frames,background=True)
+        self.assertEqual(result,entry.READY)
+        self.assertEqual(events,[(1,(1100,575)),(10,(642,575)),(10,(640,632))])
+        self.assertEqual(self.replay(frames,background=False)[1],[])
+
+    def test_title_retry_only_while_unchanged(self):
+        title=[(10,classify(TITLE))]
+        world=[(10,Cue('world'))]*10
+        for trace,count in [(title*14,2),(title*4,1),(title*3+[(10,Cue('loading'))]*2+title*8,1),
+                            (title*3+[(10,Cue('enter',(670,606)))]*9,1)]:
+            result,events,_=self.replay(trace+world,background=True)
+            self.assertEqual(result,entry.READY)
+            self.assertEqual(events,[(10,(642,575))]*count)
+
+    def test_background_login_messages(self):
+        with (patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),
+              patch('entry.read_only',return_value=False),patch('entry.down',return_value=False),
+              patch('entry.send') as physical,patch('entry.win32api.SetCursorPos') as move):
+            win.GetForegroundWindow.return_value=9
+            win.GetClientRect.return_value=(0,0,1920,1080)
+            win.IsIconic.return_value=False
+            args=((1,11),(640,510),(1080,1920),Mock(is_set=lambda:False,wait=lambda _:False),lambda h:True,True)
+            self.assertTrue(entry.click(*args))
+            self.assertEqual([c.args for c in win.PostMessage.call_args_list],
+                             [(1,m,b,765<<16|960) for m,b in [(512,0),(513,1),(514,0)]])
+            win.IsIconic.return_value=True
+            self.assertFalse(entry.click(*args))
+            win.IsIconic.return_value=False
+            win.GetForegroundWindow.side_effect=[9,1]
+            self.assertFalse(entry.click(*args))
+            self.assertEqual(win.PostMessage.call_count,4)
+            physical.assert_not_called()
+            move.assert_not_called()
+
+    def test_monthly_retry_rechecks_then_restores_cursor(self):
+        card=Cue('monthly',(640,566),'28')
+        for case in ('ok','busy','focus','changed','covered','stop','other','restore','user_mouse'):
+            with self.subTest(case=case),ExitStack() as stack:
+                def stub(name,**args):return stack.enter_context(patch('entry.'+name,**args))
+                win=stub('w')
+                stub('owner',side_effect=lambda h:(h,10+h))
+                stub('is_game',side_effect=lambda h:h==1)
+                stub('read_only',return_value=False)
+                stub('down',return_value=False)
+                stub('win32api.GetLastInputInfo',side_effect=[5,6] if case=='busy' else None,return_value=5)
+                physical=stub('send')
+                current=[9]
+                old,target=(45,88),(960,849)
+                mouse=[old]
+                move=stub('win32api.SetCursorPos',side_effect=lambda p:mouse.__setitem__(0,p))
+                win.GetCursorPos.side_effect=lambda:mouse[0]
+                win.GetForegroundWindow.side_effect=lambda:current[0]
+                def activate(h):
+                    if (case,h) not in [('focus',1),('restore',9)]:current[0]=h
+                win.SetForegroundWindow.side_effect=activate
+                win.GetClientRect.return_value=(0,0,1920,1080)
+                win.IsIconic.return_value=False
+                win.WindowFromPoint.return_value=8 if case=='covered' else 1
+                win.ClientToScreen.return_value=target
+                stop=Mock(is_set=lambda:False,wait=lambda delay:case=='stop' and delay==.07)
+                def refresh():
+                    self.assertEqual(current[0],1)
+                    if case=='other':current[0]=8
+                    if case=='user_mouse':mouse[0]=(800,400)
+                    return case!='changed'
+                result=entry.retry_monthly((1,11),card,entry.Viewport(1080,1920),stop,refresh)
+                self.assertEqual(result,{'ok':'sent','busy':'busy','focus':'focus','restore':'restore'}.get(case,'changed'))
+                win.PostMessage.assert_not_called()
+                if case in ('ok','restore'):
+                    self.assertEqual([c.args for c in physical.call_args_list],[('click',False),('click',True)])
+                    self.assertEqual([c.args[0] for c in move.call_args_list],[target,old])
+                    win.ClientToScreen.assert_called_with(1,target)
+                else:physical.assert_not_called()
+                if case=='busy':win.SetForegroundWindow.assert_not_called()
+                self.assertEqual(current[0],{'other':8,'restore':1}.get(case,9))
+                self.assertEqual(mouse[0],(800,400) if case=='user_mouse' else old)
 
     def test_no_click_on_lost_focus(self):
         with patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),patch('entry.read_only',return_value=False), \

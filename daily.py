@@ -1,12 +1,13 @@
-"""Foreground daily route. No arbitrary popup confirmation and no stamina refills."""
+"""Window-scoped daily route. No arbitrary popup confirmation and no stamina refills."""
 import time
 import cv2
 from actions import BasicAttack, down, perform, background_input, background_combat
 from combat import Guard, active
+from affairs import service_screen
 import daily_vision as dv
 import daily_roam as roam
 from viewport import Viewport, game_frame, task_frame
-from entry import Entry, Cue, READY, PERMISSION, focus, owner
+from entry import Entry, Cue, READY, PERMISSION, focus, owner, CARDS
 from screen import Capture, is_game, locate, read_only, w
 from simple_combat import Setup
 from vision import Vision, Seen
@@ -15,6 +16,35 @@ clock=time.monotonic
 F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
+START_PAGES={
+    'world':'大世界','menu':'游戏菜单','todo':'待办事项','roam':'城中漫游','training':'历练列表',
+    'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级',
+    'events':'城中大事','first':'城中大事','opening':'城中大事','got':'已获得',
+    'estate_city':'城市地产','estate_list':'协助总览','estate_report':'协助报告','estate_team':'协助编队',
+    'settings':'游戏设置','combat':'战斗设置','bag':'消耗品背包','map':'副本地图','detail':'历练详情',
+    'party':'周本搭档','battle':'历练战斗','loot':'历练奖励点','weekly_loot':'周本奖励点',
+    'claim':'历练领取页','result':'历练结算','cafe_menu':'咖啡营业菜单','pin':'思维图钉传送提示',
+}
+IN_PROGRESS=('party','battle','loot','weekly_loot','claim')
+
+
+def start_stage(img,reader,plan):
+    """Shared by the login watcher and the fresh two-frame check before acting."""
+    state=dv.navigation(img)
+    if plan.budget and state in ('','world'):
+        if dv.weekly_complete(img):return 'weekly_loot'
+        if active(img):return 'battle'
+        if dv.prompt(img,'take') or (state=='world' and dv.marker(img)):return 'loot'
+        if not state and plan.group=='重案回顾' and dv.weekly_start(reader,img):return 'party'
+    if not state and service_screen(dv.gray(img)) in ('daily','peak'):return 'cafe_menu'
+    if state in ('','map') and plan.budget and dv.pin_dialog(reader,img):return 'pin'
+    if state=='map':
+        return state if plan.budget and dv.travel(reader,img,plan) else ''
+    if state in ('claim','detail') and not plan.budget:return ''
+    if state in ('estate_report','estate_team') and not plan.estate:return ''
+    if not state and dv.has(dv.gray(img),'home') and roam.in_bag(img,reader):return 'bag'
+    return state if state in START_PAGES else ''
+
 
 
 class Ledger:
@@ -166,7 +196,8 @@ class Route:
         self.shape=None
         self.stamp=0
 
-    def valid(self,allow_background=False):
+    def valid(self,allow_background=None):
+        if allow_background is None:allow_background=self.plan.background
         return (not self.stop.is_set() and not down(0x77) and is_game(self.h)
                 and owner(self.h)==self.identity and (allow_background or w.GetForegroundWindow()==self.h)
                 and not w.IsIconic(self.h))
@@ -176,7 +207,7 @@ class Route:
             self.stop.set()
             raise RuntimeError('已停止日常')
 
-    def frame(self,allow_background=False):
+    def frame(self,allow_background=None):
         # A focus change while grabbing invalidates this frame, not the job.
         while True:
             if not self.valid(allow_background):
@@ -196,11 +227,11 @@ class Route:
         if not self.valid(allow_background):
             self.attack.release()
             self.epoch+=1
-            self.note('日常暂停 · 请切回游戏窗口')
+            self.note('日常暂停 · 请还原游戏窗口' if w.IsIconic(self.h) else '日常暂停 · 请切回游戏窗口')
             limit=clock()+90
             while not self.valid(allow_background):
                 self.wait(.12)
-                if clock()>limit or not is_game(self.h) or owner(self.h)!=self.identity:
+                if clock()>limit or not w.IsWindow(self.h) or owner(self.h)!=self.identity:
                     raise RuntimeError('游戏窗口变化或长时间未返回')
             self.wait(.35)
             self.note('已回到游戏 · 重新识别')
@@ -224,16 +255,19 @@ class Route:
             self.wait(.13)
         raise RuntimeError(reason)
 
-    def page(self,*names,timeout=9):
+    def page(self,*names,timeout=9,starting=False):
         def check(img):
-            s=dv.navigation(img)
+            s=start_stage(img,self.reader,self.plan) if starting else dv.navigation(img)
             return s if s in names else None
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
-    def send(self,move,point=(),delay=.56):
+    def send(self,move,point=(),delay=.56,*,foreground=False):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
-        cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾')
-        if clock()-self.stamp>1.1 or not perform(self.h,move,seen,cfg,self.valid,self.shape):
+        if foreground and not self.valid(False):raise RuntimeError('历练 · 游戏已离开前台，已取消鼠标点击')
+        bg=not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
+        cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg)
+        dispatch=background_input if bg else perform
+        if clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
             if move in ('turn_left','turn_right','walk','near'):
                 raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
             raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
@@ -270,11 +304,40 @@ class Route:
             point=self.stable(lambda a:dv.menu_point(a,'f2',self.reader),'游戏菜单未显示待办事项')
             self.click(*point)
         elif state=='world':self.send('todo')
-        self.wait(.46)
-        if self.page(*F2)!=target:
-            self.click(440 if target=='training' else 244,160)
+        if state not in F2:
+            self.wait(.46)
+            state=self.page(*F2)
+        if target=='training':
+            self.open_training()
+        elif state!=target:
+            self.click(244,160)
             self.wait(.37)
             self.page(target)
+
+    def open_training(self):
+        # UE may ignore the tab's PostMessage click. Keep the game and
+        # cursor in place for the subsequent category and dungeon clicks.
+        if not self.valid():raise RuntimeError('历练 · 游戏窗口已变化')
+        if w.GetForegroundWindow()!=self.h:
+            self.note('历练 · 切到游戏窗口，准备操作鼠标')
+            focus(self.h)
+            self.wait(.30)
+            if not self.valid(False):
+                self.note('历练 · 等待游戏窗口切到前台')
+                self.wait_focus(False)
+        def read(img):
+            if self.valid(False):return dv.training_tab(self.reader,img)
+        point=self.stable(read,'历练 · 未确认顶部「历练」标签或副本列表')
+        for attempt in range(2):
+            if not point:break
+            self.note('历练 · '+('再次点击' if attempt else '点击')+'顶部「历练」')
+            self.send('click',point,1.35,foreground=True)
+            after=self.stable(read,'历练 · 点击后未确认副本列表，请检查游戏画面')
+            if after and max(abs(a-b) for a,b in zip(point,after))>5:
+                raise RuntimeError('历练 · 标签位置变化，已停止重复点击')
+            point=after
+        if point:raise RuntimeError('历练 · 点击后仍停在待办事项，未能打开副本列表')
+        self.note('历练 · 已进入副本列表，核对体力和所选分类')
 
     def received(self,source):
         # Character animation can show a transient copy of the event page.
@@ -444,17 +507,21 @@ class Route:
         self.note('历练 · 核对简化模式和战斗辅助')
         setup=Setup()
         # The native setup verifier normally expects the expanded F1/Esc bar.
-        if self.stable(lambda a:dv.compact(a) if dv.navigation(a)=='world' else None,'未能确认大世界'):
+        def needs_menu(img):
+            state=dv.navigation(img)
+            if state in ('settings','combat','menu'):return False
+            if state=='world':return dv.compact(img)
+        if self.stable(needs_menu,'未能确认大世界或战斗设置页'):
             self.send('menu')
             self.page('menu')
         end=clock()+46
         while clock()<end:
             frame=self.frame()
-            if setup.verified and dv.compact(frame) and dv.navigation(frame)=='world':
-                self.page('world')
-                return
             step=setup.observe(frame,clock())
-            if setup.ready:return
+            if setup.ready:
+                self.page('world')
+                self.note('历练 · 已退出战斗设置，确认回到大世界')
+                return
             if step and setup.propose(self.frame())==step:
                 self.note('历练 · '+step.label)
                 self.send(step.action,(step.x,step.y) if step.x else (),0)
@@ -640,12 +707,13 @@ class Route:
             self.send('walk' if not attempt else 'near',delay=.22)
         else:raise RuntimeError('未出现「F 开启历练」，已停止移动')
 
-    def battle(self):
+    def battle(self,resume=''):
         auto=self.plan.auto_combat
-        self.note('历练 · 等待战斗界面，自动战斗已开启' if auto else '历练 · 请手动战斗，结束后将继续领奖')
+        if not resume:
+            self.note('历练 · 等待战斗界面，自动战斗已开启' if auto else '历练 · 请手动战斗，结束后将继续领奖')
         if auto:self.attack.end_battle()
         guard=Guard() if auto else None
-        cfg=dict(auto_combat=auto,background=self.plan.combat_background,
+        cfg=dict(auto_combat=auto,background=self.plan.background,
                  combat_background=self.plan.combat_background,guard=self.plan.guard,dodge=self.plan.dodge)
         permit=background_combat(cfg)
         def allowed():
@@ -654,12 +722,15 @@ class Route:
         weekly=self.plan.group=='重案回顾'
         started=clock()
         end=started+(690 if weekly else 270)
-        seen=0
-        last=0
+        # The initial HUD was already confirmed twice. The fight can finish
+        # while the entry camera hands off to this route.
+        seen=2 if resume else 0
+        last=started if resume else 0
+        if resume:weekly=resume=='weekly_loot'
         reward=RewardApproach(weekly)
         epoch=self.epoch
         while clock()<end:
-            img=self.frame(True) if permit else self.frame()
+            img=self.frame(permit) if auto else self.frame()
             now=clock()
             if self.epoch!=epoch:
                 epoch=self.epoch
@@ -672,7 +743,7 @@ class Route:
                 self.attack.release()
                 guard.reset()
                 reward.prior=None
-                self.note('历练 · 后台战斗，领奖时需切回游戏' if bg else '历练 · 已切回前台')
+                self.note('历练 · 后台战斗' if bg else '历练 · 已切回前台')
                 continue
             cue=guard.observe(img,now,prompts_only=True) if auto else None
             fighting=cue is not None if auto else active(img)
@@ -704,24 +775,20 @@ class Route:
                 self.wait(.05)
                 continue
             self.attack.release()
+            if resume:
+                if dv.scene(img)=='claim':return
+                if not reward.weekly and dv.weekly_complete(img):reward=RewardApproach(True)
             if seen<2:
                 if now>started+45:raise RuntimeError('未进入战斗，已停止')
                 self.wait(.12)
                 continue
-            if bg:
-                # No background navigation, game settings or spending.
-                if now-last>.8:
-                    self.note('历练 · 请切回前台确认战斗结果和领奖')
-                    self.frame()
-                    last=clock()
-                else:self.wait(.1)
-                continue
             if reward.step(self,img,now-last):return
         raise RuntimeError('历练战斗超时')
 
-    def payout(self):
+    def payout(self,resumed=False):
         b=self.stable(lambda a:dv.bill(self.reader,a),'未识别到两档奖励和体力余额')
         n=self.book.choice(b)
+        if resumed:self.book.cap_to_balance(b.available)
         if not n:raise RuntimeError('剩余预算或体力不足一份，未领取')
         if n!=b.selected:
             self.click(876,319 if n==1 else 408)
@@ -731,26 +798,81 @@ class Route:
         self.note(f'历练 · {n} 倍 · 本次 {self.book.pending} 点 · 原有 {b.available} 点')
         self.click(754,510)
         result=self.stable(lambda a:dv.receipt(self.reader,a),'未见历练结算，停止重复领取',18)
-        again=self.book.settle(result)
+        # A resumed fight need not be the configured dungeon. Never retry it
+        # blindly. Settle exactly one debit, then select the configured target.
+        again=self.book.settle(result) and not resumed
         self.note('历练 · '+self.book.summary())
         self.click(810 if again else 470,660)
         return again
 
+    def takeover(self,stage):
+        """Finish the active screen before starting the selected daily steps."""
+        for _ in range(7):
+            self.note('日常接手 · '+START_PAGES[stage])
+            if stage in ('got','pass_up'):
+                self.click(640,661 if stage=='got' else 555)
+            elif stage in ('settings','combat') and self.plan.auto_combat and self.book.left>=self.plan.unit:
+                return stage,False
+            elif stage in ('settings','combat','cafe_menu'):
+                self.click(1230,42)
+            elif stage=='pin':
+                # It may belong to an earlier target. Cancel only this exact free travel prompt.
+                self.click(526,427)
+            elif stage=='bag':
+                # Never use the item currently selected by the player.
+                self.click(1182,41)
+            elif stage in (*PASS,*EVENTS,'plan'):
+                self.home()
+                return 'world',False
+            elif stage in ('estate_report','estate_team'):
+                self.estate(stage)
+                return 'world',True
+            elif stage=='detail':
+                name,_,fee,available=self.stable(lambda a:dv.detail(self.reader,a),'无法核对当前历练详情')
+                if name==self.plan.name and fee==self.plan.unit and available is not None and available>=fee:
+                    self.book.cap_to_balance(available)
+                    self.at_detail=True
+                    self.enter()
+                    self.battle()
+                    self.payout(resumed=True)
+                    self.page('world',timeout=60)
+                    return 'world',False
+                self.send('menu')
+            elif stage=='result':
+                # This is an old receipt, not a payment made by this run.
+                self.stable(lambda a:dv.receipt(self.reader,a),'无法确认已完成的结算页')
+                self.click(470,660)
+                self.page('world',timeout=60)
+                return 'world',False
+            elif stage in IN_PROGRESS:
+                if stage=='party':self.weekly_party()
+                if stage!='claim':self.battle(resume='' if stage=='party' else stage)
+                self.payout(resumed=True)
+                self.page('world',timeout=60)
+                return 'world',False
+            else:
+                return stage,False
+            old=stage
+            stage=self.page(*(s for s in START_PAGES if s!=old),timeout=16,starting=True)
+        raise RuntimeError('接手页面连续变化，已停止操作')
+
     def execute(self):
         try:
-            extra=('estate_city','estate_list') if self.plan.estate else ()
-            if self.plan.budget:extra+=('map',)
-            initial=self.page('world','menu',*F2,*extra,timeout=16)
-            if self.plan.budget:
+            initial=self.page(*START_PAGES,timeout=16,starting=True)
+            dispatched=False
+            if initial in START_PAGES and initial not in ('world','menu',*F2,'map','estate_city','estate_list'):
+                initial,dispatched=self.takeover(initial)
+            if self.plan.budget and self.book.left>=self.plan.unit:
                 if initial=='map':
                     self.stable(lambda a:dv.travel(self.reader,a,self.plan),'当前地图与目标副本不符')
                     self.note('历练 · 从已选副本地图返回，重新核对余额和战斗设置')
                     self.send('menu')
                     initial=self.page('world','menu',*F2,timeout=12)
-                # Combat setup needs the world HUD even when resuming from F2 or estate.
-                if initial in dv.ESTATE or (self.plan.auto_combat and initial!='world'):
-                    self.home()
-                if self.plan.auto_combat:self.setup()
+                if initial in F2:
+                    self.note('历练 · 从待办事项直接接手，沿用当前游戏战斗设置')
+                else:
+                    if initial not in ('world','settings','combat'):self.home()
+                    if self.plan.auto_combat:self.setup()
                 if self.select():
                     self.enter()
                     while True:
@@ -759,12 +881,13 @@ class Route:
                     self.page('world',timeout=60)
                 # select() also returns to the world when funds are insufficient.
                 initial='world'
-            if self.plan.estate:
+            if self.plan.estate and not dispatched:
                 if initial in F2:
                     self.home()
                     initial='world'
                 self.estate(initial)
             if self.plan.rewards:
+                if initial in dv.ESTATE and not self.plan.estate:self.home()
                 self.gifts()
                 self.battle_pass()
                 self.stages()
@@ -794,13 +917,11 @@ class Daily(Entry):
         if not launcher:
             try:img=game_frame(img)
             except ValueError:return Cue('idle')
-            state=dv.navigation(task_frame(img))
-            if self.plan.budget and state=='map' and dv.travel(reader,task_frame(img),self.plan):
-                return Cue('resume')
-            if not self.plan.launch_only and (state in (*F2,'menu') or self.plan.estate and state in ('estate_city','estate_list')):
-                return Cue('resume')
+            if not self.plan.launch_only:
+                state=start_stage(task_frame(img),reader,self.plan)
+                if state and state!='world':return Cue('resume',stage=state)
         cue=super().detect(img,launcher,reader)
-        if cue.kind=='reward' and not self.plan.monthly_prompt:
+        if cue.kind in (*CARDS,'reward') and not self.plan.monthly_prompt:
             return Cue('manual_reward')
         return cue
 
@@ -824,17 +945,16 @@ class Daily(Entry):
         return result+' · 需要手动确认退出游戏，已保留助手'
 
     def loop(self,path,folder):
-        if self.plan.launch:
-            msg=super().loop(path,folder)
-            if msg!=READY or (self.plan.launch_only and not self.plan.exit_after):return msg
+        msg=super().loop(path,folder)
+        if msg!=READY or (self.plan.launch_only and not self.plan.exit_after):return msg
         h=locate()
         if not h:return '请先进入游戏大世界，或勾选启动游戏'
         if read_only(h):return PERMISSION
         if self.stop.is_set():return self.stopped()
-        if not focus(h):self.progress.emit('日常暂停 · 请切回游戏窗口')
+        if not self.plan.background and not focus(h):self.progress.emit('日常暂停 · 请切回游戏窗口')
         try:
             if self.plan.launch_only:return self.finish(h,owner(h),READY)
-            self.progress.emit('正在核对日常起点 · 请保持游戏在前台')
+            self.progress.emit('正在核对日常起点 · 允许后台运行' if self.plan.background else '正在核对日常起点 · 请保持游戏在前台')
             route=Route(self,h)
             result=route.execute()
             return self.finish(h,route.identity,result)

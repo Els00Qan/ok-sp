@@ -154,7 +154,7 @@ def build_settings(p,cfg):
     p.vine_cursor.checkedChanged.connect(p.save_config)
     field(box,'红藤秘弈后台点击后归位','允许短暂移动鼠标并恢复原位。关闭后仅发送窗口消息。',p.vine_restore)
     box=section('月卡配置')
-    field(box,'自动点击小月卡页继续','进入大世界后等候 8 秒。识别到「点击空白处继续」时自动点击，关闭后会停下提醒。',saved('monthly_prompt','自动点击小月卡页继续'))
+    field(box,'自动领取小月卡','后台漏点时，等鼠标空闲，短暂切到游戏核对同一张月卡，左键补点一次后恢复鼠标和原窗口。关闭后停下提醒。',saved('monthly_prompt','自动领取小月卡'))
     box=section('运行日志')
     field(box,'本地记录','查看任务进度和异常提示。',control(Icon.HISTORY,'查看日志',lambda:p.switchTo(p.pages['logs'])))
     if getattr(p,'lumine',False):

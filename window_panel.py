@@ -13,7 +13,7 @@ METHODS=(
     ('WGC HDR','WGC_HDR','开启 HDR 后画面过亮时可尝试。'),
     ('窗口 RenderFull','BitBlt_RenderFull','兼容模式，速度较慢，适合排查黑屏。'),
 )
-INPUTS=((True,'PostMessage','允许后台窗口消息。后台战斗仍需单独确认。'),
+INPUTS=((True,'PostMessage','所有任务允许后台投递消息，请勿最小化游戏。'),
         (False,'SendInput','仅在游戏前台发送鼠标和键盘输入。'))
 
 

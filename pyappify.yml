@@ -8,6 +8,7 @@ profiles:
     requirements: "requirements.txt"
     pip_args: "--no-deps"
     use_pythonw: true
+    admin: true
     show_add_defender: true
     update: # update packages (package_update in build.yml): Mirror酱 first with the user's CD-KEY, else GitHub
       sources:

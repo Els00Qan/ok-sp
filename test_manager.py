@@ -76,8 +76,12 @@ class ManagerTests(unittest.TestCase):
                 p.window_panel.capture['WGC HDR'].click()
                 self.assertEqual(Capture.preferred,'WGC HDR')
                 self.assertEqual(p.method.text(),'WGC_HDR')
+                self.assertTrue(p.buttons['background'].isChecked())
+                self.assertTrue(p.worker.cfg['combat_background'])
+                self.assertFalse(p.worker.cfg['auto_combat'])
                 p.window_panel.interact[False].click()
                 self.assertFalse(p.buttons['background'].isChecked())
+                self.assertFalse(p.worker.cfg['combat_background'])
                 p.daily_exit.setChecked(True)
                 cfg=json.loads(p.cfgpath.read_text(encoding='utf-8'))
                 self.assertEqual(cfg['theme'],'light')
@@ -89,6 +93,7 @@ class ManagerTests(unittest.TestCase):
                     plan=begin.call_args.args[0]
                     self.assertFalse(plan.monthly_prompt or p.monthly_prompt.isEnabled())
                     self.assertTrue(plan.exit_after)
+                    self.assertFalse(plan.background)
                     p.entry_done('模拟结束')
                     self.assertFalse(p.daily_exit.isChecked())
                     self.assertTrue(p.monthly_prompt.isEnabled())
@@ -163,7 +168,7 @@ class ManagerTests(unittest.TestCase):
     def test_daily_resume_preferences_and_preview_do_not_start_a_run(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
               patch('app.read_only',return_value=False)):
-            for cfg,expected in (({},210),({'daily_budget':90},90)):
+            for cfg,expected in (({},210),({'daily_budget':90,'background':False},90)):
                 (self.root/'settings-standard.json').write_text(json.dumps(cfg),encoding='utf8')
                 for restart in (False,True):
                     p=app.Panel()
@@ -179,6 +184,7 @@ class ManagerTests(unittest.TestCase):
                             p.daily_go.click()
                             begin.assert_called_once()
                             self.assertEqual(begin.call_args.args[0].budget,expected)
+                            self.assertEqual(begin.call_args.args[0].background,cfg.get('background',True))
                             p.entry_done('模拟结束')
                     finally:
                         p.close()
@@ -188,6 +194,10 @@ class ManagerTests(unittest.TestCase):
         with patch('daily.Entry.detect',return_value=Cue('reward',(100,200))) as detect:
             self.assertEqual(flow.detect(None,True,None).kind,'reward')
             flow.plan=app.DailyPlan(monthly_prompt=False)
+            self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
+            detect.return_value=Cue('monthly',(640,565))
+            self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
+            detect.return_value=Cue('monthly_close',(640,566),'28')
             self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
             detect.return_value=Cue('auth')
             self.assertEqual(flow.detect(None,True,None).kind,'auth')

@@ -9,7 +9,7 @@ class Background(unittest.TestCase):
     def test_messages(self):
         events=[]
         def listener(h,msg,wp,lp):
-            if msg in (wc.WM_ACTIVATE,wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP,
+            if msg in (wc.WM_MOUSEWHEEL,wc.WM_ACTIVATE,wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP,wc.WM_KEYDOWN,wc.WM_KEYUP,
                        wc.WM_RBUTTONDOWN,wc.WM_RBUTTONUP,wc.WM_MBUTTONDOWN,wc.WM_MBUTTONUP):
                 events.append((msg,wp,lp & 0xffffffff))
                 return 0
@@ -46,7 +46,47 @@ class Background(unittest.TestCase):
                     self.assertEqual([(m,v) for m,v,_ in events[-2:]],[(256,vk),(257,vk)])
                 self.assertFalse(op('turn_right',dict(DEFAULTS,quest=True)))
                 self.assertFalse(op('attack',dict(DEFAULTS,quest=True,quest_fight=True)))
-                # Explicit background combat never uses the physical input route.
+                daily=dict(DEFAULTS,prepare_combat=True,daily_nav=True)
+                for key in ('menu','todo','scroll_down','turn_left'):
+                    self.assertFalse(op(key))
+                    self.assertTrue(op(key,daily))
+                self.assertEqual([m for m,_,_ in events[-8:]],[256,257,256,257,512,522,512,512])
+                self.assertEqual(events[-5][1],wc.VK_F2)
+                self.assertFalse(op('turn_right',daily))
+                self.assertTrue(DEFAULTS['background'] and DEFAULTS['combat_background'])
+                setup=dict(DEFAULTS,auto_combat=True,prepare_combat=True)
+                for key in ('menu','scroll_up','click'):
+                    self.assertTrue(op(key,setup))
+                    self.assertFalse(op(key,dict(setup,background=False)))
+                self.assertFalse(op('todo',setup))
+                for key,vk in [('settings_next',ord('E')),('settings_prev',ord('Q'))]:
+                    self.assertFalse(op(key))
+                    self.assertFalse(op(key,dict(DEFAULTS,auto_combat=True)))
+                    for opts in (daily,setup):
+                        start=len(events)
+                        self.assertTrue(op(key,opts))
+                        self.assertEqual([(m,v) for m,v,_ in events[start:]],
+                                         [(wc.WM_KEYDOWN,vk),(wc.WM_KEYUP,vk)])
+                        self.assertTrue(events[-1][2]&0xc0000000==0xc0000000)
+                        self.assertFalse(op(key,opts,allowed=lambda:False))
+                physical.assert_not_called()
+                cursor.assert_not_called()
+                self.assertTrue(op('attack',dict(DEFAULTS,quest=True,quest_fight=True,verified_battle=True)))
+                self.assertTrue(op('guard',dict(DEFAULTS,verified_battle=True)))
+                hotel=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True)
+                def room(move,options=hotel):
+                    seen=Seen('希尔伯特旅馆 · 测试',move,(1200,750))
+                    ok=background_input(h,move,seen,options,lambda:True,(720,1280))
+                    w.PumpWaitingMessages()
+                    return ok
+                for key in ('walk','turn_left','F','back','click','hotel_card'):
+                    self.assertFalse(room(key,dict(hotel,hotel_start=False)))
+                    self.assertTrue(room(key))
+                self.assertEqual(events[-2][1],ord('1'))
+                self.assertFalse(room('hotel_card',dict(hotel,hotel_route=False)))
+                self.assertFalse(room('attack'))
+                self.assertTrue(room('attack',dict(hotel,verified_battle=True)))
+                # Background combat never uses the physical input route.
                 cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
                 attack=BasicAttack()
                 def hold(opts):

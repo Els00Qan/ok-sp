@@ -62,9 +62,6 @@ class Panel(Shell):
                 # Preserve an explicit opt-out when consolidating older reward choices.
                 cfg['daily_rewards']=all(data.get(k,True) is True for k in ('daily_stages','daily_gifts','daily_pass'))
         except Exception:pass
-        # Consent is limited to this session. Never load it from a copied configuration.
-        self.combat_consent=False
-        cfg['combat_background']=False
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         launcher_ui.load_preferences(self,cfg,legacy)
         dashboard.setup(self,cfg)
@@ -74,10 +71,11 @@ class Panel(Shell):
         self.worker.ocr_text.connect(self.display_ocr)
         self.updates=Updates(self,PACKAGED)
         self.daily.progress.connect(self.entry_note)
+        self.daily.login_required.connect(self.prompt_login)
         self.daily.finished.connect(self.entry_done)
         self.worker.objective.connect(self.goal.setText)
         self.worker.objective.connect(self.task_state.setText)
-        self.note("后台仅向游戏窗口投递消息，游戏可能忽略后台输入。")
+        self.note("后台向目标窗口发送消息。游戏可能忽略输入，请勿最小化。")
         if read_only(locate()):
             self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。" if PACKAGED
                       else "游戏权限较高，当前仅能识别。请改用管理员快捷方式。")
@@ -164,37 +162,12 @@ class Panel(Shell):
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
-    def choose_combat_background(self,checked):
-        option=self.buttons['combat_background']
-        self.combat_consent=False
-        if checked and self.buttons['background'].isChecked():
-            warning=QMessageBox(self)
-            warning.setWindowTitle('允许后台自动战斗？')
-            warning.setIcon(QMessageBox.Warning)
-            warning.setText('模拟键鼠操作可能被游戏检测，导致账号警告、限制或封禁。前台运行也有风险。')
-            warning.setInformativeText('本次运行中，切出游戏后，普通自动战斗和历练自动战斗仍会向游戏窗口发送普攻、化解或闪避操作。游戏可能忽略这些操作。\n\n最小化游戏会暂停，按 F8 可停止。是否继续？')
-            confirm=warning.addButton('了解风险，允许后台战斗',QMessageBox.AcceptRole)
-            cancel=warning.addButton('保持仅前台',QMessageBox.RejectRole)
-            warning.setDefaultButton(cancel)
-            warning.setEscapeButton(cancel)
-            warning.exec()
-            self.combat_consent=warning.clickedButton()==confirm
-        if not self.combat_consent and checked:
-            with dashboard.QSignalBlocker(option):option.setChecked(False)
-        self.sync()
-        self.note('已允许后台战斗 · 仅本次运行有效' if self.combat_consent else '自动战斗仅在前台运行')
-
     def sync(self,*_):
         if self.entering:return
         cfg=self.worker.edition_config(DEFAULTS)
         cfg.update({k:v.isChecked() for k,v in self.buttons.items()})
         cfg.update(capture_preference=self.capture_preference,show_marks=self.show_marks,hotel=self.hotel_active)
-        option=self.buttons['combat_background']
-        option.setEnabled(cfg['background'] and not self.brewing)
-        if not cfg['background'] or not cfg['combat_background']:
-            self.combat_consent=False
-            with dashboard.QSignalBlocker(option):option.setChecked(False)
-        cfg['combat_background']=self.combat_consent and option.isChecked()
+        cfg['combat_background']=cfg['background']
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
         self.delay.setEnabled(cfg['dodge'] and not self.brewing)
@@ -208,8 +181,8 @@ class Panel(Shell):
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
         if cfg['hotel']:
-            self.goal.setText('希尔伯特旅馆 · '+('请在前台显示选角页或房间进度，商店和结算由你操作。'
-                              if cfg['hotel_start'] and cfg['hotel_route'] else '请在前台显示房间进度，选卡和选门由你操作。'))
+            self.goal.setText('希尔伯特旅馆 · '+('请显示选角页或房间进度，商店和结算由你操作。'
+                              if cfg['hotel_start'] and cfg['hotel_route'] else '请显示房间进度，选卡和选门由你操作。'))
         else:
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else '可点击「仅识别一次」核对游戏画面。')
         self.task_state.setText(self.goal.text())
@@ -220,7 +193,7 @@ class Panel(Shell):
         self.worker.configure(cfg,self.running,prepare)
         if prepare:
             self.note('检查简化模式 · 辅助化解开 · 四项进攻辅助开 · F8 中止')
-            self.status.setText('战斗设置检查需要前台 · 请切回游戏大世界或设置页')
+            self.status.setText('正在核对战斗设置 · 请停在大世界或战斗设置页')
         self.input_mode.setText('PostMessage' if cfg['background'] else 'SendInput')
         self.tasks.refresh()
         self.refresh_power()
@@ -264,7 +237,7 @@ class Panel(Shell):
                                *(self.buttons[k] for k in self.tasks.spec if k in self.buttons))
                                if w.isEnabled()]
             for widget in self.hotel_locked:widget.setEnabled(False)
-            text='希尔伯特旅馆已启动 · 请切回游戏，F8 停止'
+            text='希尔伯特旅馆已启动 · 请勿最小化游戏，F8 停止'
         self.hotel_go.setText('停止任务    F8' if self.hotel_active else '运行任务')
         self.hotel_go.symbol=FluentIcon.PAUSE if self.hotel_active else FluentIcon.PLAY_SOLID
         self.hotel_go.refresh()
@@ -312,7 +285,7 @@ class Panel(Shell):
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
                            budget=self.daily_limit(),
                            auto_combat=self.daily_auto_combat.isChecked(),
-                           combat_background=self.worker.cfg.get('combat_background',False),
+                           background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value())
         except ValueError as exc:
@@ -335,6 +308,11 @@ class Panel(Shell):
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
         if self.daily.begin(plan,self.launcher_path,folder) is False:
             self.entry_done('上一轮日常正在结束，请稍后再点「运行任务」')
+
+    def prompt_login(self):
+        if self.entering and not self.daily.stop.is_set():
+            QApplication.alert(self,15000)
+            QApplication.beep()
 
     def entry_note(self,text):
         print(time.strftime('%Y-%m-%d %H:%M:%S'),'每日任务',text,flush=True)

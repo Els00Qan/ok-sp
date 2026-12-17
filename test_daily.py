@@ -2,8 +2,196 @@
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
-from daily import Daily, Ledger, Route, RewardApproach
+from daily import Daily, Ledger, Route, RewardApproach, start_stage
 from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
+
+
+class DailyTakeover(unittest.TestCase):
+    def route(self,**options):
+        r=Route.__new__(Route)
+        r.plan=Plan(**options)
+        r.book=Ledger(r.plan)
+        r.free=0
+        r.reader=None
+        for name in ('note','page','home','send','click','stable','attack','cam','battle',
+                     'select','setup','enter','estate','gifts','battle_pass','stages'):
+            setattr(r,name,Mock())
+        r.select.return_value=False
+        return r
+
+    def test_recognized_pages_respect_enabled_tasks(self):
+        with patch('daily.dv.navigation') as nav:
+            for stage in ('plan','pass_tasks','pass_track','got','pass_up','events','settings','combat'):
+                nav.return_value=stage
+                self.assertEqual(start_stage(None,None,Plan()),stage)
+            for stage in ('claim','detail','estate_report','estate_team'):
+                nav.return_value=stage
+                self.assertEqual(start_stage(None,None,Plan()),'')
+                self.assertEqual(start_stage(None,None,Plan(budget=60,estate=True)),stage)
+
+    def test_f2_direct_takeover_respects_budget_switch(self):
+        for stage in ('roam','training','todo'):
+            r=self.route(budget=210,estate=True)
+            r.page.return_value=stage
+            order=Mock()
+            order.attach_mock(r.select,'select')
+            order.attach_mock(r.estate,'estate')
+            r.execute()
+            r.home.assert_not_called()
+            r.setup.assert_not_called()
+            self.assertEqual([c[0] for c in order.method_calls],['select','estate'])
+        r=self.route(budget=0)
+        r.page.return_value='roam'
+        r.execute()
+        r.select.assert_not_called()
+        r.gifts.assert_called_once()
+
+    def test_training_label_requires_inactive_f2_tab(self):
+        import daily_vision as dv
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        reader=Mock()
+        point=('历练',458,159)
+        with patch('daily_vision.scene',return_value='roam') as scene:
+            for rows in ([],[point,point],[('领取',458,159)],[('历练',458,298)]):
+                reader.words.return_value=rows
+                self.assertIsNone(dv.training_tab(reader,img))
+            reader.words.return_value=[point]
+            self.assertEqual(dv.training_tab(reader,img),point[1:])
+            scene.return_value='world'
+            self.assertIsNone(dv.training_tab(reader,img))
+            scene.return_value='training'
+            self.assertEqual(dv.training_tab(reader,img),())
+            scene.return_value='todo'
+            x,y=dv.T['xy_training']
+            h,w=dv.T['training'].shape
+            img[y:y+h,x:x+w]=dv.T['training'][:,:,None]
+            self.assertIsNone(dv.training_tab(reader,img))
+
+    def test_training_direct_mouse_and_retry_only_same_tab(self):
+        pt=(458,159)
+        for frames,expected in (([()],0),([pt,()],1),([pt,pt,()],2)):
+            r=self.route(budget=210)
+            r.h=1
+            r.valid=Mock(return_value=True)
+            r.stable.side_effect=frames
+            r.page.return_value='roam'
+            r.wait=Mock()
+            with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.focus') as focus:
+                r.todo('training')
+                focus.assert_called_once_with(1)
+            self.assertEqual(r.send.call_count,expected)
+            for c in r.send.call_args_list:
+                self.assertEqual(c.args[:2],('click',pt))
+                self.assertTrue(c.kwargs['foreground'])
+        for frames in ([pt,(465,159)],[pt,pt,pt]):
+            r.stable.side_effect=frames
+            r.send.reset_mock()
+            with patch('daily.w.GetForegroundWindow',return_value=1),self.assertRaises(RuntimeError):
+                r.open_training()
+            self.assertEqual(r.send.call_count,len(frames)-1)
+
+    def test_training_physical_click_never_falls_back_to_messages(self):
+        r=Mock(plan=Plan(budget=210),h=1,stamp=0)
+        with patch('daily.clock',return_value=0),patch('daily.perform') as fg,patch('daily.background_input') as bg:
+            r.valid.return_value=False
+            with self.assertRaises(RuntimeError):Route.send(r,'click',(458,159),foreground=True)
+            fg.assert_not_called()
+            r.valid.return_value=True
+            Route.send(r,'click',(458,159),foreground=True)
+            self.assertEqual(fg.call_args.args[2].point,(916,318))
+            bg.assert_not_called()
+
+    def test_setup_esc_returns_directly_or_through_menu(self):
+        from test_defense import settings,exit_frame
+        for via_menu in (True,False):
+            r=self.route(budget=60)
+            r.stable.return_value=False
+            frames=[settings(795,'on')]
+            if via_menu:frames.append(exit_frame('menu'))
+            frames.append(exit_frame('world'))
+            r.frame=lambda:frames[0]
+            r.send.side_effect=lambda *args:frames.pop(0)
+            r.wait=Mock()
+            with patch('daily.clock',side_effect=lambda:float(r.wait.call_count)):
+                Route.setup(r)
+            self.assertEqual([c.args for c in r.send.call_args_list],[('menu',(),0)]*(1+via_menu))
+            r.page.assert_called_once_with('world')
+
+    def test_setup_resumes_in_place_only_when_required(self):
+        for stage in ('settings','combat'):
+            r=self.route(budget=60)
+            r.page.return_value=stage
+            r.execute()
+            r.click.assert_not_called()
+            r.home.assert_not_called()
+            r.setup.assert_called_once()
+            r.select.assert_called_once()
+            r=self.route(budget=60,auto_combat=False)
+            r.page.side_effect=[stage,'world']
+            r.execute()
+            r.click.assert_called_once_with(1230,42)
+            r.setup.assert_not_called()
+
+    def test_take_over_fight_then_select_configured_target(self):
+        for stage in ('battle','loot','weekly_loot','claim'):
+            r=self.route(budget=90,estate=True)
+            r.page.side_effect=[stage,'world']
+            r.stable.side_effect=[Bill(176,30,2,2),(30,2)]
+            r.execute()
+            self.assertEqual(r.book.confirmed,60)
+            self.assertEqual(r.book.left,30)
+            self.assertEqual([c.args for c in r.click.call_args_list],[(754,510),(470,660)])
+            if stage=='claim':r.battle.assert_not_called()
+            else:r.battle.assert_called_once_with(resume=stage)
+            r.select.assert_called_once()
+            r.estate.assert_called_once_with('world')
+
+    def test_claim_mismatch_and_last_budget_unit(self):
+        r=self.route(budget=30)
+        r.stable.return_value=Bill(120,60,1,2)
+        r.page.return_value='claim'
+        with self.assertRaisesRegex(RuntimeError,'费用不符'):r.execute()
+        r.click.assert_not_called()
+        r=self.route(budget=30)
+        r.page.side_effect=['claim','world']
+        r.stable.side_effect=[Bill(180,30,2,2),Bill(180,30,1,2),(30,1)]
+        r.execute()
+        self.assertEqual(r.book.confirmed,30)
+        r.select.assert_not_called()
+        self.assertEqual(r.click.call_args_list[-1].args,(470,660))
+
+    def test_old_receipt_is_not_a_new_payment(self):
+        r=self.route(budget=60)
+        r.page.side_effect=['result','world']
+        r.stable.return_value=(30,2)
+        r.execute()
+        r.click.assert_called_once_with(470,660)
+        self.assertEqual(r.book.confirmed,0)
+        r.select.assert_called_once()
+
+    def test_intermediate_pages_and_dispatch_are_not_repeated(self):
+        r=self.route(estate=True,budget=60)
+        r.page.side_effect=['got','estate_report']
+        r.execute()
+        r.click.assert_called_once_with(640,661)
+        r.estate.assert_called_once_with('estate_report')
+        r.select.assert_called_once()
+        r=self.route()
+        r.page.side_effect=['pass_up','pass_track']
+        r.execute()
+        r.click.assert_called_once_with(640,555)
+        r.home.assert_called_once()
+        r.gifts.assert_called_once()
+
+    def test_resumed_detail_checks_name_before_entering(self):
+        r=self.route(budget=60)
+        r.page.side_effect=['detail','world']
+        r.stable.return_value=('其他副本',2,30,120)
+        r.execute()
+        r.send.assert_called_once_with('menu')
+        r.enter.assert_not_called()
+        r.select.assert_called_once()
 
 
 class Budgets(unittest.TestCase):
@@ -407,7 +595,35 @@ class Budgets(unittest.TestCase):
             with self.assertRaises(RuntimeError):finder.step(r,None,66)
             r.send.assert_not_called()
 
-    def test_daily_auto_combat_default(self):
+    def test_daily_background_dispatch_and_stop(self):
+        r=Mock(plan=Plan(),h=1,shape=(720,1280),stamp=0,identity=(1,10))
+        r.stop.is_set.return_value=False
+        with (patch('daily.w') as win,patch('daily.owner',return_value=r.identity),
+              patch('daily.down',return_value=False),patch('daily.is_game',return_value=True),
+              patch('daily.clock',return_value=0),patch('daily.perform') as fg,
+              patch('daily.background_input') as bg):
+            win.GetForegroundWindow.return_value=3
+            win.IsIconic.return_value=False
+            self.assertTrue(Route.valid(r))
+            Route.send(r,'todo')
+            self.assertTrue(bg.call_args.args[3]['daily_nav'])
+            bg.return_value=False
+            with self.assertRaises(RuntimeError):Route.send(r,'click',(223,125))
+            fg.assert_not_called()
+            r.plan=Plan(background=False)
+            self.assertFalse(Route.valid(r))
+            win.GetForegroundWindow.return_value=r.h
+            self.assertTrue(Route.valid(r))
+            Route.send(r,'menu')
+            fg.assert_called_once()
+            win.IsIconic.return_value=True
+            self.assertFalse(Route.valid(r,True))
+            win.IsIconic.return_value=False
+            r.stop.is_set.return_value=True
+            self.assertFalse(Route.valid(r,True))
+
+    @patch('daily.w.GetForegroundWindow',return_value=1)
+    def test_daily_auto_combat_default(self,foreground):
         r=Mock(plan=Plan(budget=60),h=1,shape=(720,1280),stamp=0)
         self.assertTrue(r.plan.auto_combat)
         r.attack.sustain.return_value=False
@@ -424,12 +640,12 @@ class Budgets(unittest.TestCase):
         r.send.assert_called_once_with('F')
         self.assertTrue(r.attack.release.called)
 
-    def test_daily_background_only_during_combat(self):
-        self.assertFalse(Plan().combat_background)
+    def test_daily_background_combat_through_reward(self):
+        self.assertTrue(Plan().background and Plan().combat_background)
         r=Mock(plan=Plan(budget=60,combat_background=True),h=1,shape=(720,1280),stamp=0)
         with patch('daily.dv.navigation',return_value='world'),patch('daily.Guard') as guard,patch('daily.dv.prompt',return_value=True) as prompt, \
              patch('daily.clock',return_value=0),patch('daily.w') as window,patch('daily.background_input') as bg:
-            window.GetForegroundWindow.side_effect=[2,2,2,2,2,1,1,1]
+            window.GetForegroundWindow.return_value=2
             guard.return_value.observe.side_effect=[
                 ('战斗中',(),''),('战斗中',(),''),('按键提示 · 右键化解',(),'guard'),None,None,None]
             Route.battle(r)

@@ -98,6 +98,36 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(self.action(g,'cards'),[('click',(2292,1320))])
         self.assertFalse(self.action(g,'cards'))
 
+    def test_background_hotel_setup_and_room_actions(self):
+        from worker import Worker
+        from simple_combat import Step
+        from vision import Seen
+        pic=np.zeros((720,1280,3),np.uint8)
+        for auto,bg in ((True,True),(False,True),(False,False)):
+            worker=Worker()
+            worker.configure(dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
+                                  auto_combat=auto,background=bg),True)
+            counter=iter(range(4))
+            with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
+                  patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+                  patch('worker.read_only',return_value=False),patch('worker.perform') as foreground,
+                  patch('worker.background_input') as send,patch('worker.Setup') as setup,
+                  patch.object(worker.exit,'wait',side_effect=lambda _:next(counter,4)==4),
+                  patch('worker.Guard.observe',return_value=None),
+                  patch('worker.Hotel.observe',return_value=Seen('希尔伯特旅馆 · 开启战斗','F')),
+                  patch('worker.Hotel.record')):
+                win.GetForegroundWindow.return_value=2
+                win.IsIconic.return_value=False
+                cam.return_value.grab.return_value=pic
+                setup.return_value.ready=False
+                setup.return_value.observe.return_value=setup.return_value.propose.return_value=Step('打开游戏菜单','menu')
+                worker.loop()
+                foreground.assert_not_called()
+                if bg:
+                    self.assertEqual(send.call_args.args[1],'menu' if auto else 'F')
+                    self.assertTrue(send.call_args.args[3]['background'])
+                else:send.assert_not_called()
+
     def test_unverified_roster_waits_for_setup(self):
         from worker import Worker
         w=Worker()

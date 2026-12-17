@@ -10,7 +10,7 @@ import win32process
 from screen import u, w, is_game
 
 DEFAULTS=dict(background=True, talk=True, skip=False,
-              auto_combat=False, combat_background=False, guard=True, dodge=True, dodge_ms=200, hold=1150,
+              auto_combat=False, combat_background=True, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100)
 class Gate:
@@ -65,8 +65,9 @@ class Input(c.Structure):
     _fields_=[('kind',c.c_ulong),('event',Event)]
 
 WHEEL={'scroll_down':-120,'scroll_up':120}
-SCANS={'hotel_card':2,'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
-VIRTUAL={'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
+SETTINGS_KEYS=('settings_prev','settings_next')
+SCANS={'settings_prev':0x10,'settings_next':0x12,'hotel_card':2,'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
+VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('1'),'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
          'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 COFFEE_SETTLE=.100
@@ -94,7 +95,7 @@ def down(vk):
 
 def background_combat(cfg):
     return bool(cfg and cfg.get('auto_combat') and cfg.get('background')
-                and cfg.get('combat_background') and not cfg.get('hotel'))
+                and cfg.get('combat_background'))
 
 def same_target(h,owner):
     try:
@@ -260,7 +261,7 @@ def perform(h, move, seen, cfg, allowed, shape):
         return False
     if move=='todo' and not cfg.get('daily_nav'):return False
     if move=='menu' and not (cfg.get('prepare_combat') or cfg.get('vine_entry')):return False
-    if move in WHEEL and not cfg.get('prepare_combat'):return False
+    if (move in WHEEL or move in SETTINGS_KEYS) and not cfg.get('prepare_combat'):return False
     height,width=physical_shape(shape)
     attempt=cfg.get('attempt')
     def safe():
@@ -268,6 +269,7 @@ def perform(h, move, seen, cfg, allowed, shape):
                 and w.GetClientRect(h)==(0,0,width,height)
                 and not any(down(k) for k in (17,18,91,92)))
     blocked={'guard':(2,16),'dodge':(16,2)}.get(move,(1,2,70,32))
+    if move in SETTINGS_KEYS:blocked+=(16,69,81)
     if cfg.get('hotel') and move in ('walk','near','turn_left','turn_right','F') and not cfg.get('hotel_start'):
         return False
     if move=='hotel_card':
@@ -389,10 +391,27 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
 
 def background_input(h, move, seen, cfg, allowed, shape):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
-    if move=='menu' and not cfg.get('vine_entry'):return False
-    if move in ('todo','hotel_card') or move in WHEEL or cfg.get('prepare_combat'):return False
-    if cfg.get('hotel') or move=='attack':return False
-    if move in ('guard','dodge') and not (background_combat(cfg) and cfg.get(move)):return False
+    daily=cfg.get('daily_nav') and cfg.get('prepare_combat')
+    setup=cfg.get('prepare_combat') and background_combat(cfg)
+    hotel=cfg.get('hotel') and not setup
+    if move=='menu' and not (daily or setup or cfg.get('vine_entry')):return False
+    if move=='todo' and not daily:return False
+    if (move in WHEEL or cfg.get('prepare_combat')) and not (daily or setup):return False
+    if move in SETTINGS_KEYS and not (daily or setup):return False
+    if setup and move not in ('menu','click',*WHEEL,*SETTINGS_KEYS):return False
+    if move=='hotel_card' and not hotel:return False
+    if hotel:
+        if seen.action!=move or not seen.label.startswith('希尔伯特旅馆 · '):return False
+        if move not in ('attack','guard','dodge'):
+            if not cfg.get('hotel_start'):return False
+            if move in ('hotel_card','click','back'):
+                if not cfg.get('hotel_route'):return False
+            elif move not in ('walk','near','F','turn_left','turn_right'):return False
+    if move=='attack' and not (cfg.get('verified_battle') and
+                              (hotel or cfg.get('quest') and cfg.get('quest_fight'))):return False
+    if move in ('guard','dodge'):
+        if not cfg.get(move) or not cfg.get('combat_background'):return False
+        if not cfg.get('verified_battle') and not background_combat(cfg):return False
     if not cfg.get('background') or not is_game(h) or not allowed():
         return False
     owner=win32process.GetWindowThreadProcessId(h)
@@ -406,6 +425,28 @@ def background_input(h, move, seen, cfg, allowed, shape):
     height,width=physical_shape(shape)
     if not safe():
         return False
+    if (daily or setup) and move in WHEEL:
+        x,y=client_point(shape,seen.point)
+        if not (0<=x<width and 0<=y<height):return False
+        sx,sy=w.ClientToScreen(h,(x,y))
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
+        if not safe():return False
+        w.PostMessage(h,wc.WM_MOUSEWHEEL,(WHEEL[move]&0xffff)<<16,((sy&0xffff)<<16)|(sx&0xffff))
+        return True
+    if (daily or hotel) and move in ('turn_left','turn_right'):
+        # A scoped mouse move only. Raw-input clients may ignore it.
+        if not seen.point:return False
+        x,_=client_point(shape,seen.point)
+        cx,cy=width//2,height//2
+        if not 0<=x<width or x==cx or (move=='turn_left')!=(x<cx):return False
+        percent,gain=(42,2) if cfg.get('weekly_nav') else (11,.56)
+        if hotel:percent,gain=(29,1.8) if cfg.get('hotel_route') else (4,.11)
+        limit=width*percent//100
+        dx=max(-limit,min(limit,round((x-cx)*gain)))
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
+        if not safe():return False
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
+        return True
     if move in VIRTUAL:
         vk=VIRTUAL[move]
         flags=(win32api.MapVirtualKey(vk,0)<<16)|1
@@ -416,7 +457,7 @@ def background_input(h, move, seen, cfg, allowed, shape):
         held=wc.MK_LBUTTON if cfg.get('holding_attack') else 0
         press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON|held,pos)
         release=(wc.WM_RBUTTONUP,held,pos)
-    elif move in ('click','hold'):
+    elif move in ('click','hold','attack'):
         # Grabbing uses the existing aim. Story buttons use client coordinates.
         x,y=seen.point if move=='click' else (1280,720)
         x,y=client_point(shape,(x,y))

@@ -1,5 +1,6 @@
 from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame
 from vision import Vision,Seen
+from entry import STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
 from combat import Guard
 from daily_vision import navigation, weekly_complete
@@ -71,8 +72,9 @@ class Worker(QObject):
     def check_combat(self,setup,cam,h,bg,layout,small,version):
         def valid():
             return (version==self.version and (self.live or self.preparing) and
-                    not self.exit.is_set() and w.GetForegroundWindow()==h and not read_only(h))
-        if bg or w.GetForegroundWindow()!=h:
+                    not self.exit.is_set() and (w.GetForegroundWindow()!=h)==bg and
+                    (not bg or background_combat(self.cfg)) and not read_only(h))
+        if not valid():
             setup.suspend()
             return
         step=setup.observe(small,CLOCK())
@@ -95,7 +97,8 @@ class Worker(QObject):
             fresh=task_frame(layout.frame(img))
             return setup.propose(fresh)==step
         options=dict(self.cfg,prepare_combat=True)
-        if refresh() and perform(h,step.action,step.seen(),options,valid,layout):
+        dispatch=background_input if bg else perform
+        if refresh() and dispatch(h,step.action,step.seen(),options,valid,layout):
             self.event.emit('自动战斗 · '+step.label)
             setup.record(step,CLOCK())
 
@@ -176,8 +179,8 @@ class Worker(QObject):
                             continue
                     observing=read_only(h)
                     bg=w.GetForegroundWindow()!=h
-                    bg_combat=(bg and self.live and not self.preparing and self.checked==h and
-                               not observing and not probe and background_combat(cfg))
+                    bg_allowed=cfg['background'] and not observing and not probe
+                    bg_combat=bg_allowed and background_combat(cfg)
                     self.combat_focus(bg and not bg_combat)
                     if bg!=last_bg:
                         attack.release()
@@ -229,7 +232,10 @@ class Worker(QObject):
                     previous_layout=layout
                     raw=layout.frame(raw)
                     small=task_frame(raw)
-                    if probe=='ocr':
+                    stage=recognize_entry(raw,False,vision) if probe else None
+                    if probe=='ocr' and stage.kind in ('auth','saved_login'):
+                        self.ocr_text.emit(STAGE_NAMES[stage.kind])
+                    elif probe=='ocr':
                         # Explicit, one-shot OCR. Exclude the UID strip, never log the text.
                         rows=vision.words(small,0,0,1280,673,.78,1.25)
                         self.ocr_text.emit('  ·  '.join(s for s,_,_ in rows) or '当前画面未识别出文字')
@@ -238,11 +244,11 @@ class Worker(QObject):
                     task_seen=None
                     auto=cfg.get('auto_combat',False)
                     hotel_on=cfg.get('hotel',False)
-                    if bg and not probe and (hotel_on or (battle and not bg_combat) or (auto and (self.preparing or self.checked!=h))):
+                    if bg and auto and not probe and not observing and not bg_combat:
                         attack.release()
                         guard.reset()
                         hotel.interrupt()
-                        self.status.emit(('旅馆任务' if hotel_on else '自动战斗')+'已暂停 · 等待切回游戏')
+                        self.status.emit('自动战斗已暂停 · 等待切回游戏')
                         self.exit.wait(.14)
                         continue
                     need_setup=auto and not probe and (self.preparing or self.checked!=h)
@@ -280,7 +286,9 @@ class Worker(QObject):
                     if not basic or observing or probe:attack.release()
                     quest_on=cfg.get('quest',False) and not hotel_on
                     controller=quest
-                    if hotel_on:
+                    if probe and stage.kind in STAGE_NAMES:
+                        seen=Seen(STAGE_NAMES[stage.kind],point=tuple(2*n for n in stage.point))
+                    elif hotel_on:
                         controller=hotel
                         picture=small if raw.shape[1]>=1280 else None
                         seen=task_seen=hotel.observe(picture,battle,vision,cfg,stamp)
@@ -292,7 +300,7 @@ class Worker(QObject):
                         # Keep the hotel objective, progress and warning checks even
                         # when the game's simplified rotation handles skills.
                         basic=basic and (seen.action=='attack' or
-                                         (attack.held and battle[0].startswith('按键提示')
+                                         ((attack.held or attack.posted) and battle[0].startswith('按键提示')
                                           and seen.label.endswith(battle[0])))
                         if not basic:attack.release()
                     elif auto and battle:
@@ -376,7 +384,9 @@ class Worker(QObject):
                     else:
                         move=gate.choose(seen,cfg,CLOCK())
                     dispatch=background_input if bg else perform
-                    if bg and move in ('attack','guard','dodge') and not (bg_combat and battle):continue
+                    if bg and move in ('attack','guard','dodge'):
+                        if not (bg_allowed and battle):continue
+                        cfg=dict(cfg,verified_battle=True)
                     if move and dispatch(h,move,seen,cfg,allowed,layout):
                         # Prompt reactions are already debounced by Guard.
                         if not basic:

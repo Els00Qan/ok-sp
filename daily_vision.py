@@ -50,12 +50,13 @@ class Plan:
     dodge:bool=True
     dodge_ms:int=200
     auto_combat:bool=True
-    combat_background:bool=False
+    combat_background:bool=True
     estate:bool=False
     coffee:bool=True
     consumable:bool=True
     exit_after:bool=False
     monthly_prompt:bool=True
+    background:bool=True
 
     @property
     def launch_only(self):
@@ -397,6 +398,19 @@ def weekly_start(v,img):
     if abs(x-918)>12 or abs(u-1143)>12 or max(abs(y-659),abs(t-659))>8:return None
     title=v.words(img,46,19,158,72,.80,2.5)
     if len(title)==1 and title[0][0]=='搭档':return (1143,659)
+
+
+def training_tab(v,img):
+    # Empty tuple means the list is already open. Never click an active tab
+    # while its sidebar is still loading, or a task's 领取/前往 below it.
+    state=scene(img)
+    if state=='training':return ()
+    if state not in ('roam','todo'):return None
+    g=gray(img)
+    if has(g,'training',.73):return None
+    hits=[(x,y) for s,x,y in v.words(img,437,143,489,178,.76,3)
+          if s=='历练' and abs(x-458)<=10 and abs(y-160)<=7]
+    if len(hits)==1:return hits[0]
 
 
 def category(v,img,group):

@@ -167,6 +167,17 @@ class Navigation(unittest.TestCase):
                 p.worker.halted.emit('退房')
                 flash.assert_called_once_with(p,15000)
 
+    def test_login_alert_keeps_daily_running(self):
+        p=self.p
+        with (patch.object(p.daily,'begin'),patch('app.QApplication.alert') as flash,
+              patch('app.QApplication.beep') as beep):
+            p.start_daily()
+            p.daily.login_required.emit()
+            self.assertTrue(p.entering)
+            flash.assert_called_once_with(p,15000)
+            beep.assert_called_once()
+            p.daily.finished.emit('每日任务完成')
+
     def test_daily_auto_stop_uses_single_existing_login_alert(self):
         p=self.p
         with (patch.object(p.daily,'begin'),patch.object(p,'isActiveWindow',return_value=False),
