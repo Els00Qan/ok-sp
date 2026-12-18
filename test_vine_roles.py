@@ -69,7 +69,11 @@ class RoleShopPolicies(TestCase):
         self.assertEqual(role_policy(5).name,'尔阁')
         self.assertEqual(role_policy(6).name,'Gratia')
         o5=self.order(5)
-        self.assertLess(o5.index('同乐之冠'),o5.index('偶数至上'))
+        self.assertEqual(set(o5[:4]),{'同乐之冠','同盟','金月之冠','同谋'})
+        for name in ('安可','首秀','二进之冠','偶合之冠','偶数至上','奇数至上'):
+            self.assertNotIn(name,o5)
+        self.assertEqual(role_policy(5).lagers,('同心拉格','烟熏拉格','四彩拉格'))
+        self.assertLess(o5.index('同心拉格'),o5.index('烟熏拉格'))
         o6=self.order(6)
         self.assertNotIn('霜雪之冠',o6)
         self.assertNotIn('血蔷之冠',o6)

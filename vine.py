@@ -420,6 +420,8 @@ def shop_order(strategy,played,owned=(),hero=None):
     weights=apply_role_weights(weights,hero)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
     lagers=route_lagers(played)
+    policy=role_policy(hero)
+    if policy and policy.lagers:lagers=tuple(dict.fromkeys(policy.lagers+lagers))
     if strategy=='flush':
         lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
     elif strategy=='smart':

@@ -28,6 +28,7 @@ class RolePolicy:
     boost:dict=field(default_factory=dict)
     weaken:dict=field(default_factory=dict)
     save_clues:bool=False
+    lagers:tuple=()
     reroll_min:int=23
     max_rerolls:int=3
 
@@ -60,13 +61,15 @@ ROLE_POLICIES={
                         '首秀':1,'上流阶层':1,'安可':1},
                  weaken={'最后一战':5,'穷途之冠':4},
                  save_clues=True,reroll_min=24,max_rerolls=3),
-    5:RolePolicy('尔阁','手牌上限+2但知情者上限-1：10张牌易凑五张牌型，4格位置只放最强倍率',
-                 boost={'同乐之冠':5,'同盟':4,'同谋':3,'饱和集':3,'双射之冠':2,
-                        '加冕':2,'二进之冠':2,'孪生之冠':2,'节俭':2,'最后一战':3,
-                        '默契之冠':2,'众者之冠':2,'顺与从':2,'三位之冠':2,
-                        '承继之冠':2,'血亲之冠':2,'储君之冠':1,'镜中之冠':1},
-                 weaken={'偶数至上':3,'奇数至上':3,'节律之冠':2,'长风之冠':1},
-                 reroll_min=22,max_rerolls=3),
+    5:RolePolicy('尔阁','手牌上限+2但知情者上限-1：10张牌主攻同族，优先同乐+同盟+金月+同谋，4格只留强牌',
+                 drop=('二进之冠','穷途之冠','孪生之冠','上流阶层','双子之冠','储君之冠',
+                       '默契之冠','安可','偶合之冠','霜雪之冠','长风之冠','血蔷之冠','首秀',
+                       '偶数至上','奇数至上'),
+                 boost={'同乐之冠':11,'同盟':8,'金月之冠':13,'同谋':10,'公信之冠':15,
+                        '双射之冠':2,'加冕':3,'节俭':2,'血亲之冠':8,'最后一战':3,
+                        '饱和集':3,'顺与从':3},
+                 lagers=('同心拉格','烟熏拉格','四彩拉格'),
+                 reroll_min=20,max_rerolls=3),
     6:RolePolicy('Gratia','开局牌组只有26张月牙和26张羽毛：只留月/羽花色，同色极易',
                  drop=('霜雪之冠','血蔷之冠'),
                  boost={'同乐之冠':7,'金月之冠':5,'长风之冠':5,'同盟':3,'孪生之冠':3,
@@ -89,5 +92,5 @@ def apply_role_weights(weights,hero):
     for name,delta in policy.weaken.items():
         if name in result:result[name]=max(1,result[name]-delta)
     for name,delta in policy.boost.items():
-        if name in result:result[name]+=delta
+        result[name]=result.get(name,0)+delta
     return result
