@@ -40,6 +40,31 @@ class RoleShopPolicies(TestCase):
         self.assertEqual(self.order(None),self.order(99))
         self.assertEqual(apply_role_weights({'加冕':13,'双射之冠':16},None),{'加冕':13,'双射之冠':16})
 
+    def test_bianqin_saves_resources_for_end_of_round_clues(self):
+        from vine_rules import Choice,Rules,_play_out,plan
+        p=role_policy(4)
+        self.assertEqual(p.name,'边沁')
+        self.assertTrue(p.save_clues)
+        order=self.order(4)
+        self.assertLess(order.index('节俭'),order.index('二进之冠'))
+        self.assertGreater(order.index('最后一战'),order.index('同乐之冠'))
+        cards='AB KY KB 9Y 9G 6R 5G 4G'.split()
+        action=Choice('弃牌',(5,6,7),0)
+        sample=('KR','TR','JR','9B','8B')
+        self.assertEqual(len(_play_out(cards,Rules(discards=1),250,2,1,sample,action,full=True)),2)
+        self.assertEqual(_play_out(cards,Rules(discards=1),250,2,1,sample,action,full=True,
+                                   with_discards=True),(648,1,0))
+        # 边沁 must enter the rollout with discard reporting enabled.
+        from unittest.mock import patch
+        real=_play_out; calls=[]
+        def spy(*a,**k):
+            calls.append(k); return real(*a,**k)
+        with patch('vine_rules._play_out',side_effect=spy):
+            move=plan(cards,Rules(discards=3),1000,2,3,strategy='smart',seen=cards,
+                      save_clues=True)[1]
+        self.assertTrue(move)
+        self.assertTrue(any(call.get('with_discards') for call in calls))
+
 
 if __name__=='__main__':
     import unittest

@@ -6,6 +6,9 @@ The role page buffs change the value of informants and the shop tempo:
            stronger single-play payoffs.
   03 劳伦: no face cards in the opening deck -> face-dependent informants
            are dead picks.
+  04 边沁: end-of-round clues equal unused plays + unused discards, and no
+           other clue bonus -> finish with as few spent plays/discards as
+           possible; one-shot payoff informants matter more than repeat plays.
 The rule engine itself already adapts to the current play/discard counts
 read from the table; these policies only tune routing and shopping.
 """
@@ -18,6 +21,8 @@ class RolePolicy:
     note:str=''
     drop:tuple=()
     boost:dict=field(default_factory=dict)
+    weaken:dict=field(default_factory=dict)
+    save_clues:bool=False
     reroll_min:int=23
     max_rerolls:int=3
 
@@ -41,6 +46,15 @@ ROLE_POLICIES={
                         '顺与从':2,'三位之冠':2,'承继之冠':2,'血亲之冠':2,
                         '金月之冠':2,'霜雪之冠':2,'血蔷之冠':2,'长风之冠':2},
                  reroll_min=23,max_rerolls=3),
+    4:RolePolicy('边沁','回合结束按剩余出牌+弃牌得线索：少用资源、优先单次高倍，不再获得额外线索',
+                 boost={'双射之冠':2,'加冕':2,'二进之冠':2,'同谋':2,'孪生之冠':2,
+                        '双子之冠':4,'默契之冠':4,'饱和集':3,'同乐之冠':3,'同盟':1,
+                        '三位之冠':2,'承继之冠':2,'血亲之冠':2,'顺与从':2,
+                        '偶数至上':2,'奇数至上':2,'偶合之冠':2,'节俭':4,
+                        '金月之冠':2,'霜雪之冠':2,'血蔷之冠':2,'长风之冠':2,
+                        '首秀':1,'上流阶层':1,'安可':1},
+                 weaken={'最后一战':5,'穷途之冠':4},
+                 save_clues=True,reroll_min=24,max_rerolls=3),
 }
 
 
@@ -53,6 +67,8 @@ def apply_role_weights(weights,hero):
     if not policy:return weights
     result=dict(weights)
     for name in policy.drop:result.pop(name,None)
+    for name,delta in policy.weaken.items():
+        if name in result:result[name]=max(1,result[name]-delta)
     for name,delta in policy.boost.items():
         if name in result:result[name]+=delta
     return result

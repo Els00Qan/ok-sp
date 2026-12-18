@@ -307,7 +307,7 @@ def _samples(cards,seen,count=24):
     return [tuple(ring[i:i+len(deck)]) for i in range(min(count,len(deck)))]
 
 
-def _play_out(cards,rules,needed,plays,discards,sample,action,full=False):
+def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_discards=False):
     discard=action.name=='弃牌'
     context=replace(rules,discards=discards-int(discard),
                     marks={k:v for k,v in rules.marks.items() if k not in action.picks},
@@ -341,10 +341,11 @@ def _play_out(cards,rules,needed,plays,discards,sample,action,full=False):
                         marks={k:v for k,v in context.marks.items() if k not in picks},
                         rhythm_runs=context.rhythm_runs+int(turn.name in ('连环','族中秘闻')),
                         last_play=(left==1))
-    return total,left
+    return (total,left,context.discards) if with_discards else (total,left)
 
 
-def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,deadline=None):
+def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,deadline=None,
+              save_clues=False):
     """Compare actions on identical unseen decks. Only the first action is real."""
     deck=[c for c in DECK if c not in cards and c not in seen]
     if len(deck)<5 and not full:
@@ -380,27 +381,40 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
             batch=samples[start:start+4]
             for action in options:
                 for sample in batch:
-                    total,left=_play_out(cards,rules,needed,plays,discards,sample,action,full)
+                    if save_clues:
+                        # 边沁: unused plays and unused discards both become clues.
+                        total,left,dleft=_play_out(cards,rules,needed,plays,discards,sample,
+                                                   action,full,with_discards=True)
+                    else:
+                        total,left=_play_out(cards,rules,needed,plays,discards,sample,action,full)
+                        dleft=0
                     if total>=needed:
                         totals[action][0]+=1
-                        totals[action][1]+=left
+                        totals[action][1]+=left+dleft
                     totals[action][2]+=min(total,needed)
             evaluated+=len(batch)
             if deadline is not None and time.monotonic()>=deadline:break
     except Exception:
-        if full:return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
+        if full:return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
+                                 save_clues=save_clues)
         raise
     if full and evaluated<min(8,len(samples)):
-        return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
+        return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
+                         save_clues=save_clues)
     def outcome(action):
         wins,remaining,points=totals[action]
         return wins,remaining,points,action.name!='弃牌'
     return max(options,key=outcome)
 
 
-def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
+def _quick(cards,rules,moves,needed,plays,discards,seen,strategy,save_clues=False):
     top=moves[0]
     draws=_flush_draws(cards,rules,seen)
+    if save_clues:
+        # Let the rollout price both unused plays and unused discards instead
+        # of applying the generic early-play shortcuts.
+        return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
+                         full=True,deadline=time.monotonic()+2,save_clues=True)
     if plays>1:
         # Keep the last redraw for a difficult finish. Avoid breaking spare's +15.
         if discards==2 and 'spare' in rules.informants:
@@ -421,7 +435,8 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
                      full=True,deadline=time.monotonic()+2)
 
 
-def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=()):
+def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(),
+         save_clues=False):
     """Use a seal only for an estimated finish. Replan after every actual draw."""
     if strategy not in STRATEGIES:raise ValueError('未知红藤打法')
     moves=_choices(cards,rules)
@@ -455,7 +470,8 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
                 redraw=draw_for_seal(cards,rules,needed,suit)
                 if redraw:return '',redraw
     if strategy!='classic':
-        return '',_quick(cards,rules,moves,needed,plays,discards,seen,strategy)
+        return '',_quick(cards,rules,moves,needed,plays,discards,seen,strategy,
+                         save_clues=save_clues)
     # The remaining average is only a pace target, never a confirmed finish.
     if plays>1 and play.score>=needed/plays:return '',play
     return '',_redraw(cards,rules,moves,needed,plays,discards)

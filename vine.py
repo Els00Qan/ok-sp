@@ -929,8 +929,11 @@ class Vine:
         seals=stamps(g)
         available=seals.keys()-self.skipped_seals
         self.seen.update(cards)
+        hero=self.current_level[0] if self.current_level else None
+        policy=role_policy(hero)
         key,move=plan(cards,rules,target-ours,plays,discards,available,
-                      strategy=self.opt.strategy,seen=self.seen)
+                      strategy=self.opt.strategy,seen=self.seen,
+                      save_clues=bool(policy and policy.save_clues))
         label={'rose':'生息转红','moon':'趋光转黄','quill':'赋权'}.get(key,move.name)
         self.report(f'回合 {current}/{total} · {ours}/{target} · {label} {move.text(cards)}'+
                     (f' · 预计 {move.score:,}' if move.score else '')+
