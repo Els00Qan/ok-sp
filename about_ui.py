@@ -97,6 +97,11 @@ def build_about(p,edition,version=None,releases=None):
         entries=notes_by_version(ROOT/'CHANGELOG.md')
         if version=='开发版':
             entries[version]=['当前从源码运行。请在下拉列表中选择要查看的版本。']
+        elif version not in entries and entries:
+            # PyAppify labels untagged checkouts with the commit hash. Show the
+            # latest local notes instead of an empty “未找到本地更新说明” page.
+            latest=next(iter(entries))
+            entries[version]=[f'当前源码版本 {version} 还没打版本 tag，以下为最新 {latest} 的更新说明：']+entries[latest]
         for tag in dict.fromkeys([version,*entries]):
             p.history.addItem(tag+('  ·  当前' if tag==version else ''),userData=tag)
         tools.addWidget(p.history)
