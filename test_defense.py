@@ -130,6 +130,20 @@ class DefenseSetup(unittest.TestCase):
             s.observe(exit_frame('unknown'),16)
         self.assertFalse(s.ready)
 
+    def test_final_menu_esc_does_not_wait_for_world_recognition(self):
+        s=Setup()
+        s.record(s.propose(settings(795,'on')),1)
+        menu=exit_frame('menu')
+        self.assertIsNone(s.observe(menu,7))
+        back=s.observe(menu,7.2)
+        self.assertEqual(back.action,'menu')
+        s.record(back,7.2)
+        # The folded HUD can be unrecognized after Esc; do not timeout here.
+        unknown=exit_frame('unknown')
+        self.assertIsNone(s.observe(unknown,8))
+        self.assertEqual(s.observe(unknown,8.2),Step('自动战斗就绪'))
+        self.assertTrue(s.ready)
+
     def test_sword_center_and_tab_transition(self):
         s=Setup()
         for x in (726,795,817):

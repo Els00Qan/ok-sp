@@ -204,6 +204,11 @@ class Setup:
             if state=='combat' and self.history and self.history[-1].label==VERIFIED:
                 step=inspect_settings(g,verified=True)
                 if step and step.label==VERIFIED:return step
+            # The final Esc from the game menu already returns to the world.
+            # Do not gate progress on recognizing the (possibly folded) world
+            # HUD again. If the menu is still visible it is handled above.
+            if not state and self.history and self.history[-1].label==LEAVE_MENU:
+                return Step('自动战斗就绪')
             return None
         if state=='world':return Step('打开游戏菜单','menu')
         if state=='menu':return Step('打开游戏设置','click',1039,menu_gear(g))
