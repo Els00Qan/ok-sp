@@ -104,13 +104,16 @@ class SetupDeferral(unittest.TestCase):
         w=Worker()
         w.configure(dict(DEFAULTS,auto_combat=True,background=True,talk=True,skip=True),True)
         halted=[]
+        events=[]
         w.halted.connect(halted.append)
+        w.event.connect(events.append)
         counter=iter(range(stop_after))
         with (patch('worker.Capture') as cam,patch('worker.Vision') as vis,patch('worker.w') as win,
               patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
               patch('worker.read_only',return_value=False),patch('worker.Setup') as setup,
               patch('worker.Guard.observe',return_value=None),
               patch('worker.SETUP_WAIT',threshold),
+              patch('worker.pythoncom.CoInitializeEx'),patch('worker.pythoncom.CoUninitialize'),
               patch.object(w.exit,'wait',side_effect=lambda _:next(counter,stop_after)>=stop_after-4)):
             win.GetForegroundWindow.return_value=2
             win.IsWindow.return_value=True
@@ -119,18 +122,20 @@ class SetupDeferral(unittest.TestCase):
             setup.return_value.verified=False
             setup.return_value.propose.return_value=None
             vis.return_value.scan.return_value=seen
-            w.loop()
-        return w,halted,setup,vis
+            w.run()
+        return w,halted,setup,vis,events
 
     def test_unknown_page_times_out_setup_check(self):
-        w,halted,setup,vis=self._setup_wait_worker(Seen('无法识别的页面'),0.,24)
-        self.assertFalse(w.live)
-        self.assertTrue(any('未能识别简化模式设置页' in text for text in halted))
+        w,halted,setup,vis,events=self._setup_wait_worker(Seen('无法识别的页面'),0.,24)
+        self.assertTrue(w.live)
+        self.assertFalse(halted)
+        self.assertTrue(any('5 秒后自动继续' in text for text in events))
+        self.assertTrue(any('未能识别简化模式设置页' in text for text in events))
         setup.return_value.preempt.assert_called()
         setup.return_value.observe.assert_not_called()
 
     def test_story_preempts_setup_timeout(self):
-        w,halted,setup,vis=self._setup_wait_worker(Seen('等待剧情控件'),0.,20)
+        w,halted,setup,vis,events=self._setup_wait_worker(Seen('等待剧情控件'),0.,20)
         self.assertTrue(w.live)
         self.assertFalse(halted)
         self.assertGreaterEqual(vis.return_value.scan.call_count,4)

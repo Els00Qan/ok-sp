@@ -1,5 +1,6 @@
 """Silver Palace window backend for Qian0318/sp-auto-coffee (MIT, spcoffee/LICENSE)."""
 import logging,threading,time
+import resilience
 from pathlib import Path
 from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con
 from actions import InputAttempt,down,perform,background_input,send
@@ -394,7 +395,6 @@ class Coffee(QObject):
 
     def run(self,background,plan=None,cursor_sync=True):
         pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
-        bridge=None
         handler=CoffeeLog(self.event.emit)
         old=core.log.level
         # Only the embedded coffee engine uses this callback. Standalone
@@ -405,41 +405,61 @@ class Coffee(QObject):
         core.log.setLevel(logging.INFO)
         message='事务已停止'
         try:
-            h=locate()
-            if not h:raise core.BotError('请先还原游戏窗口')
-            if read_only(h) and not (isinstance(plan,VinePlan) and plan.advice):raise core.BotError('游戏权限较高，请用管理员快捷方式重开助手')
-            if not background:
-                self.event.emit("请在 5 秒内切回游戏")
-                for _ in range(100):
-                    if self.stop.wait(.05):raise core.AbortRequested('事务已停止')
-                    if w.GetForegroundWindow()==h:break
-            cfg=core.load_config(CONFIG)
-            # Coffee and race plans carry no cursor flag, so they follow the
-            # global setting. Vine passes its own value through the plan.
-            sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
-            bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync)
-            if isinstance(plan,VinePlan):
-                message=Vine(bridge,self.event.emit,plan,Vision()).run()
-                return
-            if isinstance(plan,RacePlan):
-                message=Race(bridge,self.event.emit,plan,Vision()).run()
-                return
-            # Only the coffee paths use the slower click cadence.
-            bridge.coffee_click=True
-            bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.exact_ten else None)
-            bot.screen=bot.input=bridge
-            message=Affairs(bridge,bot,self.event.emit,plan,Vision()).run()
-        except core.BotError as exc:
-            message=str(exc).replace('Esc','F8')
-        except Exception as exc:
-            logging.exception("Coffee")
-            message='事务停止 · '+str(exc)
+            def attempt():
+                h=locate()
+                if not h:raise core.BotError('请先还原游戏窗口')
+                if read_only(h) and not (isinstance(plan,VinePlan) and plan.advice):
+                    raise core.BotError('游戏权限较高，请用管理员快捷方式重开助手')
+                if not background:
+                    self.event.emit("请在 5 秒内切回游戏")
+                    for _ in range(100):
+                        if self.stop.wait(.05):raise core.AbortRequested('事务已停止')
+                        if w.GetForegroundWindow()==h:break
+                cfg=core.load_config(CONFIG)
+                # Coffee and race plans carry no cursor flag, so they follow the
+                # global setting. Vine passes its own value through the plan.
+                sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
+                bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync)
+                try:
+                    if isinstance(plan,VinePlan):
+                        return Vine(bridge,self.event.emit,plan,Vision()).run()
+                    if isinstance(plan,RacePlan):
+                        return Race(bridge,self.event.emit,plan,Vision()).run()
+                    # Only the coffee paths use the slower click cadence.
+                    bridge.coffee_click=True
+                    bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.exact_ten else None)
+                    bot.screen=bot.input=bridge
+                    return Affairs(bridge,bot,self.event.emit,plan,Vision()).run()
+                finally:
+                    try:bridge.close()
+                    except Exception: logging.exception('Coffee bridge close')
+            while not self.stop.is_set():
+                try:
+                    message=attempt()
+                    break
+                except (core.AbortRequested,core.BotError) as exc:
+                    message=str(exc).replace('Esc','F8')
+                    if not resilience.should_retry(exc,self.stop):break
+                    logging.exception("Coffee task error; retrying in 5s")
+                    self.event.emit(resilience.retry_message(exc,'事务'))
+                    if not resilience.wait_for_retry(self.stop,resilience.RETRY_DELAY):
+                        message='事务已停止'
+                        break
+                    self.event.emit('已等待 5 秒，自动继续事务')
+                except Exception as exc:
+                    logging.exception("Coffee")
+                    message='事务停止 · '+str(exc)
+                    if not resilience.should_retry(exc,self.stop):break
+                    self.event.emit(resilience.retry_message(exc,'事务'))
+                    if not resilience.wait_for_retry(self.stop,resilience.RETRY_DELAY):
+                        message='事务已停止'
+                        break
+                    self.event.emit('已等待 5 秒，自动继续事务')
         finally:
             try:
-                if bridge:bridge.close()
-            finally:
                 core.esc_pressed=original_stop
                 core.log.removeHandler(handler)
                 core.log.setLevel(old)
+            finally:
                 pythoncom.CoUninitialize()
                 self.finished.emit(message)

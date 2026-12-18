@@ -6,6 +6,7 @@ import re
 import subprocess
 import threading
 import time
+import resilience
 
 import numpy as np
 import pythoncom
@@ -449,13 +450,17 @@ class Entry(QObject):
     def run(self,path,folder):
         pythoncom.CoInitialize()
         try:
-            result=self.loop(path,folder)
-        except (w.error,psutil.Error,PermissionError):
-            result='窗口已变化或权限不足，请核对游戏与助手的权限'
-        except RuntimeError as exc:
-            result=str(exc)[:90]
-        except Exception as exc:
-            result='进入游戏中止 · '+type(exc).__name__
+            def notice(text):self.progress.emit(text)
+            try:
+                result=resilience.run_with_retry(lambda:self.loop(path,folder),stop=self.stop,
+                                                 label='任务',notify=notice,
+                                                 on_retry=lambda:notice('已等待 5 秒，自动继续任务'))
+            except (w.error,psutil.Error,PermissionError):
+                result='窗口已变化或权限不足，请核对游戏与助手的权限'
+            except RuntimeError as exc:
+                result=str(exc)[:90]
+            except Exception as exc:
+                result='进入游戏中止 · '+type(exc).__name__
         finally:
             pythoncom.CoUninitialize()
         self.finished.emit(self.stopped() if self.stop.is_set() else result)

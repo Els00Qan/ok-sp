@@ -978,5 +978,6 @@ class Daily(Entry):
             result=route.execute()
             return self.finish(h,route.identity,result)
         except Exception as exc:
-            reason=str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__
-            return '日常中止 · '+reason[:70]+' · '+self.book.summary()
+            if self.stop.is_set():return self.stopped()
+            # Entry.run catches this and runs the whole task again after 5 s.
+            raise

@@ -12,6 +12,7 @@ from replay import Journal
 import threading
 import time
 import logging
+import resilience
 import pythoncom
 from PySide6.QtCore import QObject, Signal
 
@@ -127,10 +128,18 @@ class Worker(QObject):
     def run(self):
         pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
         try:
-            self.loop()
-        except Exception as e:
-            logging.exception("Capture thread failed")
-            self.halted.emit("初始化失败 · "+str(e))
+            while not self.exit.is_set():
+                try:
+                    self.loop()
+                    break
+                except Exception as e:
+                    logging.exception("Capture thread failed; retrying in 5s")
+                    msg=resilience.retry_message(e,'助手')
+                    self.event.emit(msg)
+                    self.status.emit(msg)
+                    if self.exit.wait(resilience.RETRY_DELAY):break
+                    self.version+=1
+                    self.event.emit('已等待 5 秒，自动继续任务')
         finally:
             pythoncom.CoUninitialize()
 
@@ -482,12 +491,12 @@ class Worker(QObject):
                         else:self.exit.wait(.055 if task_seen else (.13 if seen.label.startswith('探索') else .19))
                 except Exception as e:
                     attack.release()
-                    self.preparing=False
                     cam.close()
                     self.journal.add('error',message=str(e))
                     logging.exception("Probe or input error")
-                    self.live=False
-                    self.halted.emit(str(e))
+                    # Worker.run logs the 5-second retry notice and re-enters
+                    # loop() with fresh controller state; live/preparing stay.
+                    raise
         finally:
             attack.release()
             cam.close()
