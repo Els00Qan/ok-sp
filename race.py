@@ -124,7 +124,7 @@ class RaceKeys:
             flags=1|(SCANS[key]<<16)|(0xC0000000 if up else 0)
             w.PostMessage(self.b.h,257 if up else 256,VIRTUAL[key],flags)
         elif not up:
-            raise core.AbortRequested('游戏窗口已改变')
+            raise core.AbortRequested('游戏窗口已改变',final=False)
 
     def release(self):
         with self.lock:
@@ -155,7 +155,7 @@ class RaceKeys:
             return
         bg=self.b.check()
         if self.mode is not None and bg!=self.mode:
-            raise core.AbortRequested('竞赛中窗口焦点变化，停止控马')
+            raise core.AbortRequested('竞赛中窗口焦点变化，停止控马',final=False)
         self.mode=bg
         if not bg and (any(down(k) for k in (17,18,91,92,83)) or
                        any(down(VIRTUAL[key]) for n,key in KEYMAP.items() if n not in self.held)):
@@ -164,7 +164,7 @@ class RaceKeys:
         for name,key in KEYMAP.items():
             if name in wanted and name not in self.held:
                 if self.b.check()!=bg:
-                    raise core.AbortRequested('焦点变化，停止控马')
+                    raise core.AbortRequested('焦点变化，停止控马',final=False)
                 self.post(key,False,bg)
                 self.held[name]=bg
 

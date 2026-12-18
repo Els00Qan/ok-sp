@@ -127,8 +127,9 @@ class SetupDeferral(unittest.TestCase):
 
     def test_unknown_page_times_out_setup_check(self):
         w,halted,setup,vis,events=self._setup_wait_worker(Seen('无法识别的页面'),0.,24)
-        self.assertTrue(w.live)
-        self.assertFalse(halted)
+        # Five consecutive failures now pause the worker with a clear message.
+        self.assertFalse(w.live)
+        self.assertTrue(any('连续重试 5 次仍失败，已暂停' in text for text in halted))
         self.assertTrue(any('5 秒后自动继续' in text for text in events))
         self.assertTrue(any('未能识别简化模式设置页' in text for text in events))
         setup.return_value.preempt.assert_called()

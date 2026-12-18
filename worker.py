@@ -41,6 +41,7 @@ class Worker(QObject):
         self.version=0
         self.exit=threading.Event()
         self.probe=False
+        self.retry_budget=resilience.RetryBudget()
         self.thread=threading.Thread(target=self.run,name='SilverPalace',daemon=True)
 
     def edition_config(self,cfg):
@@ -134,6 +135,14 @@ class Worker(QObject):
                     break
                 except Exception as e:
                     logging.exception("Capture thread failed; retrying in 5s")
+                    if not self.retry_budget.fail(e):
+                        self.live=False
+                        self.preparing=False
+                        msg=resilience.retry_exhausted_message('助手',self.retry_budget.max_attempts,e)
+                        self.event.emit(msg)
+                        self.status.emit(msg)
+                        self.halted.emit(msg)
+                        break
                     msg=resilience.retry_message(e,'助手')
                     self.event.emit(msg)
                     self.status.emit(msg)

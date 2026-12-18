@@ -61,7 +61,7 @@ class Bridge:
             raise core.AbortRequested('事务已停止')
         if self.deadline and time.monotonic()>=self.deadline:
             raise core.AbortRequested('本次事务超时，已停止')
-        if w.IsIconic(self.h):raise core.AbortRequested('游戏已最小化，已暂停事务')
+        if w.IsIconic(self.h):raise core.AbortRequested('游戏已最小化，已暂停事务',final=False)
         if not is_game(self.h) or self.owner!=win32process.GetWindowThreadProcessId(self.h):
             raise core.AbortRequested('游戏窗口已关闭或更换，已停止事务')
         return w.GetForegroundWindow()!=self.h
@@ -69,14 +69,14 @@ class Bridge:
     def check(self):
         bg=self.window_background()
         if bg and not self.background:
-            if self.vine_report is None:raise core.AbortRequested('游戏已切出，事务停止')
+            if self.vine_report is None:raise core.AbortRequested('游戏已切出，事务停止',final=False)
             self.vine_report('仅前台交互 · 等待切回游戏，F8 可停止')
             self.last_background=True
             while bg:
                 if self.stop.wait(.12):raise core.AbortRequested('事务已停止')
                 bg=self.window_background()
         if self.held is not None and self.held!=bg:
-            raise core.AbortRequested('长按期间窗口焦点变化，已松开空格')
+            raise core.AbortRequested('长按期间窗口焦点变化，已松开空格',final=False)
         return bg
 
     def raw(self):
@@ -84,7 +84,7 @@ class Bridge:
         img=self.cam.grab(self.h)
         layout=Viewport.detect(img)
         if self.dims is not None and layout!=self.dims:
-            raise core.AbortRequested('游戏画面布局变化，请重新启动事务')
+            raise core.AbortRequested('游戏画面布局变化，准备重新连接事务',final=False)
         self.dims=layout
         img=layout.frame(img)
         if self.cursor_sync or self.vine_report is not None:
@@ -321,7 +321,7 @@ class Bridge:
                     return
                 switching=True
                 continue
-            if not pixel:raise core.AbortRequested('交互中止')
+            if not pixel:raise core.AbortRequested('交互中止',final=False)
             height,width=physical_shape(self.dims)
             if current!=bg:issue='游戏前后台切换'
             elif w.GetClientRect(self.h)!=(0,0,width,height):issue='游戏窗口尺寸变化'
@@ -337,7 +337,7 @@ class Bridge:
             # how to verify and continue from that page, and this attempt did
             # not press, so let it re-read instead of ending the task.
             raise ResumablePageChange(detail)
-        raise core.AbortRequested(detail)
+        raise core.AbortRequested(detail,final=False)
 
     def key_down(self,key):
         if key.lower()!='space' or self.held is not None:
@@ -347,9 +347,9 @@ class Bridge:
             w.PostMessage(self.h,win32con.WM_KEYDOWN,32,0x390001)
         else:
             if down(32) or any(down(k) for k in (17,18,91,92)):
-                raise core.AbortRequested('请先松开空格和修饰键')
+                raise core.AbortRequested('请先松开空格和修饰键',final=False)
             if w.GetForegroundWindow()!=self.h:
-                raise core.AbortRequested('焦点变化，停止按键')
+                raise core.AbortRequested('焦点变化，停止按键',final=False)
             send('Space',False)
         self.held=bg
 
@@ -449,23 +449,25 @@ class Coffee(QObject):
                         except Exception:pass
                     try:bridge.close()
                     except Exception: logging.exception('Coffee bridge close')
+            budget=resilience.RetryBudget()
             while not self.stop.is_set():
                 try:
                     message=attempt()
                     break
-                except (core.AbortRequested,core.BotError) as exc:
-                    message=str(exc).replace('Esc','F8')
-                    if not resilience.should_retry(exc,self.stop):break
-                    logging.exception("Coffee task error; retrying in 5s")
-                    self.event.emit(resilience.retry_message(exc,'事务'))
-                    if not resilience.wait_for_retry(self.stop,resilience.RETRY_DELAY):
-                        message='事务已停止'
-                        break
-                    self.event.emit('已等待 5 秒，自动继续事务')
                 except Exception as exc:
-                    logging.exception("Coffee")
-                    message='事务停止 · '+str(exc)
+                    if isinstance(exc,core.BotError):
+                        message=str(exc).replace('Esc','F8')
+                    else:
+                        message='事务停止 · '+str(exc)
                     if not resilience.should_retry(exc,self.stop):break
+                    if not budget.fail(exc):
+                        message=resilience.retry_exhausted_message('事务',budget.max_attempts,exc)
+                        self.event.emit(message)
+                        break
+                    if isinstance(exc,core.BotError):
+                        logging.warning("Coffee task error; retrying in 5s: %s",message)
+                    else:
+                        logging.exception("Coffee task error; retrying in 5s")
                     self.event.emit(resilience.retry_message(exc,'事务'))
                     if not resilience.wait_for_retry(self.stop,resilience.RETRY_DELAY):
                         message='事务已停止'

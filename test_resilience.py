@@ -29,15 +29,52 @@ class RetryPolicy(TestCase):
         self.assertEqual(notes[-1],'继续')
 
     def test_explicit_stop_is_not_retried(self):
-        class AbortRequested(Exception):pass
+        from spcoffee import coffee_bot as core
         calls=[]
         def task():
-            calls.append(1); raise AbortRequested('已停止红藤秘弈')
-        with self.assertRaises(AbortRequested):
+            calls.append(1); raise core.AbortRequested('已停止红藤秘弈')
+        with self.assertRaises(core.AbortRequested):
             resilience.run_with_retry(task,stop=threading.Event())
         self.assertEqual(calls,[1])
-        self.assertFalse(resilience.should_retry(AbortRequested('事务已停止')))
-        self.assertTrue(resilience.should_retry(AbortRequested('后台点击暂停 · 选牌状态变化')))
+        self.assertFalse(resilience.should_retry(core.AbortRequested('事务已停止')))
+        self.assertTrue(resilience.should_retry(
+            core.AbortRequested('后台点击暂停 · 选牌状态变化',final=False)))
+
+    def test_stop_intent_is_structured_not_message_text(self):
+        from spcoffee import coffee_bot as core
+        final=[
+            core.AbortRequested('检测到手动输入，停止控马'),  # race.py:162
+            core.AbortRequested('本次事务超时，已停止'),
+            core.AbortRequested('游戏窗口已关闭或更换，已停止事务'),
+            core.AbortRequested('已停止红藤秘弈'),
+        ]
+        transient=[
+            core.AbortRequested('游戏画面布局变化，准备重新连接事务',final=False),
+            core.AbortRequested('焦点变化，停止控马',final=False),
+            core.AbortRequested('游戏已最小化，已暂停事务',final=False),
+            core.AbortRequested('后台点击暂停 · 选牌状态变化',final=False),
+        ]
+        for exc in final:self.assertFalse(resilience.should_retry(exc),str(exc))
+        for exc in transient:self.assertTrue(resilience.should_retry(exc),str(exc))
+        # Ordinary runtime errors containing stop-like words must remain retryable.
+        self.assertTrue(resilience.should_retry(RuntimeError('点击已取消，F8 已停止')))
+
+    def test_consecutive_failures_pause_after_five_attempts(self):
+        calls=[]; waits=[]; notes=[]
+        class Stop:
+            def is_set(self):return False
+            def wait(self,seconds):waits.append(seconds); return False
+        def task():
+            calls.append(1)
+            raise RuntimeError('游戏权限较高，请用管理员快捷方式重开助手')
+        with patch('resilience.logging.exception'):
+            with self.assertRaises(resilience.RetryExhausted) as ctx:
+                resilience.run_with_retry(task,stop=Stop(),label='事务',notify=notes.append)
+        self.assertEqual(len(calls),5)
+        self.assertEqual(waits,[5.0]*4)
+        self.assertIn('连续重试 5 次仍失败',str(ctx.exception))
+        self.assertEqual(notes[-1],resilience.retry_message(
+            RuntimeError('游戏权限较高，请用管理员快捷方式重开助手'),'事务'))
 
     def test_stop_event_cancels_the_wait(self):
         stop=threading.Event(); calls=[]
@@ -81,6 +118,22 @@ class EntryRetry(TestCase):
         self.assertEqual(waits,[5.0])
         self.assertEqual(finished,['OK'])
         self.assertTrue(any('5 秒后自动继续' in text for text in progress))
+
+
+class CoffeeRetry(TestCase):
+    def test_coffee_pauses_after_five_consecutive_failures(self):
+        from coffee import Coffee
+        task=Coffee(); events=[]; finished=[]
+        task.event.connect(events.append); task.finished.connect(finished.append)
+        with patch('coffee.pythoncom.CoInitializeEx'),patch('coffee.pythoncom.CoUninitialize'), \
+             patch('coffee.locate',side_effect=RuntimeError('请先还原游戏窗口')), \
+             patch('coffee.resilience.wait_for_retry',return_value=True), \
+             patch('coffee.logging.exception'):
+            task.run(True,None)
+        self.assertTrue(any('5 秒后自动继续' in text for text in events))
+        self.assertTrue(any('连续重试 5 次仍失败，已暂停' in text for text in events))
+        self.assertEqual(len(finished),1)
+        self.assertIn('已暂停',finished[0])
 
 
 if __name__=='__main__':unittest.main()

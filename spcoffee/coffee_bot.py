@@ -55,6 +55,13 @@ class ConfigError(BotError):
 class AbortRequested(BotError):
     """用户按 Esc 请求中止。"""
 
+    def __init__(self,message='',*,final=True):
+        super().__init__(message)
+        # Structured stop intent: final=True is never retried by OK-SP.
+        # Explicit transient interrupts (click pause, focus/layout hiccups)
+        # are raised with final=False.
+        self.final=bool(final)
+
 
 # ---------------------------------------------------------------------------
 # Windows 输入与屏幕工具
@@ -2297,4 +2304,3 @@ def describe_entry_observation(observation: EntryObservation) -> str:
         f"（{'通过' if observation.button_ok else '未通过'}），"
         f"菜单={'是' if observation.is_menu else '否'}"
     )
-
