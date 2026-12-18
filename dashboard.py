@@ -130,7 +130,7 @@ def trigger_pages(p,cfg):
         ('dodge_ms','红光闪避延时','仅单独使用红光识别时生效。屏幕按键提示会立即响应。'),
         ('assume_combat','沿用游戏当前战斗设置','跳过简化模式和辅助的核对与修改，需先在游戏内自行开启需要的设置。')],p.delay)
     field(tasks.forms['auto_combat'],'游戏内简化模式',
-          '启用任务通常会打开游戏内的辅助化解、进攻辅助、自动处决、大招和切人。上方开关分别控制助手是否按键；勾选「沿用游戏当前战斗设置」则不改动游戏设置。')
+          '启用任务时每天首次核对并打开游戏内的简化模式和五项辅助，当天后续启动或暂停恢复不再重复核对。上方开关分别控制助手是否按键；勾选「沿用游戏当前战斗设置」则不改动游戏设置。')
     add('talk','推进对话和跳过剧情可独立启用。跳过剧情会确认弹窗，操作可能无法撤销。',[
         ('skip','跳过剧情','检测到跳过按钮时自动点击并确认。')])
     add('quest','在游戏中追踪一个任务，再到「窗口采集」核对目标。开启自动战斗后，击敌任务普攻停用。',[
@@ -221,7 +221,7 @@ def daily_page(p,cfg):
     form(area,Icon.GAME,'难度','未解锁时停止。',p.daily_tier)
     form(area,Icon.SETTING,'本次体力上限','按余额自动刷整份，不购买或补充体力。',p.daily_budget)
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
-    area.addWidget(caption('开启历练自动战斗后，进本前会确认简化模式，开启辅助化解和四项进攻辅助。游戏设置会保留。化解和闪避按键沿用「自动战斗」的配置。'))
+    area.addWidget(caption('开启历练自动战斗后，每天首次进本前会确认简化模式，开启辅助化解和四项进攻辅助；当天后续不再重复核对。游戏设置会保留。化解和闪避按键沿用「自动战斗」的配置。'))
     p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.daily_coffee,p.daily_food,
                      p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat,p.daily_exit)
 

@@ -7,7 +7,7 @@ from daily_vision import navigation, weekly_complete
 from hotel import Hotel, room
 from quest import Quest, LABELS, MOVES
 from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
-from simple_combat import Setup
+from simple_combat import Setup, verified_today, remember_verified
 from replay import Journal
 import threading
 import time
@@ -106,6 +106,7 @@ class Worker(QObject):
         if setup.ready:
             self.checked=h
             self.preparing=False
+            remember_verified()
             message='已开启游戏辅助化解，简化进攻已开启 · '+('战斗时长按普攻' if self.live else '按 F8 启动助手')
             self.status.emit(message)
             self.event.emit(message)
@@ -283,6 +284,18 @@ class Worker(QObject):
                         self.status.emit('自动战斗已暂停 · 等待切回游戏')
                         self.exit.wait(.14)
                         continue
+                    if (auto and h and not probe and not cfg.get('assume_combat',False)
+                            and self.checked!=h and verified_today()):
+                        # The user asked for one check per day. Starting auto
+                        # combat, pausing or restarting the assistant later
+                        # today reuses the verified setting instead of walking
+                        # the game menu again.
+                        self.checked=h
+                        self.preparing=False
+                        self.journal.add('setup_cached')
+                        message='今日已核对简化模式，跳过重复检测 · '+('战斗时长按普攻' if self.live else '按 F8 启动助手')
+                        self.status.emit(message)
+                        self.event.emit(message)
                     need_setup=(auto and not probe and not cfg.get('assume_combat',False)
                                 and (self.preparing or self.checked!=h))
                     setup_deferred=False

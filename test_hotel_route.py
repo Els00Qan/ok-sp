@@ -101,6 +101,7 @@ class TestRoute(unittest.TestCase):
                   patch('worker.background_input') as send,patch('worker.Setup') as setup,
                   patch.object(worker.exit,'wait',side_effect=lambda _:next(counter,4)==4),
                   patch('worker.Guard.observe',return_value=None),
+                  patch('worker.verified_today',return_value=False),
                   patch('worker.Hotel.observe',return_value=Seen('希尔伯特旅馆 · 开启战斗','F')),
                   patch('worker.Hotel.record')):
                 win.GetForegroundWindow.return_value=2

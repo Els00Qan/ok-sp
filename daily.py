@@ -9,7 +9,7 @@ import daily_roam as roam
 from viewport import Viewport, game_frame, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner, CARDS
 from screen import Capture, is_game, locate, read_only, w
-from simple_combat import Setup
+from simple_combat import Setup, verified_today, remember_verified
 from vision import Vision, Seen
 
 clock=time.monotonic
@@ -514,6 +514,9 @@ class Route:
             return full
 
     def setup(self):
+        if verified_today():
+            self.note('历练 · 今日已核对简化模式，跳过重复检测')
+            return
         self.note('历练 · 核对简化模式和战斗辅助')
         setup=Setup()
         # The native setup verifier normally expects the expanded F1/Esc bar.
@@ -529,6 +532,7 @@ class Route:
             frame=self.frame()
             step=setup.observe(frame,clock())
             if setup.ready:
+                remember_verified()
                 self.page('world')
                 self.note('历练 · 已退出战斗设置，确认回到大世界')
                 return

@@ -46,6 +46,11 @@ class StorySkip(unittest.TestCase):
 
 
 class SetupDeferral(unittest.TestCase):
+    def setUp(self):
+        self.today=patch('worker.verified_today',return_value=False)
+        self.today.start()
+        self.addCleanup(self.today.stop)
+
     def test_assume_current_combat_settings_skips_setup(self):
         self.assertFalse(DEFAULTS['assume_combat'])
         w=Worker()
