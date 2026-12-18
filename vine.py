@@ -803,14 +803,39 @@ class Vine:
             policy=role_policy(hero)
             reroll_min=policy.reroll_min if policy else 23
             max_rerolls=policy.max_rerolls if policy else 3
+            reroll_through=policy.reroll_through if policy else 8
             for _ in range(7):
                 order=shop_order(self.opt.strategy,self.played,self.owned,hero)
+                seen_offers=[]
                 try:
                     seen_offers=[o[0] for o in store_offers(self.v,img)]
                     count=''.join(t for t,_,_ in self.v.words(img,118,116,390,194,.78,3)).replace(' ','')
                     self.report(f'桌边服务 · 候选 {seen_offers} · 知情者计数 {count!r}')
                 except Exception:
                     pass
+                # 05 is capped at four informant slots: while a slot is free
+                # and a core informant is missing, spend clues on rerolls
+                # before letting cheap lagers drain the refresh budget.
+                missing=[c for c in (policy.core if policy else ()) if c not in self.owned]
+                cash=None
+                if missing and 3<=len(self.owned)<4:
+                    cash=shop_funds(self.v,img)
+                if (cash is not None and cash>=reroll_min and missing and 3<=len(self.owned)<4
+                        and rerolls<max_rerolls and not any(c in seen_offers for c in missing)
+                        and shop_refresh(self.v,img)):
+                    self.report(f'桌边服务 · 找核心刷新商品 · 秘密线索 {cash}')
+                    self.click(499,645,.8)
+                    def core_refreshed(a,g):
+                        if stage(g)!='shop':return
+                        now=shop_funds(self.v,a)
+                        if now is not None and now!=cash:return now
+                    try:
+                        after,img=self.wait(core_refreshed,'更换商品未确认，继续当前商店',5)
+                        rerolls+=1
+                        self.report(f'桌边服务 · 已更换商品 · 秘密线索 {cash} → {after}')
+                        continue
+                    except FrameTimeout:
+                        self.report('桌边服务 · 更换商品未确认，按当前商品继续')
                 for _ in range(4):
                     offer=shop_pick(self.v,img,purchased|self.owned,order)
                     if not offer:break
@@ -846,7 +871,7 @@ class Vine:
                     self.report(f'桌边服务 · 已核实{name}扣款，剩余 {expected} 条秘密线索')
                 # Early shops with a large unspent clue balance can search for
                 # an actually useful informant instead of buying irrelevant lagers.
-                if rerolls>=max_rerolls or getattr(self,'round',0)>8:break
+                if rerolls>=max_rerolls or getattr(self,'round',0)>reroll_through:break
                 if not shop_refresh(self.v,img):break
                 cash=shop_funds(self.v,img)
                 if cash is None or cash<reroll_min:break

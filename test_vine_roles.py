@@ -67,12 +67,15 @@ class RoleShopPolicies(TestCase):
 
     def test_argos_and_gratia_policies(self):
         self.assertEqual(role_policy(5).name,'尔阁')
-        self.assertEqual(role_policy(6).name,'Gratia')
+        self.assertEqual(role_policy(6).name,'库拉蒂')
         o5=self.order(5)
         self.assertEqual(set(o5[:4]),{'同乐之冠','同盟','金月之冠','同谋'})
         for name in ('安可','首秀','二进之冠','偶合之冠','偶数至上','奇数至上'):
             self.assertNotIn(name,o5)
-        self.assertEqual(role_policy(5).lagers,('同心拉格','烟熏拉格','四彩拉格'))
+        self.assertEqual(role_policy(5).lagers,('同心拉格','烟熏拉格'))
+        self.assertEqual(role_policy(5).reroll_through,14)
+        self.assertEqual(role_policy(5).core,('同乐之冠','同盟','金月之冠','同谋'))
+        self.assertEqual((role_policy(5).reroll_min,role_policy(5).max_rerolls),(14,4))
         self.assertLess(o5.index('同心拉格'),o5.index('烟熏拉格'))
         o6=self.order(6)
         self.assertNotIn('霜雪之冠',o6)

@@ -12,7 +12,7 @@ The role page buffs change the value of informants and the shop tempo:
   05 尔阁: 10-card hand but four informant slots -> five-card hands are easy,
            while each informant slot is precious; favour high-multiplier
            five-card/flush tools over low-impact fillers.
-  06 Gratia: the deck is only Moon + Feather -> flushes/families are easy and
+  06 库拉蒂: the deck is only Moon + Feather -> flushes/families are easy and
              the Snow/Rose suit cards are dead picks.
 The rule engine itself already adapts to the current play/discard counts
 read from the table; these policies only tune routing and shopping.
@@ -29,6 +29,8 @@ class RolePolicy:
     weaken:dict=field(default_factory=dict)
     save_clues:bool=False
     lagers:tuple=()
+    core:tuple=()
+    reroll_through:int=8
     reroll_min:int=23
     max_rerolls:int=3
 
@@ -65,12 +67,13 @@ ROLE_POLICIES={
                  drop=('二进之冠','穷途之冠','孪生之冠','上流阶层','双子之冠','储君之冠',
                        '默契之冠','安可','偶合之冠','霜雪之冠','长风之冠','血蔷之冠','首秀',
                        '偶数至上','奇数至上'),
-                 boost={'同乐之冠':11,'同盟':8,'金月之冠':13,'同谋':10,'公信之冠':15,
-                        '双射之冠':2,'加冕':3,'节俭':2,'血亲之冠':8,'最后一战':3,
+                 boost={'同乐之冠':11,'同盟':8,'金月之冠':13,'同谋':10,'公信之冠':20,
+                        '双射之冠':2,'加冕':3,'血亲之冠':8,'节俭':2,'最后一战':3,
                         '饱和集':3,'顺与从':3},
-                 lagers=('同心拉格','烟熏拉格','四彩拉格'),
-                 reroll_min=20,max_rerolls=3),
-    6:RolePolicy('Gratia','开局牌组只有26张月牙和26张羽毛：只留月/羽花色，同色极易',
+                 core=('同乐之冠','同盟','金月之冠','同谋'),
+                 lagers=('同心拉格','烟熏拉格'),
+                 reroll_through=14,reroll_min=14,max_rerolls=4),
+    6:RolePolicy('库拉蒂','开局牌组中有26张月亮牌和26张羽毛牌：只留月/羽花色，同色极易',
                  drop=('霜雪之冠','血蔷之冠'),
                  boost={'同乐之冠':7,'金月之冠':5,'长风之冠':5,'同盟':3,'孪生之冠':3,
                         '饱和集':3,'顺与从':3,'双射之冠':2,'加冕':2,'二进之冠':2,
