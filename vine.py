@@ -1219,7 +1219,21 @@ class Vine:
                 elif s=='table':
                     if not self.opt.advice and lifted(gray(img)):
                         img=self.clear_selection(img)
-                    self.play(img)
+                    try:
+                        self.play(img)
+                    except core.AbortRequested as exc:
+                        # A submit click can end with a transient selection
+                        # diff (mouse/refresh timing) before the game accepts
+                        # it. Do not kill the whole run: re-read the table,
+                        # clear any still-lifted cards and replan this turn.
+                        if '选牌状态变化' not in str(exc):raise
+                        self.report('选牌复核 · 提交时选中状态变化，重新识别手牌后继续')
+                        fresh=self.sample()
+                        if stage(gray(fresh))=='table' and lifted(gray(fresh)):
+                            self.last_play=None
+                            self.clear_selection(fresh)
+                        last=''
+                        continue
                     if self.opt.advice:return '仅提示 · 已在事务记录显示建议'
                 elif s=='rules':
                     self.levels=levels(self.v,img)
