@@ -132,23 +132,6 @@ class Navigation(unittest.TestCase):
             plan=run.call_args.kwargs['vine']
             self.assertEqual((plan.budget,plan.max_starts,plan.until_empty),(10,2,False))
 
-    def test_vine_switch_progress_is_saved_and_used(self):
-        p=self.p
-        p.vine_mode.setCurrentIndex(1)
-        p.vine_switch_at.setCurrentIndex(p.vine_switch_at.findData(2))
-        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_switch_at'],2)
-        with patch.object(p,'toggle_coffee') as run:
-            p.vine_go.click()
-            plan=run.call_args.kwargs['vine']
-        self.assertTrue(plan.advance)
-        self.assertEqual(plan.switch_at,2)
-        p.vine_mode.setCurrentIndex(0)
-        self.assertFalse(p.vine_switch_at.isEnabled())
-        p.vine_mode.setCurrentIndex(1)
-        self.assertTrue(p.vine_switch_at.isEnabled())
-        p.vine_switch_at.setCurrentIndex(0)
-        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_switch_at'],0)
-
     def test_auto_stop_alerts_once_without_taking_focus(self):
         p=self.p
         with (patch.object(p.coffee,'start'),patch('app.down',return_value=False),

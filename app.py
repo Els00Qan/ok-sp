@@ -58,8 +58,7 @@ class Panel(Shell):
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
-                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,
-                 vine_switch_at=0,cafe_entry_restore=False)
+                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
         legacy=False
         try:
             text=self.cfgpath.read_text(encoding='utf8')
@@ -260,12 +259,12 @@ class Panel(Shell):
                  cursor_sync=self.cursor_sync,
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
-                 vine_switch_at=self.vine_switch_at.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
                  cafe_entry_restore=self.cafe_entry_restore.isChecked(),
                  daily_budget=self.daily_budget_preference)
         cfg.pop('combat_background',None)
         cfg.pop('hotel',None)
+        cfg.pop('vine_switch_at',None)
         if self.hotel_active:
             for key in self.tasks.spec:
                 if key in self.buttons:cfg[key]=self.buttons[key].isChecked()
@@ -422,7 +421,6 @@ class Panel(Shell):
         rounds=self.vine_rounds.value()
         self.vine_budget.setEnabled(paid and rounds>0 and not self.brewing)
         self.vine_rounds.setEnabled(not self.brewing)
-        self.vine_switch_at.setEnabled(self.vine_mode.currentData()=='advance' and not self.brewing)
         total=self.vine_budget.value()
         if paid:
             retry='失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。'
@@ -452,7 +450,6 @@ class Panel(Shell):
                      shop=not advice,claim=paid,advice=advice,
                      cursor_sync=self.cursor_sync and not advice,
                      advance=self.vine_mode.currentData()=='advance' and not advice,
-                     switch_at=self.vine_switch_at.currentData() if not advice else 0,
                      retry_loss=self.vine_retry.isChecked(),
                      auto_enter=self.vine_enter.isChecked() and not advice,
                      budget=budget)

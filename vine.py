@@ -27,7 +27,6 @@ class VinePlan:
     cursor_sync:bool=False
     advance:bool=False
     retry_loss:bool=True
-    switch_at:int=0
     budget:int=0
     auto_enter:bool=True
     strategy:str=DEFAULT_STRATEGY
@@ -52,8 +51,6 @@ class VinePlan:
             raise ValueError(f'开局次数需为 0 至 {self.MAX_ROUNDS}')
         if type(self.budget)!=int or not 0<=self.budget<=300 or self.budget%5:
             raise ValueError('体力预算请填 5 至 300 的 5 的倍数')
-        if type(self.switch_at)!=int or not 0<=self.switch_at<=3:
-            raise ValueError('换角色进度需为 0（打满）或 1 至 3')
         if type(self.shares)!=int or not 0<=self.shares<=6:
             raise ValueError('选择 0 至 6 份')
         if self.claim!=bool(self.budget or self.shares or self.until_empty) or (self.advice and self.claim):

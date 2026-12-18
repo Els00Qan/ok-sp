@@ -107,8 +107,7 @@ def _advance_progress(bot,hero,cleared,total):
     The 挑战 -> 开始竞秘 flow auto-selects the next uncleared difficulty.
     """
     reader=bot.v
-    target=bot.opt.switch_at or total
-    if not 1<=target<=total:target=total
+    target=total
     for _ in range(10):
         if cleared>=target:
             old,old_cleared=hero,cleared

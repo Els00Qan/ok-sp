@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from spcoffee.coffee_bot import BotError
-from vine import VinePlan, stage
+from vine import stage
 from vine_route import (BANK, actor, current_from_cards, next_portrait,
                         overview, progress, _visible_roles)
 from vine_vision import BANK as HUD
@@ -75,10 +75,10 @@ class ProgressRecognition(unittest.TestCase):
 
 
 class FakeBot:
-    def __init__(self,pages,switch_at=0,current_level=None):
+    def __init__(self,pages,current_level=None):
         self.pages=list(pages); self.i=0
         self.clicks=[]; self.reports=[]
-        self.v=Mock(); self.opt=SimpleNamespace(switch_at=switch_at)
+        self.v=Mock(); self.opt=SimpleNamespace()
         self.current_level=current_level; self.difficulty=None
     def wait(self,probe,reason,timeout=5,stable=2):
         while self.pages:
@@ -100,8 +100,8 @@ def start():
 
 
 class AdvanceFlow(unittest.TestCase):
-    def run_flow(self,pages,switch_at=0,current_level=None):
-        bot=FakeBot(pages,switch_at,current_level)
+    def run_flow(self,pages,current_level=None):
+        bot=FakeBot(pages,current_level)
         with patch('vine_route.overview',side_effect=lambda r,a,g,hint=None:g.get('overview')), \
              patch('vine_route.match',side_effect=lambda g,key,*a,**k:key in g.get('matches',())):
             result=start_next(bot,'hero',stage,lambda g:None)
@@ -115,12 +115,6 @@ class AdvanceFlow(unittest.TestCase):
         self.assertEqual(bot.difficulty,0)
         self.assertTrue(any('切换到角色 03' in r for r in bot.reports))
         self.assertTrue(any('已通关 0/3' in r for r in bot.reports))
-
-    def test_switch_at_two_stops_early(self):
-        bot,result=self.run_flow([hero(2,2),hero(3,0),start(),start()],switch_at=2)
-        self.assertTrue(result)
-        self.assertEqual(bot.clicks[0],(1232,355))
-        self.assertEqual(bot.current_level,(3,0))
 
     def test_skips_already_completed_next_characters(self):
         bot,result=self.run_flow([hero(2,3),hero(3,3),hero(4,0),start(),start()])
@@ -142,13 +136,6 @@ class AdvanceFlow(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(bot.clicks,[(1107,632),(1118,660)])
         self.assertEqual(bot.current_level,(2,0))
-
-    def test_switch_progress_validation(self):
-        for bad in (-1,4,True,1.0):
-            with self.assertRaises(ValueError):VinePlan(switch_at=bad)
-        self.assertEqual(VinePlan().switch_at,0)
-        self.assertEqual(VinePlan(switch_at=2).switch_at,2)
-
 
 class OldEightLevelCompatibility(unittest.TestCase):
     def test_old_progress_still_selects_the_next_level(self):
