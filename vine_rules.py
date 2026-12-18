@@ -3,6 +3,7 @@ from collections import Counter
 from dataclasses import dataclass,field,replace
 from itertools import combinations,product
 from random import Random
+import time
 
 RANKS='23456789TJQKA'
 SUITS='YBRG'
@@ -299,92 +300,125 @@ def _flush_draws(cards,rules,seen):
             for n,_,_,suit,drop in sorted(draws,reverse=True)]
 
 
-def _forecast(cards,rules,moves,needed,plays,discards,seen,draws):
+def _samples(cards,seen,count=24):
+    deck=[c for c in DECK if c not in cards and c not in seen]
+    Random(0).shuffle(deck)
+    ring=deck+deck
+    return [tuple(ring[i:i+len(deck)]) for i in range(min(count,len(deck)))]
+
+
+def _play_out(cards,rules,needed,plays,discards,sample,action,full=False):
+    discard=action.name=='弃牌'
+    context=replace(rules,discards=discards-int(discard),
+                    marks={k:v for k,v in rules.marks.items() if k not in action.picks},
+                    rhythm_runs=rules.rhythm_runs+int(action.name in ('连环','族中秘闻')),
+                    last_play=plays==1)
+    hand=list(cards)
+    total=action.score
+    left=plays-int(not discard)
+    offset=0
+    picks=action.picks
+    turns=int(not discard)
+    while left>0 and (full or turns<min(2,plays)):
+        if total>=needed or offset+len(picks)>len(sample):break
+        for i in picks:
+            hand[i]=sample[offset]
+            offset+=1
+        moves=_choices(hand,context)
+        turn=moves[0]
+        if full and context.discards:
+            turn=_redraw(hand,context,moves,needed-total,left,context.discards)
+        if full and turn.name=='弃牌':
+            context=replace(context,discards=context.discards-1,
+                            marks={k:v for k,v in context.marks.items() if k not in turn.picks})
+            picks=turn.picks
+            continue
+        total+=turn.score
+        left-=1
+        turns+=1
+        picks=turn.picks
+        context=replace(context,
+                        marks={k:v for k,v in context.marks.items() if k not in picks},
+                        rhythm_runs=context.rhythm_runs+int(turn.name in ('连环','族中秘闻')),
+                        last_play=(left==1))
+    return total,left
+
+
+def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,deadline=None):
     """Compare actions on identical unseen decks. Only the first action is real."""
     deck=[c for c in DECK if c not in cards and c not in seen]
-    if len(deck)<5:
+    if len(deck)<5 and not full:
         return _redraw(cards,rules,moves,needed,plays,discards) if plays==1 else moves[0]
-    Random(0).shuffle(deck)
-    # Each candidate gets up to 24 shared starts, without replacement within a line.
-    ring=deck+deck[:9]
-    samples=[ring[i:i+min(10,len(deck))] for i in range(min(24,len(deck)))]
+    samples=_samples(cards,seen,48 if full else 24)
+    if not samples:return moves[0]
     options=[] if plays==1 else [moves[0]]
     if draws and plays>1:
-        # A scoring play outside the draw may be preferable to spending a redraw.
         spare=next((m for m in moves if set(m.picks).issubset(draws[0].picks)),None)
         if spare and spare!=moves[0]:options.append(spare)
-    drops={d.picks:d for d in draws}
-    for drop in _discard_options(cards,moves):
-        if 1<=len(drop)<=5:
-            drops.setdefault(drop,Choice('弃牌',drop,0,'比较补牌后保留高分组合'))
+    drops={d.picks:d for d in draws} if discards else {}
+    if discards:
+        for drop in _discard_options(cards,moves):
+            if 1<=len(drop)<=5:
+                drops.setdefault(drop,Choice('弃牌',drop,0,'比较补牌后保留高分组合'))
     options.extend(drops.values())
+    if full:
+        alternatives=(m for m in moves[1:] if m.name in ('同族','连环','族中秘闻'))
+        options.extend(list(alternatives)[:4])
+        for drop in _discard_options(cards,moves):
+            keep=set(range(len(cards)))-set(drop)
+            spare=next((m for m in moves if keep.isdisjoint(m.picks)),None)
+            if spare:options.append(spare)
+    unique={}
+    for action in options:unique.setdefault((action.name,action.picks),action)
+    options=list(unique.values())
+    if full:options=options[:16]
     if not options:return moves[0]
-
+    totals={action:[0,0,0] for action in options}
+    evaluated=0
+    try:
+        for start in range(0,len(samples),4):
+            batch=samples[start:start+4]
+            for action in options:
+                for sample in batch:
+                    total,left=_play_out(cards,rules,needed,plays,discards,sample,action,full)
+                    if total>=needed:
+                        totals[action][0]+=1
+                        totals[action][1]+=left
+                    totals[action][2]+=min(total,needed)
+            evaluated+=len(batch)
+            if deadline is not None and time.monotonic()>=deadline:break
+    except Exception:
+        if full:return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
+        raise
+    if full and evaluated<min(8,len(samples)):
+        return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
     def outcome(action):
-        discard=action.name=='弃牌'
-        # Retained cards keep their slot. Never transfer a mark to a new draw.
-        after=replace(rules,discards=discards-int(discard),
-                      marks={k:v for k,v in rules.marks.items() if k not in action.picks},
-                      rhythm_runs=rules.rhythm_runs+int(action.name in ('连环','族中秘闻')))
-        wins=remaining=points=0
-        for sample in samples:
-            hand=list(cards)
-            total=action.score
-            left=plays-int(not discard)
-            offset=0
-            picks=action.picks
-            context=after
-            # Compare the same number of scoring plays even after a discard.
-            for _ in range(min(2,plays)-int(not discard)):
-                if offset+len(picks)>len(sample):break
-                for i in picks:
-                    hand[i]=sample[offset]
-                    offset+=1
-                turn=best(hand,context)
-                total+=turn.score
-                left-=1
-                if total>=needed:break
-                picks=turn.picks
-                if context.marks or turn.name in ('连环','族中秘闻'):
-                    context=replace(context,marks={k:v for k,v in context.marks.items() if k not in picks},
-                                    rhythm_runs=context.rhythm_runs+int(turn.name in ('连环','族中秘闻')))
-            if total>=needed:
-                wins+=1
-                remaining+=left
-            points+=min(total,needed)
-        # Prefer more wins, then earlier finishes and progress on failed lines.
-        return wins,remaining,points,not discard
+        wins,remaining,points=totals[action]
+        return wins,remaining,points,action.name!='弃牌'
     return max(options,key=outcome)
 
 
 def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
     top=moves[0]
     draws=_flush_draws(cards,rules,seen)
-    strong=top.name in ('族中秘闻','四家族','三二互证','同族','连环')
     if plays>1:
-        goal=needed/plays
-        # 三二互证/四家族/族中秘闻 are rare enough to keep. A low 同族 or
-        # 连环 below the required pace is better converted with the remaining
-        # discards instead of burning a play on it.
-        top_tier=top.name in ('族中秘闻','四家族','三二互证')
-        if top_tier or (strong and (top.score>=goal*.85 or
-                                    (discards==2 and 'spare' in rules.informants and top.score>=goal*.55))):
-            return replace(top,reason='已有高分牌型')
         # Keep the last redraw for a difficult finish. Avoid breaking spare's +15.
-        if discards==2 and 'spare' in rules.informants and top.score>=goal*.55:
+        if discards==2 and 'spare' in rules.informants:
             return replace(top,reason='保留弃牌次数，先拿分')
         # Saving the final redraw only helps when repeating the current best
         # hand can still reach the target. If even that is short, spend the
         # redraw now while there are still plays left to use the new hand.
         if discards==1 and top.score*plays>=needed:
             return replace(top,reason='保留弃牌次数，先拿分')
-        if draws and (strategy=='flush' or len(draws[0].picks)==len(cards)-4
+        if discards and draws and (strategy=='flush' or len(draws[0].picks)==len(cards)-4
                       or top.name=='散证' or top.score<=180):
             return draws[0]
-        if not draws and (strategy=='flush' or top.name!='散证') and top.score>=goal*.85:
+        if discards and not draws and (strategy=='flush' or top.name!='散证'):
             return replace(top,reason='同色不足，先拿分')
-    if strategy=='flush' and draws and discards>1 and not strong:return draws[0]
-    return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
+    if strategy=='flush' and draws and discards>1 and top.name not in (
+            '族中秘闻','四家族','三二互证','同族','连环'):return draws[0]
+    return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
+                     full=True,deadline=time.monotonic()+2)
 
 
 def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=()):
@@ -413,7 +447,7 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
     horizon=plays if strategy=='classic' or not discards else min(2,plays)
     finish=_finish(moves,needed,horizon)
     if finish:return '',finish
-    if not discards:return '',play
+    if not discards and (strategy=='classic' or plays==1):return '',play
     # Preserve a viable conversion draw before spending one of its suited cards.
     if play.score*2<needed and (strategy=='classic' or plays==1 or discards>1):
         for item,suit in (('rose','R'),('moon','Y')):

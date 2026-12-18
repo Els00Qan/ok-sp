@@ -398,7 +398,8 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
         try:
             win32api.SetCursorPos(goal)
             if guarded:attempt.cursor_moved=True
-            if coffee_retry and safe():w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
+            # SetCursorPos alone does not update Unreal's UMG pointer state.
+            if safe():w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
             time.sleep(settle)
             if not idle_at(goal):
                 if coffee_retry:return False

@@ -200,7 +200,8 @@ class Background(unittest.TestCase):
                                           (26,31),(26,31),(26,31),(26,31),(26,31),goal,goal]
             self.assertTrue(cursor_message(10,780,180,123,lambda:True,lambda:True,None))
             self.assertEqual([c.args[0] for c in move.call_args_list],[goal,(26,31)])
-            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[513,514])
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                             [wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
             self.assertEqual([c.args[0] for c in sleep.call_args_list],[.03,.1,.1,.1,.025,.025,.02])
             self.assertTrue(all(c.args[0]==10 for c in win.PostMessage.call_args_list))
             win.GetCursorPos.side_effect=[old,old,old,goal,(107,114)]

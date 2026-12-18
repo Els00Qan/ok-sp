@@ -107,18 +107,12 @@ class QuickStrategy(TestCase):
         for extra in (dict(effects=('wind',)),dict(seen={'TB','JB','3B'})):
             self.assertEqual(self.decide(hand,strategy='flush',**extra).picks,(0,1,2,6,7))
 
-    def test_low_pace_flush_is_discarded_instead_of_wasting_a_play(self):
-        hand='2Y 3Y 4Y 5Y 7Y 9B 9R KG 6G'
-        top=best(hand.split(),Rules(discards=3))
-        self.assertEqual((top.name,top.score),('同族',426))
-        move=self.decide(hand,2200,plays=4,discards=3,strategy='smart')
-        self.assertEqual(move.name,'弃牌')
-
     def test_alliance_keeps_original_suit_bonuses_and_ranks(self):
         hand='AB KG QB JG TB 2R 5R 7Y'
         united=self.decide(hand,effects=('alliance','snow'))
         self.assertEqual((united.name,united.score),('族中秘闻',151*19))
-        self.assertEqual(self.decide(hand).name,'连环')
+        # Scoring without alliance stays unchanged; rollout may choose a faster discard.
+        self.assertEqual(best(hand.split(),Rules(discards=4)).name,'连环')
         repeated='AB AG QB JG TB 2R 5R 7Y'
         self.assertEqual(self.decide(repeated,effects=('alliance',)).name,'同族')
         self.assertEqual(self.decide('AY KR QY JR TY 2B 5G 7G',effects=('alliance',)).name,'族中秘闻')
@@ -148,6 +142,33 @@ class QuickStrategy(TestCase):
         self.assertTrue(set(move.picks)<=set(range(8)))
         self.assertEqual(self.decide(hand,900,plays=1,discards=1).name,'弃牌')
 
+    def test_full_forecast_compares_a_synergy_play_without_discards(self):
+        from unittest.mock import patch
+        cards='AB KY KB 9Y 9G 6R 5G 4G'.split()
+        sample=('KR','9B','TR','JR')
+        def controlled(cards,rules,needed,plays,discards,sample,action,full=False):
+            return (needed,0) if action.picks==(0,) else (0,0)
+        for strategy in ('smart','flush'):
+            with self.subTest(strategy=strategy):
+                with patch('vine_rules._samples',return_value=[sample]*8), \
+                        patch('vine_rules._play_out',side_effect=controlled):
+                    move=plan(cards,Rules(),230,2,0,strategy=strategy,seen=cards)[1]
+                self.assertEqual((move.name,move.picks),('散证',(0,)))
+        self.assertEqual(plan(cards,Rules(),230,2,0,strategy='classic',seen=cards)[1].name,'双发')
+
+    def test_full_forecast_compares_alternate_flush_members(self):
+        from unittest.mock import patch
+        cards='QY QG JY JB TY 7Y 6Y 2Y'.split()
+        sample=('KR','9B','TR','JR','8B')
+        preferred=(0,2,4,5,7)
+        def controlled(cards,rules,needed,plays,discards,sample,action,full=False):
+            win=action.name=='同族' and action.picks==preferred
+            return (needed,0) if win else (0,0)
+        with patch('vine_rules._samples',return_value=[sample]*8), \
+                patch('vine_rules._play_out',side_effect=controlled):
+            move=plan(cards,Rules(),764,2,0,strategy='flush',seen=cards)[1]
+        self.assertEqual((move.name,move.picks),('同族',preferred))
+
     def test_shop_targets_played_types_but_respects_price_and_capacity(self):
         from collections import Counter
         from unittest.mock import Mock,patch
@@ -166,3 +187,68 @@ class QuickStrategy(TestCase):
             items[:]=[items[-1]]
             self.assertIsNone(pick('flush'))
         with self.assertRaises(ValueError):VinePlan(strategy='invalid')
+
+
+class FullRoundRollout(TestCase):
+    def test_low_score_play_can_preserve_kings_for_the_last_hand(self):
+        try:
+            from vine_rules import Choice,_play_out
+        except ImportError as exc:
+            self.fail(f'整回合推演接口尚未实现：{exc}')
+        cards='AB KY KB 9Y 9G 6R 5G 4G'.split()
+        rules=Rules()
+        sample=('KR','9B','TR','JR')
+        single=Choice('散证',(0,),21)
+        self.assertEqual(_play_out(cards,rules,230,2,0,sample,single,full=True),(669,0))
+        two_pair=best(cards,rules)
+        self.assertEqual((two_pair.name,two_pair.picks,two_pair.score),('双发',(1,2,3,4),156))
+        self.assertEqual(_play_out(cards,rules,230,2,0,sample,two_pair,full=True),(177,0))
+
+    def test_discard_consumes_no_play_and_refills_before_scoring(self):
+        try:
+            from vine_rules import Choice,_play_out
+        except ImportError as exc:
+            self.fail(f'整回合推演接口尚未实现：{exc}')
+        cards='AB KY KB 9Y 9G 6R 5G 4G'.split()
+        action=Choice('弃牌',(5,6,7),0)
+        sample=('KR','TR','JR','9B','8B')
+        result=_play_out(cards,Rules(discards=1),250,2,1,sample,action,full=True)
+        self.assertEqual(result,(648,1))
+
+
+class ForecastSafety(TestCase):
+    def test_exhausted_budget_falls_back_to_two_step_forecast(self):
+        from vine_rules import _choices,_flush_draws,_forecast
+        cards='2Y 5Y 9Y KY 3B 7R JG 4G'.split()
+        rules=Rules(discards=1)
+        moves=_choices(cards,rules)
+        draws=_flush_draws(cards,rules,cards)
+        args=(cards,rules,moves,15000,4,1,cards,draws)
+        expected=_forecast(*args,full=False)
+        self.assertEqual(_forecast(*args,full=True,deadline=0),expected)
+
+    def test_rollout_does_not_mutate_rules(self):
+        from copy import deepcopy
+        from vine_rules import Choice,_play_out
+        cards='AB KY KB 9Y 9G 6R 5G 4G'.split()
+        rules=Rules(informants=('rhythm',),discards=1,marks={'AB':'quill'})
+        original=deepcopy(rules)
+        action=Choice('弃牌',(5,6,7),0)
+        sample=('KR','TR','JR','9B','8B')
+        _play_out(cards,rules,250,2,1,sample,action,full=True)
+        self.assertEqual(rules,original)
+
+    def test_rollout_error_falls_back_to_two_step_forecast(self):
+        from vine_rules import _choices,_flush_draws,_forecast
+        cards='2Y 5Y 9Y KY 3B 7R JG 4G'.split()
+        rules=Rules(discards=1)
+        moves=_choices(cards,rules)
+        draws=_flush_draws(cards,rules,cards)
+        args=(cards,rules,moves,15000,4,1,cards,draws)
+        def fail_only_full(cards,rules,needed,plays,discards,sample,action,full=False):
+            if full:raise ValueError('invalid simulated hand')
+            return 0,plays
+        from unittest.mock import patch
+        with patch('vine_rules._play_out',side_effect=fail_only_full):
+            expected=_forecast(*args,full=False)
+            self.assertEqual(_forecast(*args,full=True),expected)
