@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QLabel, QMessageBox, QProg
 import pyappify
 
 RELEASES = "https://github.com/Els00Qan/ok-sp/releases"
+MIRROR_URL = "https://mirrorchyan.com/zh/projects?rid=ok-sp"
 VERSION = pyappify.app_version or "开发版"
 CHECK_MS = 6000      # the startup check gives up after this
 CHECK_TIMEOUT = 6    # seconds without an answer from a source

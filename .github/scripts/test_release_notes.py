@@ -24,8 +24,12 @@ class ReleaseNotesTests(unittest.TestCase):
             "- 旧版本内容\n"
         )
         notes = render(self.repo, self.tag, self.assets, log)
-        self.assertEqual(notes, "- 第一项更新\n- 第二项更新\n")
-        for unwanted in ("下载", "安装", "http", "|", "风险", "旧版本内容"):
+        self.assertTrue(notes.startswith("- 第一项更新\n- 第二项更新\n"))
+        self.assertTrue(notes.rstrip().endswith(
+            "可在 OK-SP「设置 → 应用启动器」填写）。"))
+        self.assertIn("https://mirrorchyan.com/zh/projects?rid=ok-sp", notes)
+        self.assertIn("Mirror酱", notes)
+        for unwanted in ("安装", "风险", "旧版本内容"):
             self.assertNotIn(unwanted, notes)
 
     def test_missing_asset(self):
@@ -41,7 +45,8 @@ class ReleaseNotesTests(unittest.TestCase):
         tag = "v0.2.0-beta.1"
         assets = [name.replace("0.2.0", "0.2.0-beta.1") for name in self.assets]
         notes = render(self.repo, tag, assets, "## OK-SP v0.2.0-beta.1\n- 测试版更新")
-        self.assertEqual(notes, "- 测试版更新\n")
+        self.assertTrue(notes.startswith("- 测试版更新\n"))
+        self.assertIn("https://mirrorchyan.com/zh/projects?rid=ok-sp", notes)
 
     def test_only_current_notes(self):
         log = "## OK-SP v0.2.0-beta.1\n- beta\n## OK-SP v0.2.0 · 版本说明\n\n- 本次更新\n## OK-SP v0.1.17\n- old"

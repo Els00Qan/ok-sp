@@ -10,6 +10,13 @@ from pathlib import Path
 import re
 
 TAG_PATTERN = r"v\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?"
+MIRROR_URL = "https://mirrorchyan.com/zh/projects?rid=ok-sp"
+MIRROR_FOOTER = (
+    "\n---\n\n"
+    "**GitHub 下载困难？** 新用户可前往 [Mirror酱 OK-SP 下载页]("
+    + MIRROR_URL
+    + ") 高速下载（需要 Mirror酱 CDK；可在 OK-SP「设置 → 应用启动器」填写）。\n"
+)
 
 
 def filenames(tag):
@@ -42,7 +49,7 @@ def render(repo, tag, assets, changelog):
     notes = changes(tag, changelog).strip()
     if not notes:
         raise ValueError(f"No changelog notes for {tag}")
-    return notes + "\n"
+    return notes + "\n" + MIRROR_FOOTER
 
 
 if __name__ == "__main__":

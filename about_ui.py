@@ -6,6 +6,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QLabel,QVBoxLayout,QGridLayout,QMessageBox
 from qfluentwidgets import ComboBox,FluentIcon as Icon
 from panel_kit import Button,Glyph,label,caption,layout,scroll,surface,rule
+from update_ui import MIRROR_URL
 
 ROOT=Path(__file__).resolve().parent
 PROJECTS=(
@@ -101,11 +102,13 @@ def build_about(p,edition,version=None,releases=None):
         tools.addWidget(p.history)
         tools.addStretch()
         tools.addWidget(link('发布页',Icon.LINK,releases))
+        tools.addWidget(link('Mirror酱下载',Icon.LINK,MIRROR_URL))
         rule(details)
         p.history_text=label('',13,wrap=True)
         p.history_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         p.history_text.setAttribute(Qt.WA_TransparentForMouseEvents,False)
         details.addWidget(p.history_text)
+        details.addWidget(caption('GitHub 下载困难？新用户可前往 Mirror酱高速下载（需要 Mirror酱 CDK）。'))
         def show_notes(*_):
             notes=entries.get(p.history.currentData(),[])
             p.history_text.setText('\n'.join('•  '+s for s in notes) or '未找到本地更新说明，可前往发布页查看。')
