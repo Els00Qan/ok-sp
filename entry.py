@@ -21,6 +21,7 @@ from viewport import Viewport, client_point, game_frame, physical_shape, task_fr
 
 GAME='silverpalaceclient-win64-shipping.exe'
 LAUNCHER='silverpalacelaunchercn.exe'
+LAUNCHER_NAMES=('launcher.exe',LAUNCHER)
 CARDS=('monthly','monthly_close')
 BUTTONS={'start','enter','confirm','reward',*CARDS}
 CONTINUE='点击空白处继续'
@@ -48,41 +49,115 @@ ACCOUNT=re.compile('密码|验证码|扫码|二维码|登录账号|账号登录|
 REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|切换服务器|重新下载|卸载游戏')
 
 
+def official_identity(path):
+    """Match launcher PE metadata, independent of the install folder name."""
+    try:
+        translations=win32api.GetFileVersionInfo(str(path),'\\VarFileInfo\\Translation')
+        for lang,cp in translations[:2]:
+            base=f'\\StringFileInfo\\{int(lang):04x}{int(cp):04x}\\'
+            text=' '.join(str(win32api.GetFileVersionInfo(str(path),base+field) or '')
+                          for field in ('ProductName','FileDescription')).lower()
+            if any(token in text for token in ('silverpalace','silver palace','silverpalacelauncher','白银之城')):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def official_error(path):
-    """Return a specific rejection reason, or '' when the launcher is valid."""
+    """Return a specific rejection reason, or '' when the launcher is valid.
+
+    Launcher validation is deliberately independent of the game-body path:
+    the game may live on another drive or a custom folder, and the launcher
+    may be a custom-folder copy / the versioned SilverPalaceLauncherCN.exe.
+    """
     if not path:return '未选择启动器文件。'
     target=Path(path)
     root=target.parent
-    if target.name.lower()!='launcher.exe':
-        return '文件名不是 Launcher.exe。'
-    if root.name.lower()!='silverpalacelaunchercn':
-        return '请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。'
+    if target.name.lower() not in LAUNCHER_NAMES:
+        return '文件名不是 Launcher.exe 或 SilverPalaceLauncherCN.exe。'
     if not target.is_file():
-        return '找不到 Launcher.exe，文件可能已被移动或删除。'
-    # The game may be installed on another drive or custom directory; the
-    # official launcher remains valid without a sibling game folder.
-    if not any(root.glob('*/SilverPalaceLauncherCN.exe')):
-        return '目录中未找到版本子目录里的 SilverPalaceLauncherCN.exe。'
-    return ''
+        return '找不到 Launcher.exe / SilverPalaceLauncherCN.exe，文件可能已被移动或删除。'
+    if official_identity(target):return ''
+    if target.name.lower()==LAUNCHER:return ''
+    # Older/renamed folders without readable metadata still work when the
+    # usual Launcher.exe + <version>/SilverPalaceLauncherCN.exe layout exists.
+    if any(root.glob('*/SilverPalaceLauncherCN.exe')):return ''
+    return ('未识别到官方启动器：缺少 SilverPalaceLauncherCN 版本子目录，'
+            '文件也没有 SilverPalace Launcher 版本信息。')
 
 
 def official(path):
     return not official_error(path)
 
 
-def discover():
-    """Read the launcher target, never run shortcut arguments."""
-    for folder in (shellcon.CSIDL_DESKTOPDIRECTORY,shellcon.CSIDL_COMMON_DESKTOPDIRECTORY):
+def launcher_entry(path):
+    """Prefer the root Launcher.exe when the versioned binary was selected."""
+    target=Path(path)
+    if target.name.lower()==LAUNCHER:
+        stub=target.parent.parent/'Launcher.exe'
+        if stub.is_file() and official(str(stub)):return str(stub)
+    return str(target)
+
+
+def _shortcut_links():
+    seen=set()
+    desktop=(shellcon.CSIDL_DESKTOPDIRECTORY,shellcon.CSIDL_COMMON_DESKTOPDIRECTORY)
+    for folder in desktop:
+        try:link=Path(shell.SHGetFolderPath(0,folder,None,0))/'白银之城.lnk'
+        except (OSError,pythoncom.com_error):continue
+        if link.is_file() and str(link).lower() not in seen:
+            seen.add(str(link).lower()); yield link
+    for folder in (getattr(shellcon,'CSIDL_PROGRAMS',None),getattr(shellcon,'CSIDL_COMMON_PROGRAMS',None)):
+        if folder is None:continue
+        try:base=Path(shell.SHGetFolderPath(0,folder,None,0))
+        except (OSError,pythoncom.com_error):continue
+        try:links=list(base.rglob('*.lnk'))
+        except OSError:continue
+        for link in links:
+            if link.name.lower() not in ('白银之城.lnk','silver palace.lnk','silverpalace.lnk'):continue
+            if str(link).lower() in seen:continue
+            seen.add(str(link).lower()); yield link
+
+
+def _shortcut_target(link):
+    try:
+        shortcut=pythoncom.CoCreateInstance(shell.CLSID_ShellLink,None,pythoncom.CLSCTX_INPROC_SERVER,shell.IID_IShellLink)
+        shortcut.QueryInterface(pythoncom.IID_IPersistFile).Load(str(link))
+        return shortcut.GetPath(0)[0]
+    except (OSError,pythoncom.com_error):
+        return ''
+
+
+def _running_launcher():
+    """Find an already-running official launcher, wherever it is installed."""
+    try:processes=psutil.process_iter(['name','exe'])
+    except (psutil.Error,OSError):return ''
+    for proc in processes:
         try:
-            link=Path(shell.SHGetFolderPath(0,folder,None,0))/'白银之城.lnk'
-            if not link.is_file():continue
-            shortcut=pythoncom.CoCreateInstance(shell.CLSID_ShellLink,None,pythoncom.CLSCTX_INPROC_SERVER,shell.IID_IShellLink)
-            shortcut.QueryInterface(pythoncom.IID_IPersistFile).Load(str(link))
-            path=shortcut.GetPath(0)[0]
-            if official(path):return path
-        except (OSError,pythoncom.com_error):
+            info=getattr(proc,'info',{}) or {}
+            name=(info.get('name') or '').lower()
+            if name not in LAUNCHER_NAMES:continue
+            exe=info.get('exe') or ''
+            if not exe:exe=proc.exe()
+            candidate=Path(exe)
+            if name=='launcher.exe':
+                if official(str(candidate)):return str(candidate)
+                continue
+            stub=candidate.parent.parent/'Launcher.exe'
+            if stub.is_file() and official(str(stub)):return str(stub)
+            if official(str(candidate)):return str(candidate)
+        except (psutil.Error,OSError,AttributeError):
             continue
     return ''
+
+
+def discover():
+    """Find the launcher: shortcuts first, then an already-running process."""
+    for link in _shortcut_links():
+        path=_shortcut_target(link)
+        if official(path):return launcher_entry(path)
+    return _running_launcher()
 
 
 @dataclass(frozen=True)
@@ -287,7 +362,16 @@ def is_launcher(hwnd,path):
     try:
         if not (path and w.IsWindowVisible(hwnd) and w.GetWindowText(hwnd).strip()=='白银之城'):return False
         proc=psutil.Process(win32process.GetWindowThreadProcessId(hwnd)[1])
-        return proc.name().lower()==LAUNCHER and Path(proc.exe()).resolve().parent.parent==Path(path).resolve().parent
+        name=proc.name().lower()
+        if name not in LAUNCHER_NAMES:return False
+        try:exe=Path(proc.exe()).resolve()
+        except (psutil.Error,OSError):exe=None
+        selected=Path(path).resolve()
+        if exe and exe.parent.parent==selected.parent:return True
+        # Launcher and game may be in different folders, or the selected
+        # Launcher.exe may be a bootstrap outside the running version folder.
+        # Match by the official process name / selected launcher validity.
+        return name==LAUNCHER or official(str(selected)) or bool(exe and official_identity(exe))
     except (psutil.Error,w.error,OSError):return False
 
 
@@ -470,6 +554,7 @@ class Entry(QObject):
     def loop(self,path,folder):
         background=getattr(getattr(self,'plan',None),'background',False)
         valid_path=path if official(path) else discover()
+        if valid_path:valid_path=launcher_entry(valid_path)
         valid_launcher=lambda h:is_launcher(h,valid_path)
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
@@ -560,7 +645,7 @@ class Entry(QObject):
                     continue
                 else:
                     if watch and watch[2]=='enter':return '进入游戏时客户端已关闭，已停止'
-                    if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe'
+                    if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe 或 SilverPalaceLauncherCN.exe'
                     h=launcher_window(valid_path)
                     if not h:
                         flow.previous=None

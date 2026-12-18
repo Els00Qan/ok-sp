@@ -23,7 +23,7 @@ def load_preferences(p,cfg,legacy):
 def show_path(p):
     path=p.launcher_candidate
     if not path:
-        p.entry_path.setText('尚未找到启动器，请选择 SilverPalaceLauncherCN 目录下的 Launcher.exe。')
+        p.entry_path.setText('尚未找到启动器，请选择 Launcher.exe 或 SilverPalaceLauncherCN.exe。')
     elif path!=p.launcher_path:
         p.entry_path.setText('桌面快捷方式  ·  '+path)
     else:
@@ -44,7 +44,7 @@ class LauncherDialog(QDialog):
         head.addWidget(Glyph(Icon.GAME,'manual',23))
         head.addWidget(label('选择《白银之城》官方启动器',19,True),1)
         body.addLayout(head)
-        body.addWidget(caption('请在 SilverPalaceLauncherCN 文件夹中选择 Launcher.exe。'))
+        body.addWidget(caption('选择 Launcher.exe，或版本目录中的 SilverPalaceLauncherCN.exe；启动器和游戏本体可以在不同文件夹。'))
         card=surface()
         body.addWidget(card)
         box=layout(card,margins=(15,13,15,14),gap=8)
@@ -84,7 +84,7 @@ class LauncherDialog(QDialog):
 
     def choose(self):
         path,_=QFileDialog.getOpenFileName(self,'选择白银之城官方启动器',self.path,
-                                           '白银之城启动器 (Launcher.exe)')
+                                           '白银之城启动器 (Launcher.exe SilverPalaceLauncherCN.exe)')
         if not path:return
         self.set_candidate(path,'已选择启动器')
         if not self.path:self.invalid()
@@ -94,7 +94,7 @@ class LauncherDialog(QDialog):
         target=path if path is not None else (self.path or getattr(self,'attempted',''))
         reason=official_error(target)
         self.error.setText('无法核对官方启动器文件：'+reason if reason
-                           else '无法核对官方启动器文件。请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。')
+                           else '无法核对官方启动器文件。请选择 Launcher.exe 或 SilverPalaceLauncherCN.exe；启动器和游戏本体可在不同目录。')
         self.error.show()
 
     def save(self):
