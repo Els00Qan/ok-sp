@@ -9,7 +9,7 @@ import daily_roam as roam
 from viewport import Viewport, game_frame, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner, CARDS
 from screen import Capture, is_game, locate, read_only, w
-from simple_combat import Setup, verified_today, remember_verified
+from simple_combat import Setup, verified_this_run, remember_verified
 from vision import Vision, Seen
 
 clock=time.monotonic
@@ -514,8 +514,8 @@ class Route:
             return full
 
     def setup(self):
-        if verified_today():
-            self.note('历练 · 今日已核对简化模式，跳过重复检测')
+        if verified_this_run():
+            self.note('历练 · 本次运行已核对简化模式，跳过重复检测')
             return
         self.note('历练 · 核对简化模式和战斗辅助')
         setup=Setup()

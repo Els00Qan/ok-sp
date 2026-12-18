@@ -1,12 +1,8 @@
 """Verify Silver Palace's built-in simplified combat mode through the window."""
 from pathlib import Path
 from dataclasses import dataclass
-from datetime import date
-import json
-import time
 import cv2
 import numpy as np
-from config_store import atomic_write_text
 from vision import Seen
 
 with np.load(Path(__file__).with_name('simple_hud.npz'),allow_pickle=False) as src:
@@ -16,31 +12,24 @@ VERIFIED='简化模式及五项辅助已确认 · 按 Esc 退出战斗设置'
 LEAVE_MENU='按 Esc 关闭游戏菜单，返回大世界'
 
 
-def cache_path():
-    """Daily successful verification, shared by auto combat and daily battles."""
-    return Path(__file__).resolve().parent/'runtime'/'simple_combat_verified.json'
+_verified_this_run=False
 
 
-def verified_today():
-    try:
-        data=json.loads(cache_path().read_text(encoding='utf-8'))
-        return data.get('date')==date.today().isoformat()
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
+def verified_this_run():
+    """A successful check covers the rest of this assistant process only."""
+    return _verified_this_run
 
 
-def remember_verified(day=None):
-    """Remember that today's simple-mode/assist settings were verified."""
-    path=cache_path()
-    try:
-        path.parent.mkdir(parents=True,exist_ok=True)
-        atomic_write_text(path,json.dumps({
-            'date':day or date.today().isoformat(),
-            'verified_at':time.strftime('%Y-%m-%d %H:%M:%S'),
-        },ensure_ascii=False))
-        return True
-    except (OSError, ValueError):
-        return False
+def remember_verified():
+    """Remember a successful check until the assistant is restarted."""
+    global _verified_this_run
+    _verified_this_run=True
+
+
+def forget_verified():
+    """Reset the session mark (tests and an explicit in-process reset)."""
+    global _verified_this_run
+    _verified_this_run=False
 
 
 def find(g,name,x,y,dx=5,dy=5,threshold=.76,contrast=.34):

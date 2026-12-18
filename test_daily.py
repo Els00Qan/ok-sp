@@ -8,9 +8,9 @@ from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
 class DailyTakeover(unittest.TestCase):
     def setUp(self):
-        self.today=patch('daily.verified_today',return_value=False)
-        self.today.start()
-        self.addCleanup(self.today.stop)
+        self.session=patch('daily.verified_this_run',return_value=False)
+        self.session.start()
+        self.addCleanup(self.session.stop)
         self.remember=patch('daily.remember_verified')
         self.remember.start()
         self.addCleanup(self.remember.stop)

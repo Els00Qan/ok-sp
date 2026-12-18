@@ -1,52 +1,40 @@
-"""The successful simple-mode verification is shared for the rest of the day."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
+"""A successful simple-mode check is reused only within this assistant process."""
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import numpy as np
 
 
-class VerificationCache(TestCase):
+class SessionVerification(TestCase):
     def setUp(self):
-        tmp=TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path=Path(tmp.name)/'runtime'/'simple_combat_verified.json'
-        p=patch('simple_combat.cache_path',return_value=self.path)
-        p.start()
-        self.addCleanup(p.stop)
+        from simple_combat import forget_verified
+        forget_verified()
+        self.addCleanup(forget_verified)
 
-    def test_last_success_is_used_only_on_the_same_local_day(self):
-        from datetime import date
-        from simple_combat import remember_verified, verified_today
-        self.assertFalse(verified_today())
-        self.assertTrue(remember_verified('2000-01-01'))
-        self.assertFalse(verified_today())
-        self.assertTrue(remember_verified())
-        self.assertTrue(verified_today())
-        self.assertIn(date.today().isoformat(),self.path.read_text(encoding='utf8'))
+    def test_mark_is_in_memory_and_clears_when_process_restarts(self):
+        from simple_combat import verified_this_run, remember_verified, forget_verified
+        self.assertFalse(verified_this_run())
+        remember_verified()
+        self.assertTrue(verified_this_run())
+        # A fresh assistant process starts with this module global reset.
+        forget_verified()
+        self.assertFalse(verified_this_run())
 
-    def test_missing_or_corrupt_cache_does_not_skip(self):
-        from simple_combat import verified_today
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        self.path.write_text('not json',encoding='utf8')
-        self.assertFalse(verified_today())
-
-    def test_daily_setup_skips_the_menu_walk_when_today_was_verified(self):
+    def test_daily_setup_skips_the_menu_walk_in_the_same_run(self):
         from daily import Route
         route=Route.__new__(Route)
         route.note=Mock()
-        with patch('daily.Setup') as setup, patch('daily.verified_today',return_value=True):
+        with patch('daily.Setup') as setup, patch('daily.verified_this_run',return_value=True):
             route.setup()
         setup.assert_not_called()
         self.assertIn('跳过',route.note.call_args.args[0])
 
-    def test_worker_takes_cached_setup_at_start(self):
+    def test_worker_takes_cached_setup_without_restarting_the_check(self):
         from actions import DEFAULTS
         from simple_combat import remember_verified
         from vision import Seen
         from worker import Worker
-        self.assertTrue(remember_verified())
+        remember_verified()
         w=Worker()
         w.configure(dict(DEFAULTS,auto_combat=True,background=True),False,prepare=True)
         events=[]
@@ -70,7 +58,7 @@ class VerificationCache(TestCase):
         self.assertFalse(w.preparing)
         self.assertTrue(any('跳过重复检测' in text for text in events))
 
-    def test_successful_setup_remembers_today(self):
+    def test_successful_setup_marks_only_this_run(self):
         from actions import DEFAULTS
         from simple_combat import Step
         from worker import Worker
