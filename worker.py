@@ -44,6 +44,7 @@ class Worker(QObject):
         # Keep a verified window across F8 pauses inside a run. A fresh
         # game window, disabling combat or a new setup request invalidates it.
         paused_hotel=self.cfg.get('hotel')
+        prepare=prepare and not cfg.get('assume_combat',False)
         if not cfg.get('auto_combat') or prepare or (self.live and not live and not paused_hotel):
             self.checked=None
         self.live=False
@@ -76,20 +77,22 @@ class Worker(QObject):
                     (not bg or background_combat(self.cfg)) and not read_only(h))
         if not valid():
             setup.suspend()
-            return
+            return True
         step=setup.observe(small,CLOCK())
         if step is None:
             self.status.emit('核对简化模式 · 请停在大世界、菜单或战斗设置页')
             self.exit.wait(.10)
-            return
-        if not valid():return
+            # Tell the loop whether this is a setup page at all. Unknown pages
+            # may be story/dialogue and must keep their controls working.
+            return setup.propose(small) is not None
+        if not valid():return True
         if setup.ready:
             self.checked=h
             self.preparing=False
             message='已开启游戏辅助化解，简化进攻已开启 · '+('战斗时长按普攻' if self.live else '按 F8 启动助手')
             self.status.emit(message)
             self.event.emit(message)
-            return
+            return True
         def refresh():
             if not valid():return False
             img=cam.grab(h)
@@ -101,6 +104,7 @@ class Worker(QObject):
         if refresh() and dispatch(h,step.action,step.seen(),options,valid,layout):
             self.event.emit('自动战斗 · '+step.label)
             setup.record(step,CLOCK())
+        return True
 
     def run(self):
         pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
@@ -251,7 +255,9 @@ class Worker(QObject):
                         self.status.emit('自动战斗已暂停 · 等待切回游戏')
                         self.exit.wait(.14)
                         continue
-                    need_setup=auto and not probe and (self.preparing or self.checked!=h)
+                    need_setup=(auto and not probe and not cfg.get('assume_combat',False)
+                                and (self.preparing or self.checked!=h))
+                    setup_deferred=False
                     if need_setup and hotel_on and small is not None:
                         # The room HUD proves location, never the state of 辅助化解.
                         # Do not enter a fight with unchecked in-game defense.
@@ -270,10 +276,16 @@ class Worker(QObject):
                         if battle:
                             self.status.emit('等待退出战斗后核对简化模式')
                             self.exit.wait(.18)
-                        else:
-                            self.check_combat(setup,cam,h,bg,layout,small,version)
-                        continue
-                    allowed=lambda: not observing and self.live and version==self.version and not self.exit.is_set()
+                            continue
+                        if self.check_combat(setup,cam,h,bg,layout,small,version):
+                            continue
+                        # No setup page is visible. Story/dialogue controls must
+                        # not be blocked while the settings check is waiting for
+                        # the world menu to return.
+                        if not (cfg.get('talk') or cfg.get('skip')):
+                            continue
+                        setup_deferred=True
+                    allowed=lambda: not observing and (self.live or setup_deferred) and version==self.version and not self.exit.is_set()
                     basic=bool(auto and (not bg or bg_combat) and battle)
                     if not battle and attack.locked:
                         state=navigation(small)

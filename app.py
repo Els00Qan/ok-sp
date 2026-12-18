@@ -191,7 +191,8 @@ class Panel(Shell):
         else:
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else '可点击「仅识别一次」核对游戏画面。')
         self.task_state.setText(self.goal.text())
-        prepare=cfg['auto_combat'] and self.sender() is self.buttons['auto_combat'] and not self.brewing
+        prepare=(cfg['auto_combat'] and self.sender() is self.buttons['auto_combat']
+                 and not self.brewing and not cfg.get('assume_combat',False))
         if self.hotel_active:
             for key in self.tasks.spec:
                 if key in self.buttons and key!='auto_combat':cfg[key]=False
@@ -579,7 +580,8 @@ if __name__=='__main__':
     lock=QLockFile(str(RUNTIME/'app.lock'))
     if not lock.tryLock(50):
         if '--self-test' in sys.argv:sys.exit(2)
-        QMessageBox.information(None,"OK-SP","白银之城助手已运行。请在任务栏切换窗口。")
+        QMessageBox.information(None,"OK-SP","白银之城助手已运行。请在任务栏切换窗口。\n"
+                                "如果当前显示「仅识别」，请先退出旧实例，再以管理员身份重新启动 ok-sp.exe。")
         sys.exit(0)
     win=Panel()
     if '--self-test' in sys.argv:

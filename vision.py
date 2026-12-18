@@ -80,6 +80,27 @@ def story(top, bottom, mid, cfg, pending):
         return Seen("对话字幕","space")
     return Seen("等待剧情控件" if not dialogue else "对话中，等待提示")
 
+
+def story_summary(words, cfg):
+    """The summary page shown after a story skip: 剧情梗概 + 继续观看/跳过剧情."""
+    if not cfg.get('skip'):return None
+    if any(re.search("支付|购买|消耗|解锁|充值|兑换|花费", t) for t,_,_ in words):
+        return None
+    title=[(x,y) for t,x,y in words if t.startswith('剧情梗概')]
+    watch=[(x,y) for t,x,y in words if t=='继续观看']
+    skip=[(x,y) for t,x,y in words if t=='跳过剧情']
+    if len(title)!=1 or len(watch)!=1 or len(skip)!=1:return None
+    tx,ty=title[0]
+    wx,wy=watch[0]
+    sx,sy=skip[0]
+    # The two buttons share a row; the skip button is the right-hand one.
+    # The rough layout is stable at the 2560x1440 reference size.
+    if ty>=sy-40 or abs(wy-sy)>20 or wx>=sx:return None
+    if not (1380<=sx<=1950 and 1020<=sy<=1215):return None
+    if not (500<=wx<=1180):return None
+    return sx,sy
+
+
 class Vision:
     def __init__(self):
         from onnxocr.onnx_paddleocr import ONNXPaddleOcr
@@ -106,13 +127,16 @@ class Vision:
         if world:return Seen("探索中")
         if not (cfg['skip'] or cfg['talk']):return Seen("等待探索界面")
         if pending and cfg['skip']:
+            target=story_summary(self.words(a,380,250,2220,1240,scale=.65),cfg)
+            if target:return Seen("剧情梗概 · 跳过剧情","skip",target)
             return story([],[],self.words(a,500,390,2060,1110,scale=.75),cfg,True)
         arrows,(sx,sy)=match(g[30:180,2360:2540],"arrows")
         pause,_=match(g[30:180,2230:2370],"pause")
         tip,(tx,ty)=match(g[1250:1400,1210:1350],"tip")
-        if arrows>.81 and (pause>.78 or tip>.79):
+        arrow_point=locate(g,ANCHORS['arrows'],(2360,30,2540,180),.81) if arrows>.81 else None
+        if arrow_point or (arrows>.81 and (pause>.78 or tip>.79)):
             if cfg["skip"]:
-                return Seen("跳过剧情","skip",(2390+sx,54+sy))
+                return Seen("跳过剧情","skip",arrow_point or (2390+sx,54+sy))
             if cfg["talk"] and tip>.79:
                 return Seen("推进对话","next",(1228+tx,1270+ty))
             return Seen("剧情播放中")
@@ -120,6 +144,11 @@ class Vision:
             return Seen("推进对话","next",(1228+tx,1270+ty))
         top=self.words(a,0,0,860,235,scale=.8)+self.words(a,1630,0,2560,235,scale=.8)
         first=story(top,[],[],cfg,False)
+        if not first.action and first.label=="等待剧情控件" and cfg['skip']:
+            # A summary page has no top-right arrows or top skip text; its
+            # title and buttons are lower in the frame.
+            target=story_summary(self.words(a,380,250,2220,1240,scale=.65),cfg)
+            if target:return Seen("剧情梗概 · 跳过剧情","skip",target)
         if first.action or not cfg['talk'] or first.label=="等待剧情控件" and not any('跳过' in t for t,_,_ in top):
             return first
         bottom=self.words(a,340,1020,2540,1440,scale=.69)
