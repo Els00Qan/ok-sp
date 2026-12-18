@@ -9,6 +9,7 @@ from spcoffee import coffee_bot as core
 from affairs import click720,color720,balance,fraction,digits
 from screen import CaptureUnavailable,StaleFrame
 from vine_rules import DEFAULT_STRATEGY,STRATEGIES,Rules,mark_key,plan
+from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
@@ -403,7 +404,7 @@ def route_lagers(played):
     return tuple(LAGERS[name] for name in main if name in LAGERS)
 
 
-def shop_order(strategy,played,owned=()):
+def shop_order(strategy,played,owned=(),hero=None):
     if strategy=='classic':return CLASSIC_SHOP
     held=set(owned or ())
     weights=dict(INFORMANT_WEIGHTS)
@@ -415,6 +416,7 @@ def shop_order(strategy,played,owned=()):
                         '长风之冠':10,'血蔷之冠':10})
     if '加冕' in held:weights['安可']=13
     if '上流阶层' in held:weights['首秀']=11
+    weights=apply_role_weights(weights,hero)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
     lagers=route_lagers(played)
     if strategy=='flush':
@@ -791,8 +793,12 @@ class Vine:
         if self.opt.shop:
             purchased=set()
             rerolls=0
+            hero=self.current_level[0] if self.current_level else None
+            policy=role_policy(hero)
+            reroll_min=policy.reroll_min if policy else 23
+            max_rerolls=policy.max_rerolls if policy else 3
             for _ in range(7):
-                order=shop_order(self.opt.strategy,self.played,self.owned)
+                order=shop_order(self.opt.strategy,self.played,self.owned,hero)
                 try:
                     seen_offers=[o[0] for o in store_offers(self.v,img)]
                     count=''.join(t for t,_,_ in self.v.words(img,118,116,390,194,.78,3)).replace(' ','')
@@ -834,10 +840,10 @@ class Vine:
                     self.report(f'桌边服务 · 已核实{name}扣款，剩余 {expected} 条秘密线索')
                 # Early shops with a large unspent clue balance can search for
                 # an actually useful informant instead of buying irrelevant lagers.
-                if rerolls>=3 or getattr(self,'round',0)>8:break
+                if rerolls>=max_rerolls or getattr(self,'round',0)>8:break
                 if not shop_refresh(self.v,img):break
                 cash=shop_funds(self.v,img)
-                if cash is None or cash<23:break
+                if cash is None or cash<reroll_min:break
                 self.report(f'桌边服务 · 更换商品 · 秘密线索 {cash}')
                 self.click(499,645,.8)
                 def refreshed(a,g):
@@ -1153,7 +1159,10 @@ class Vine:
                     self.upgrades=0
                     self.seen.clear()
                     self.played.clear()
-                    self.report(f'红藤打法 · {STRATEGIES[self.opt.strategy]}')
+                    role=self.current_level[0] if self.current_level else None
+                    policy=role_policy(role)
+                    role_note=(f' · 角色 {role:02d}'+(f' {policy.name}' if policy else '')) if role else ''
+                    self.report(f'红藤打法 · {STRATEGIES[self.opt.strategy]}'+role_note)
                     self.started+=1
                     playing=True
                     if self.opt.until_empty:
