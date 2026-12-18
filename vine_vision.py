@@ -93,10 +93,8 @@ def table(g):
     # The sort control reads 点数 (rank order) or 花色 (suit order). The old
     # 火漆印章 template is translucent over the scene and misses at some
     # quality/background combinations, so it must not veto an otherwise
-    # confirmed table with the 8/8 hand counter present. Keep the original
-    # rank-order check intact; selected-card states may not show the 传闻 mark.
-    return (match(g,'hand8',.74)
-            and ((match(g,'table') and match(g,'wax')) or match(g,'table_suit')))
+    # confirmed table with the 8/8 hand counter and a sort label present.
+    return match(g,'hand8',.74) and (match(g,'table') or match(g,'table_suit'))
 
 
 def enlarged_face(img,x,raised):

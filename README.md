@@ -27,10 +27,11 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 [项目主页](https://ok-script.com/ok-sp/)　·　[查看已发布版本](https://github.com/Els00Qan/ok-sp/releases)　·　[使用说明](使用说明.md)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
-## v0.2.4 标准版
+## v0.2.5 标准版
 
-[下载 v0.2.4](https://github.com/Els00Qan/ok-sp/releases/tag/v0.2.4) · [迁移设置](使用说明.md#助手更新)
+[下载 v0.2.5](https://github.com/Els00Qan/ok-sp/releases/tag/v0.2.5) · [迁移设置](使用说明.md#助手更新)
 
+- 修复红藤牌桌在部分画质下无法识别的问题，兼容手牌按「点数」或「花色」排序。
 - 后台点击短暂移动真实光标并归位，修复游戏忽略纯窗口消息点击的问题；可在「窗口设置」关闭。
 - 红藤秘弈默认「同色优先」，修正计分和最后弃牌时机；误触跳页后会重新识别并继续。
 - 希尔伯特旅馆选卡不再无限等待，超时最多补点两次后停止。

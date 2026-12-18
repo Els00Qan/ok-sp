@@ -1214,3 +1214,10 @@ class TableRecognitionTests(TestCase):
 
     def test_old_rank_sorted_table_still_recognized(self):
         self.assertEqual(stage(gray(screen('table','wax','hand8','empty'))),'table')
+
+    def test_rank_sorted_table_is_recognized_without_wax_template(self):
+        # The translucent 火漆印章 backing can miss at another quality.
+        self.assertEqual(stage(gray(screen('table','hand8','empty'))),'table')
+
+    def test_sort_labels_are_required_for_table_recognition(self):
+        self.assertNotEqual(stage(gray(screen('hand8','empty'))),'table')
