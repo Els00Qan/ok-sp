@@ -120,7 +120,7 @@ OVERLAYS=('informant_popup','stamp_popup','stamp_target')
 
 
 def table_overlay(g):
-    if not match(g,'hand8',.74):return ''
+    if not (match(g,'hand8',.74) or match(g,'table',.80) or match(g,'table_suit',.90)):return ''
     names=('rose','moon','quill')
     if match(g,'stamp_back') and (stamp_symbol(g) or any(match(g,k+'_text',.87) for k in names)):
         return 'stamp_target'
@@ -324,8 +324,9 @@ def delayed_click_check(a,b,pixel):
             return check_table_button(ga,gb,action)
         # A hover animates the card under the pointer. Match the actual hand
         # and the lift state of the intended slot instead of its artwork.
-        for j,left in enumerate(positions()):
-            if (x,y)==(left+36,557 if j in picked else 588):
+        n=len(original)
+        for j,left in enumerate(positions(n)):
+            if (x,y)==(left+(29 if n==10 else 36),557 if j in picked else 588):
                 return '',False
     crop=(slice(max(0,y-18),y+18),slice(max(0,x-45),x+45))
     if cv2.absdiff(ga[crop],gb[crop]).mean()>=14:return '点击位置画面变化',True
@@ -677,8 +678,11 @@ class Vine:
     def set_selection(self,cards,chosen,goal):
         # Only ordinary card toggles can be retried. Identify all eight
         # faces and lifted slots, independent of hover and scenery animation.
-        require(len(cards)==8 and len(set(goal))==len(goal) and all(0<=i<8 for i in goal),
+        n=len(cards)
+        require(n in (8,10) and len(set(goal))==len(goal) and all(0<=i<n for i in goal),
                 '未核实八张手牌或目标牌位，未选牌')
+        xs=positions(n)
+        off=29 if n==10 else 36
         def selection(a,g):
             if stage(g)=='table' and read_hand(a,allow_selected=True)==cards:
                 return lifted(g)
@@ -699,7 +703,7 @@ class Vine:
                 if attempt:
                     self.report(f'选牌复核 · 第 {j+1} 张未{action}，手牌和选中位置未变，准备补点 {attempt}/2')
                 self.b.card_retry=already_done if attempt else None
-                try:self.click(positions()[j]+36,557 if remove else 588,.23)
+                try:self.click(xs[j]+off,557 if remove else 588,.23)
                 finally:self.b.card_retry=None
                 # A delayed success is valid throughout the wait. Only two
                 # stable reads of the original state after the grace period
@@ -908,7 +912,9 @@ class Vine:
             self.click(639,647,.32)
             return
         # Re-read the frontmost HUD after OCR. Never click into a changed hand.
+        hero=self.current_level[0] if self.current_level else None
         order=informants(g)
+        if hero==5:order=order[:4]  # 05 has four informant slots.
         # Slot-specific marks never carry over to a different deal.
         self.marks={k:v for k,v in self.marks.items() if isinstance(k,str) and cards.count(k)<2}
         self.marks.update(quill_marks(g,cards))
@@ -929,7 +935,6 @@ class Vine:
         seals=stamps(g)
         available=seals.keys()-self.skipped_seals
         self.seen.update(cards)
-        hero=self.current_level[0] if self.current_level else None
         policy=role_policy(hero)
         key,move=plan(cards,rules,target-ours,plays,discards,available,
                       strategy=self.opt.strategy,seen=self.seen,
@@ -1222,16 +1227,25 @@ class Vine:
                     try:
                         self.play(img)
                     except core.AbortRequested as exc:
-                        # A submit click can end with a transient selection
-                        # diff (mouse/refresh timing) before the game accepts
-                        # it. Do not kill the whole run: re-read the table,
-                        # clear any still-lifted cards and replan this turn.
+                        # A submit or card-toggle click can end with a transient
+                        # selection diff (mouse/refresh timing). Do not kill the
+                        # whole run: wait for a readable table, clear any
+                        # still-lifted cards and replan this turn.
                         if '选牌状态变化' not in str(exc):raise
-                        self.report('选牌复核 · 提交时选中状态变化，重新识别手牌后继续')
-                        fresh=self.sample()
-                        if stage(gray(fresh))=='table' and lifted(gray(fresh)):
-                            self.last_play=None
-                            self.clear_selection(fresh)
+                        self.report('选牌复核 · 选中状态变化，重新识别手牌后继续')
+                        self.last_play=None
+                        for _ in range(8):
+                            self.pause(.35)
+                            fresh=self.sample(); fg=gray(fresh)
+                            if stage(fg)!='table' or not lifted(fg):break
+                            if not read_hand(fresh,allow_selected=True):continue
+                            try:
+                                self.clear_selection(fresh)
+                                break
+                            except (core.AbortRequested,core.BotError) as again:
+                                text=str(again)
+                                if ('选牌状态变化' not in text and '未确认选牌' not in text
+                                        and '未核对到' not in text):raise
                         last=''
                         continue
                     if self.opt.advice:return '仅提示 · 已在事务记录显示建议'

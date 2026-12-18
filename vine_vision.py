@@ -7,6 +7,8 @@ from vine_rules import Rules,mark_key
 with np.load(Path(__file__).with_name('vine_hud.npz'),allow_pickle=False) as data:
     BANK={k:data[k] for k in data}
 RANK_TEMPLATES=[(k.split('_')[1],t) for k,t in BANK.items() if k.startswith('rank_')]
+RAISED_RANKS=[(name,[cv2.resize(t,None,fx=s,fy=s,interpolation=cv2.INTER_AREA)
+                      for s in (1.10,1.15,1.20)]) for name,t in RANK_TEMPLATES]
 
 
 def corr(a,t):
@@ -23,11 +25,13 @@ def match(g,key,q=.80,region=None):
     return strength>q and area[v:v+h,u:u+w].std()>.65*t.std()
 
 
-def positions():
+def positions(n=8):
+    if n==10:
+        return [round(348+58.9*j) for j in range(10)]
     return [round(351+73.5*j) for j in range(8)]
 
 
-def lifted(g):
+def lifted(g,n=None):
     # Bright scenery behind the hand can look like a raised card. Require the
     # pale strip immediately to the right of its printed rank as well.
     def raised(x):
@@ -38,7 +42,8 @@ def lifted(g):
         face=g[504:520,x+26:x+50]
         rank=g[506:520,x+1:x+17]
         return face.mean()>185 and face.std()<8 and np.mean(rank<100)>.035
-    return tuple(i for i,x in enumerate(positions()) if raised(x))
+    n=n or hand_size(g) or 8
+    return tuple(i for i,x in enumerate(positions(n)) if raised(x))
 
 
 def rank_at(g,x):
@@ -69,6 +74,7 @@ def suit_at(img,x):
 
 
 def face_suit(face):
+    if face.shape[0]<80 or face.shape[1]<75:return ''
     return read_suit(face[35:80,19:56],face[12:47,29:75])
 
 
@@ -89,12 +95,18 @@ def read_suit(patch,mark=None):
     return ''
 
 
+def hand_size(g):
+    if match(g,'hand8',.74):return 8
+    if match(g,'table',.80) or match(g,'table_suit',.90):return 10
+    return 0
+
+
 def table(g):
     # The sort control reads 点数 (rank order) or 花色 (suit order). The old
     # 火漆印章 template is translucent over the scene and misses at some
     # quality/background combinations, so it must not veto an otherwise
     # confirmed table with the 8/8 hand counter and a sort label present.
-    return match(g,'hand8',.74) and (match(g,'table') or match(g,'table_suit'))
+    return hand_size(g)>0 and (match(g,'table') or match(g,'table_suit'))
 
 
 def enlarged_face(img,x,raised):
@@ -111,18 +123,41 @@ def hovered(g,x):
 def read_hand(img,*,allow_selected=False):
     g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
     if not table(g):return ()
+    n=hand_size(g)
     raised=lifted(g)
     if raised:
         if not allow_selected or len(raised)>5:return ()
         if not (match(g,'play',.73) or match(g,'discard',.73)):return ()
     elif not match(g,'empty',.72):return ()
-    return _read_faces(img,g,raised)
+    return _read_faces(img,g,raised,n)
 
 
-def _read_faces(img,g,raised):
+def _raised_rank(g,x):
+    area=g[482:536,x-28:x+28]
+    scores={}
+    for name,templates in RAISED_RANKS:
+        scores[name]=max(float(cv2.matchTemplate(area,t,cv2.TM_CCOEFF_NORMED).max())
+                         for t in templates
+                         if area.shape[0]>=t.shape[0] and area.shape[1]>=t.shape[1])
+    (k,p),(_,q)=sorted(scores.items(),key=lambda kv:-kv[1])[:2]
+    return k,p,p-q
+
+
+def _read_faces(img,g,raised,n=None):
+    n=n or hand_size(g) or 8
+    xs=positions(n)
     cards=[]
-    for j,x in enumerate(positions()):
-        if j in raised or hovered(g,x):
+    for j,x in enumerate(xs):
+        if j in raised and n==10:
+            # On a 10-card hand a lifted card is wider and shifts up/left.
+            # Search its rank in a small band; the suit colour is still read
+            # from the same left-hand face column.
+            rank,strength,margin=_raised_rank(g,x)
+            suit=''
+            for y1,y2,dx,w in ((484,619,0,76),(537,652,0,76),(480,615,-12,76)):
+                suit=face_suit(img[y1:y2,x+dx:x+dx+w])
+                if suit:break
+        elif j in raised or hovered(g,x):
             face=enlarged_face(img,x,j in raised)
             rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
             suit=face_suit(face)
@@ -150,7 +185,9 @@ STAMP_ICONS={key:cv2.resize(BANK[key],None,fx=1.69,fy=1.69,interpolation=cv2.INT
 
 
 def stamp_symbol(g):
-    if not match(g,'stamp_back') or not match(g,'hand8',.74):return None
+    if not match(g,'stamp_back') or not (
+            match(g,'hand8',.74) or match(g,'table',.80) or match(g,'table_suit',.90)):
+        return None
     roi=g[205:316,1010:1126]
     hits=[name for name,t in STAMP_ICONS.items() if corr(roi,t)>.83]
     return hits[0] if len(hits)==1 else None
@@ -170,16 +207,17 @@ def stamp_caption(reader,img,g,name):
 
 
 def stamp_cards(img,g):
-    # The stamp tray shifts all eight slots up 32 px at 720p.
+    # The stamp tray shifts all hand slots up 32 px at 720p.
     shifted=np.roll(g,32,axis=0)
-    raised=lifted(shifted)
-    return _read_faces(np.roll(img,32,axis=0),shifted,raised),raised
+    n=hand_size(g)
+    raised=lifted(shifted,n)
+    return _read_faces(np.roll(img,32,axis=0),shifted,raised,n),raised
 
 
 def quill_marks(g,cards):
     raised=lifted(g)
     marks={}
-    for j,x in enumerate(positions()):
+    for j,x in enumerate(positions(len(cards))):
         if j in raised or hovered(g,x):
             face=enlarged_face(g,x,j in raised)
             patch=face[12:47,29:75]

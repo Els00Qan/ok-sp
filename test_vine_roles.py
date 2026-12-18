@@ -65,6 +65,16 @@ class RoleShopPolicies(TestCase):
         self.assertTrue(move)
         self.assertTrue(any(call.get('with_discards') for call in calls))
 
+    def test_argos_and_gratia_policies(self):
+        self.assertEqual(role_policy(5).name,'尔阁')
+        self.assertEqual(role_policy(6).name,'Gratia')
+        o5=self.order(5)
+        self.assertLess(o5.index('同乐之冠'),o5.index('偶数至上'))
+        o6=self.order(6)
+        self.assertNotIn('霜雪之冠',o6)
+        self.assertNotIn('血蔷之冠',o6)
+        self.assertLess(o6.index('同乐之冠'),o6.index('偶数至上'))
+
 
 if __name__=='__main__':
     import unittest

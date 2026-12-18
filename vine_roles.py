@@ -9,6 +9,11 @@ The role page buffs change the value of informants and the shop tempo:
   04 边沁: end-of-round clues equal unused plays + unused discards, and no
            other clue bonus -> finish with as few spent plays/discards as
            possible; one-shot payoff informants matter more than repeat plays.
+  05 尔阁: 10-card hand but four informant slots -> five-card hands are easy,
+           while each informant slot is precious; favour high-multiplier
+           five-card/flush tools over low-impact fillers.
+  06 Gratia: the deck is only Moon + Feather -> flushes/families are easy and
+             the Snow/Rose suit cards are dead picks.
 The rule engine itself already adapts to the current play/discard counts
 read from the table; these policies only tune routing and shopping.
 """
@@ -55,6 +60,20 @@ ROLE_POLICIES={
                         '首秀':1,'上流阶层':1,'安可':1},
                  weaken={'最后一战':5,'穷途之冠':4},
                  save_clues=True,reroll_min=24,max_rerolls=3),
+    5:RolePolicy('尔阁','手牌上限+2但知情者上限-1：10张牌易凑五张牌型，4格位置只放最强倍率',
+                 boost={'同乐之冠':5,'同盟':4,'同谋':3,'饱和集':3,'双射之冠':2,
+                        '加冕':2,'二进之冠':2,'孪生之冠':2,'节俭':2,'最后一战':3,
+                        '默契之冠':2,'众者之冠':2,'顺与从':2,'三位之冠':2,
+                        '承继之冠':2,'血亲之冠':2,'储君之冠':1,'镜中之冠':1},
+                 weaken={'偶数至上':3,'奇数至上':3,'节律之冠':2,'长风之冠':1},
+                 reroll_min=22,max_rerolls=3),
+    6:RolePolicy('Gratia','开局牌组只有26张月牙和26张羽毛：只留月/羽花色，同色极易',
+                 drop=('霜雪之冠','血蔷之冠'),
+                 boost={'同乐之冠':7,'金月之冠':5,'长风之冠':5,'同盟':3,'孪生之冠':3,
+                        '饱和集':3,'顺与从':3,'双射之冠':2,'加冕':2,'二进之冠':2,
+                        '同谋':2,'三位之冠':2,'承继之冠':2,'血亲之冠':2,
+                        '最后一战':2,'节俭':2,'偶数至上':2,'奇数至上':2},
+                 reroll_min=22,max_rerolls=3),
 }
 
 
