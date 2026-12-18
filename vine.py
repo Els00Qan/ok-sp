@@ -405,6 +405,16 @@ def route_lagers(played):
     return tuple(LAGERS[name] for name in main if name in LAGERS)
 
 
+def informant_limit(v,img):
+    """Read the live 知情者上限 from the HUD (05 can show 4/4 or 4/5)."""
+    try:
+        text=''.join(t for t,_,_ in v.words(img,118,116,390,194,.78,3)).replace(' ','')
+        m=re.search(r'知情者(\d+)[/／](\d+)',text)
+        return int(m.group(2)) if m else None
+    except Exception:
+        return None
+
+
 def shop_order(strategy,played,owned=(),hero=None):
     if strategy=='classic':return CLASSIC_SHOP
     held=set(owned or ())
@@ -807,20 +817,25 @@ class Vine:
             for _ in range(7):
                 order=shop_order(self.opt.strategy,self.played,self.owned,hero)
                 seen_offers=[]
+                count=''
                 try:
                     seen_offers=[o[0] for o in store_offers(self.v,img)]
                     count=''.join(t for t,_,_ in self.v.words(img,118,116,390,194,.78,3)).replace(' ','')
                     self.report(f'桌边服务 · 候选 {seen_offers} · 知情者计数 {count!r}')
                 except Exception:
                     pass
-                # 05 is capped at four informant slots: while a slot is free
-                # and a core informant is missing, spend clues on rerolls
-                # before letting cheap lagers drain the refresh budget.
+                # While the last informant slot is free and a core informant is
+                # missing, spend clues on rerolls before cheap lagers drain the
+                # refresh budget. The cap is read live because 05 can show 4/4
+                # or 4/5 depending on the room effect.
                 missing=[c for c in (policy.core if policy else ()) if c not in self.owned]
+                m=re.search(r'知情者(\d+)[/／](\d+)',count)
+                cap=int(m.group(2)) if m else None
                 cash=None
-                if missing and 3<=len(self.owned)<4:
+                if missing and cap and cap-1<=len(self.owned)<cap:
                     cash=shop_funds(self.v,img)
-                if (cash is not None and cash>=reroll_min and missing and 3<=len(self.owned)<4
+                if (cash is not None and cash>=reroll_min and missing and cap
+                        and cap-1<=len(self.owned)<cap
                         and rerolls<max_rerolls and not any(c in seen_offers for c in missing)
                         and shop_refresh(self.v,img)):
                     self.report(f'桌边服务 · 找核心刷新商品 · 秘密线索 {cash}')
@@ -941,7 +956,9 @@ class Vine:
         # Re-read the frontmost HUD after OCR. Never click into a changed hand.
         hero=self.current_level[0] if self.current_level else None
         order=informants(g)
-        if hero==5:order=order[:4]  # 05 has four informant slots.
+        cap=informant_limit(self.v,img)
+        if cap:order=order[:cap]
+        elif hero==5:order=order[:4]  # fallback when the HUD count is unreadable
         # Slot-specific marks never carry over to a different deal.
         self.marks={k:v for k,v in self.marks.items() if isinstance(k,str) and cards.count(k)<2}
         self.marks.update(quill_marks(g,cards))
@@ -1190,10 +1207,15 @@ class Vine:
                         self.read_levels=s not in ('rules','final_choice','victory','claim','loss','lost_options','skip_pending')
                     entry=False
                     require(limit is None or self.started<limit,'开局次数已用完')
-                    self.rhythm_runs=0
-                    self.upgrades=0
-                    self.seen.clear()
-                    self.played.clear()
+                    if getattr(self,'resume_keep',False):
+                        # Mid-run takeover / retry: keep upgrades and played
+                        # counts that were seeded from a hint or prior attempt.
+                        self.resume_keep=False
+                    else:
+                        self.rhythm_runs=0
+                        self.upgrades=0
+                        self.seen.clear()
+                        self.played.clear()
                     role=self.current_level[0] if self.current_level else None
                     policy=role_policy(role)
                     role_note=(f' · 角色 {role:02d}'+(f' {policy.name}' if policy else '')) if role else ''

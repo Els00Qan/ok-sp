@@ -405,6 +405,7 @@ class Coffee(QObject):
         core.log.setLevel(logging.INFO)
         message='事务已停止'
         try:
+            vine_state={}
             def attempt():
                 h=locate()
                 if not h:raise core.BotError('请先还原游戏窗口')
@@ -420,9 +421,14 @@ class Coffee(QObject):
                 # global setting. Vine passes its own value through the plan.
                 sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
                 bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync)
+                v=None
                 try:
                     if isinstance(plan,VinePlan):
-                        return Vine(bridge,self.event.emit,plan,Vision()).run()
+                        v=Vine(bridge,self.event.emit,plan,Vision())
+                        if vine_state:
+                            for key,value in vine_state.items():setattr(v,key,value)
+                            v.resume_keep=bool(vine_state.get('round'))
+                        return v.run()
                     if isinstance(plan,RacePlan):
                         return Race(bridge,self.event.emit,plan,Vision()).run()
                     # Only the coffee paths use the slower click cadence.
@@ -431,6 +437,16 @@ class Coffee(QObject):
                     bot.screen=bot.input=bridge
                     return Affairs(bridge,bot,self.event.emit,plan,Vision()).run()
                 finally:
+                    if v is not None:
+                        try:
+                            vine_state.clear()
+                            for key in ('current_level','difficulty','owned','upgrades','played',
+                                        'rhythm_runs','round','seen','marks','levels','last_play'):
+                                value=getattr(v,key,None)
+                                if isinstance(value,(set,dict)) or hasattr(value,'copy'):
+                                    value=value.copy()
+                                vine_state[key]=value
+                        except Exception:pass
                     try:bridge.close()
                     except Exception: logging.exception('Coffee bridge close')
             while not self.stop.is_set():

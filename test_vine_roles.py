@@ -2,7 +2,7 @@
 from collections import Counter
 from unittest import TestCase
 
-from vine import shop_order
+from vine import informant_limit, shop_order
 from vine_roles import ROLE_POLICIES,apply_role_weights,role_policy
 
 
@@ -80,7 +80,17 @@ class RoleShopPolicies(TestCase):
         o6=self.order(6)
         self.assertNotIn('霜雪之冠',o6)
         self.assertNotIn('血蔷之冠',o6)
+        self.assertNotIn('同盟',o6)  # Moon+Feather are in different 同盟 groups
         self.assertLess(o6.index('同乐之冠'),o6.index('偶数至上'))
+        self.assertEqual(o6[0],'同乐之冠')
+
+    def test_informant_cap_is_read_from_hud_not_hardcoded(self):
+        class Reader:
+            def words(self,*a,**k):return [('知情者',0,0),('4/5桌边',0,0)]
+        self.assertEqual(informant_limit(Reader(),None),5)
+        class Blank:
+            def words(self,*a,**k):return []
+        self.assertIsNone(informant_limit(Blank(),None))
 
 
 if __name__=='__main__':
