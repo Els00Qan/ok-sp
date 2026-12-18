@@ -42,6 +42,7 @@ class CurrentShop(unittest.TestCase):
     def test_shop_prioritizes_informants_and_route_only_lagers(self):
         order=shop_order('smart',Counter({'同族':3,'连环':2}))
         self.assertIn('加冕',order)
+        self.assertIn('同乐之冠',order)
         self.assertIn('同心拉格',order)
         self.assertIn('五月拉格',order)
         self.assertNotIn('孤独拉格',order)
@@ -60,11 +61,37 @@ class CurrentShop(unittest.TestCase):
             reader.words.return_value=[('知情者6/6',0,0)]
             self.assertIsNone(shop_pick(reader,None,set(),('加冕',)))
 
+    def test_truncated_six_slot_count_retries_with_wider_scan(self):
+        reader=Mock()
+        reader.words.side_effect=lambda img,x1,y1,x2,y2,q,s: (
+            [('知情者0/6',0,0)] if x2>=390 else [('知情者0/',0,0)])
+        with patch('vine.store_offers',return_value=[('加冕',8,1,1)]), \
+             patch('vine.shop_funds',return_value=9):
+            self.assertEqual(shop_pick(reader,None,set(),('加冕',))[0],'加冕')
+
+    def test_higher_difficulty_adds_seventh_slot(self):
+        reader=Mock(); reader.words.return_value=[('知情者4/7',0,0)]
+        with patch('vine.store_offers',return_value=[('加冕',8,1,1)]), \
+             patch('vine.shop_funds',return_value=9):
+            self.assertEqual(shop_pick(reader,None,set(),('加冕',))[0],'加冕')
+        reader.words.return_value=[('知情者8/8',0,0)]
+        with patch('vine.store_offers',return_value=[('加冕',8,1,1)]), \
+             patch('vine.shop_funds',return_value=9):
+            self.assertIsNone(shop_pick(reader,None,set(),('加冕',)))
+
     def test_two_digit_price_is_read(self):
         reader=Mock()
         reader.words.return_value=[('加冕',420,206),('10购买',550,318)]
         img=np.zeros((720,1280,3),np.uint8)
         self.assertEqual(store_offers(reader,img),[('加冕',10,585,318)])
+
+    def test_shop_uses_actual_displayed_price_when_it_differs_from_card_database(self):
+        reader=Mock(); reader.words.return_value=[('知情者0/6',0,0)]
+        with patch('vine.store_offers',return_value=[('最后一战',12,1,1)]), \
+             patch('vine.shop_funds',return_value=15):
+            offer=shop_pick(reader,None,set(),('最后一战',))
+        self.assertEqual(offer[0],'最后一战')
+        self.assertEqual(offer[4],12)
 
     def test_refresh_only_when_caption_is_read(self):
         reader=Mock(); reader.words.return_value=[('更换',499,645)]

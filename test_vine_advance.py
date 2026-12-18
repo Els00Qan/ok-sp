@@ -92,7 +92,8 @@ class FakeBot:
 
 
 def hero(number,cleared,total=3):
-    return {'kind':'hero','overview':(number,cleared,total)}
+    return {'kind':'hero','overview':(number,cleared,total),
+            'matches':{'challenge'}}
 
 
 def start():
@@ -103,12 +104,13 @@ class AdvanceFlow(unittest.TestCase):
     def run_flow(self,pages,current_level=None):
         bot=FakeBot(pages,current_level)
         with patch('vine_route.overview',side_effect=lambda r,a,g,hint=None:g.get('overview')), \
+             patch('vine_route.character_page',side_effect=lambda g:g.get('kind')=='hero'), \
              patch('vine_route.match',side_effect=lambda g,key,*a,**k:key in g.get('matches',())):
             result=start_next(bot,'hero',stage,lambda g:None)
         return bot,result
 
     def test_character_done_uses_arrow_then_challenge_and_start(self):
-        bot,result=self.run_flow([hero(2,3),hero(3,0),start(),start()])
+        bot,result=self.run_flow([hero(2,3),hero(3,0),hero(3,0),start(),start()])
         self.assertTrue(result)
         self.assertEqual(bot.clicks,[(1232,355),(1107,632),(1118,660)])
         self.assertEqual(bot.current_level,(3,0))
@@ -117,7 +119,7 @@ class AdvanceFlow(unittest.TestCase):
         self.assertTrue(any('已通关 0/3' in r for r in bot.reports))
 
     def test_skips_already_completed_next_characters(self):
-        bot,result=self.run_flow([hero(2,3),hero(3,3),hero(4,0),start(),start()])
+        bot,result=self.run_flow([hero(2,3),hero(3,3),hero(4,0),hero(4,0),start(),start()])
         self.assertTrue(result)
         self.assertEqual(bot.clicks[:2],[(1232,355),(1232,355)])
         self.assertEqual(bot.current_level,(4,0))
@@ -132,7 +134,7 @@ class AdvanceFlow(unittest.TestCase):
         self.assertEqual(bot.clicks,[(1232,355)])
 
     def test_character_below_target_starts_without_switching(self):
-        bot,result=self.run_flow([hero(2,0),start(),start()])
+        bot,result=self.run_flow([hero(2,0),hero(2,0),start(),start()])
         self.assertTrue(result)
         self.assertEqual(bot.clicks,[(1107,632),(1118,660)])
         self.assertEqual(bot.current_level,(2,0))

@@ -127,12 +127,31 @@ def _advance_progress(bot,hero,cleared,total):
                 raise
             bot.report(f'角色 {old:02d} 已通关 {old_cleared}/{total}，切换到角色 {hero:02d}')
             continue
-        bot.click(1107,632,.65)
         def is_start(a,g):
             if match(g,'start'):return True
             words=reader.words(a,950,600,1250,700,.78,1.5)
             return any('开始竞秘' in t.replace(' ','') for t,_,_ in words)
-        bot.wait(lambda a,g:'start' if is_start(a,g) else None,'未确认开始竞秘页面',10)
+        # The post-victory hero page can still be animating. Make sure the
+        # challenge button is actually on a stable hero page, then retry a
+        # missed click once if the page is unchanged.
+        try:
+            bot.wait(lambda a,g:character_page(g) and match(g,'challenge'),
+                     '未确认角色页挑战按钮',5)
+        except BotError:
+            pass
+        bot.click(1107,632,.65)
+        for attempt in range(2):
+            try:
+                bot.wait(lambda a,g:'start' if is_start(a,g) else None,'未确认开始竞秘页面',10)
+                break
+            except BotError:
+                raw=bot.sample()
+                g=cv2.cvtColor(raw,cv2.COLOR_BGR2GRAY)
+                if attempt==0 and character_page(g) and match(g,'challenge'):
+                    bot.report('角色页挑战按钮未生效 · 重试一次')
+                    bot.click(1107,632,.8)
+                    continue
+                raise
         bot.wait(is_start,'未确认开始竞秘按钮')
         bot.click(1118,660,.45)
         if hero:bot.current_level=(hero,cleared)

@@ -96,7 +96,7 @@ SEALS={'生息','趋光','赋权','升格','振翅','炼金','结晶','溢流','
 # out until their effect is read reliably; buying them blind wastes slots.
 INFORMANT_WEIGHTS={'双射之冠':16,'节俭':14,'二进之冠':13,'加冕':13,'同盟':12,
                    '穷途之冠':12,'孪生之冠':11,'饱和集':10,'同谋':10,'最后一战':10,
-                   '上流阶层':9,'双子之冠':8,'顺与从':8,'储君之冠':8,'默契之冠':8,
+                   '上流阶层':9,'同乐之冠':9,'双子之冠':8,'顺与从':8,'储君之冠':8,'默契之冠':8,
                    '安可':7,'血亲之冠':7,'偶合之冠':7,'金月之冠':7,'霜雪之冠':7,
                    '长风之冠':7,'血蔷之冠':7,'首秀':7,'偶数至上':6,'奇数至上':6}
 
@@ -428,19 +428,35 @@ def shop_pick(v,img,bought,order=CLASSIC_SHOP):
     cash=shop_funds(v,img)
     if not cash:return None
     options=store_offers(v,img)
+    slot_cache={}
+    def slot_text(name):
+        if name in slot_cache:return slot_cache[name]
+        if name in SLOTS:
+            boxes=(((148,136,289,173),3),((118,116,390,194),3),
+                   ((118,116,390,194),2.5),((118,116,390,194),4))
+            pattern=r'知情者(\d+)[/／](\d+)'
+        else:
+            boxes=(((1000,266,1162,307),3),((970,246,1210,328),3))
+            pattern=r'火漆印章(\d+)[/／](\d+)'
+        for box,scale in boxes:
+            text=''.join(t for t,_,_ in v.words(img,*box,.78,scale)).replace(' ','')
+            slot_cache[name]=text
+            if re.search(pattern,text):return text
+        return slot_cache.get(name,'')
     # Do not replace or sell an existing informant. Buy only the current
     # version's high-value informants and on-route lagers from shop_order.
     for name in order:
         for title,cost,x,y in options:
-            if title!=name or cost!=COST[name] or cash<cost or name in bought:continue
+            # Use the price actually read from the current game screen; the
+            # card database can lag behind a patch (e.g. 11 vs 12).
+            if title!=name or not 1<=cost<=18 or cash<cost or name in bought:continue
             if name in SLOTS|SEALS:
-                box=(148,136,289,173) if name in SLOTS else (1000,266,1162,307)
-                text=''.join(t for t,_,_ in v.words(img,*box,.78,3)).replace(' ','')
-                m=re.fullmatch(r'知情者(\d+)[/／](\d+)',text) if name in SLOTS else re.fullmatch(r'火漆印章(\d+)[/／](\d+)',text)
+                text=slot_text(name)
+                m=re.search(r'知情者(\d+)[/／](\d+)',text) if name in SLOTS else re.search(r'火漆印章(\d+)[/／](\d+)',text)
                 if not m:continue
                 have,cap=map(int,m.groups())
-                if not 0<=have<cap or not 1<=cap<=6:continue
-            return name,x,y,cash
+                if not 0<=have<cap or not 1<=cap<=8:continue
+            return name,x,y,cash,cost
     return None
 
 
@@ -777,15 +793,22 @@ class Vine:
             rerolls=0
             for _ in range(7):
                 order=shop_order(self.opt.strategy,self.played,self.owned)
+                try:
+                    seen_offers=[o[0] for o in store_offers(self.v,img)]
+                    count=''.join(t for t,_,_ in self.v.words(img,118,116,390,194,.78,3)).replace(' ','')
+                    self.report(f'桌边服务 · 候选 {seen_offers} · 知情者计数 {count!r}')
+                except Exception:
+                    pass
                 for _ in range(4):
                     offer=shop_pick(self.v,img,purchased|self.owned,order)
                     if not offer:break
-                    name,x,y,cash=offer
+                    name,x,y,cash=offer[:4]
+                    cost=offer[4] if len(offer)>4 else COST[name]
                     current=self.sample()
                     if stage(gray(current))!='shop' or offer!=shop_pick(self.v,current,purchased|self.owned,order):
                         self.report('桌边服务 · 商品或余额变化，跳过本轮剩余购买')
                         break
-                    expected=cash-COST[name]
+                    expected=cash-cost
                     self.report(f'桌边服务 · 购买{name} · 秘密线索 {cash} → {expected}')
                     self.click(x,y,.65)
                     observed=None
@@ -887,13 +910,13 @@ class Vine:
         if owned_keys and len(owned_keys)>=len(order):
             # Current-version informants have icons we do not template yet.
             # Once bought this run, their names are the reliable source of truth.
-            effects=owned_keys[:6]
+            effects=owned_keys[:8]
         else:
             effects=list(order)
             for key in owned_keys:
                 if key not in effects:
                     if 'unknown' in effects:effects[effects.index('unknown')]=key
-                    elif len(effects)<6:effects.append(key)
+                    elif len(effects)<8:effects.append(key)
         rules=Rules(self.levels,tuple(effects),discards,self.marks,
                     rhythm_runs=self.rhythm_runs,upgrades=self.upgrades,
                     last_play=plays==1)
@@ -916,7 +939,9 @@ class Vine:
             self.wait(advanced,'提交后未核实新手牌，不重复出牌',0)
             return
         def same(a,g):
-            return read_hand(a)==cards and informants(g)==order and stamps(g)==seals
+            # New-version informant icons are unstable and are not used as
+            # the source of truth once the run has recorded purchases by name.
+            return read_hand(a)==cards and stamps(g)==seals
         self.wait(same,'手牌或知情者变化，已暂停',2)
         if key:
             self.report(f'印章复核 · 第 {current} 回合，准备使用{label}，目标 {move.text(cards)}')
