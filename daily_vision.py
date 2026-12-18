@@ -362,14 +362,15 @@ def energy(v,img,area):
         if m and int(m[1])<=240:return int(m[1])
 
 def cost(v,img,result=False):
-    rect=(722,604,948,655) if result else (1037,603,1175,637)
+    rect=(722,604,948,655) if result else (1030,595,1190,650)
     rows=v.words(img,*rect,.75,3)
     if not result and len(rows)==2:
         # A red price (insufficient stamina) may be a separate OCR box.
         (label,x,y),(fee,u,t)=sorted(rows,key=lambda row:row[1])
         if (abs(x-1094)<=16 and abs(u-1143)<=12 and abs(y-622)<=6 and abs(t-y)<=4
-                and number(label) in ('消耗','消耗:') and number(fee) in ('30','60')):
-            return int(fee)
+                and number(label) in ('消耗','消耗:')
+                and (m:=re.fullmatch(r'\D*(30|60)',number(fee)))):
+            return int(m[1])
         return None
     for text,_,_ in rows:
         m=re.fullmatch(r'消耗:?[^0-9]?(30|60)',number(text))

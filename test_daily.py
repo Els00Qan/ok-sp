@@ -324,6 +324,16 @@ class Budgets(unittest.TestCase):
             reader.words.side_effect=[buttons,[(title,90,44)]]
             self.assertEqual(dv.weekly_start(reader,None),expected)
 
+    def test_split_detail_fee_tolerates_ocr_leading_marks(self):
+        import daily_vision as dv
+        reader=Mock()
+        for fee,expected in (('.30',30),('：30',30),('·30',30),('.60',60)):
+            reader.words.return_value=[('消耗：',1092,623),(fee,1136,621)]
+            self.assertEqual(dv.cost(reader,None),expected)
+        for fee in ('600','.30.0','.3060'):
+            reader.words.return_value=[('消耗：',1092,623),(fee,1136,621)]
+            self.assertIsNone(dv.cost(reader,None))
+
     def test_weekly_card_goes_straight_to_matching_detail(self):
         plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60)
         r=Mock(plan=plan,book=Ledger(plan),at_detail=False)
