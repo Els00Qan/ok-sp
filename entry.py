@@ -51,7 +51,9 @@ def official(path):
     if not path:return False
     root=Path(path).parent
     return (Path(path).name.lower()=='launcher.exe' and root.name.lower()=='silverpalacelaunchercn'
-            and Path(path).is_file() and (root/'Silver Palace'/'SilverPalaceClient.exe').is_file()
+            and Path(path).is_file()
+            # The game may be installed on another drive or custom directory;
+            # the official launcher remains valid without a sibling game folder.
             and any(root.glob('*/SilverPalaceLauncherCN.exe')))
 
 

@@ -89,7 +89,7 @@ class LauncherDialog(QDialog):
 
     def invalid(self):
         self.confirm.setEnabled(False)
-        self.error.setText('无法核对游戏安装目录。请重新选择官方启动器 Launcher.exe。')
+        self.error.setText('无法核对官方启动器文件。请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。')
         self.error.show()
 
     def save(self):

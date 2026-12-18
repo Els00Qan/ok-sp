@@ -83,6 +83,14 @@ class LauncherPreferences(unittest.TestCase):
         self.assertFalse(fresh.entry_browse.isEnabled())
         fresh.entry_done('模拟完成')
 
+    def test_launcher_is_valid_when_game_folder_is_elsewhere(self):
+        # A custom game install path leaves only the launcher and its version
+        # folder under SilverPalaceLauncherCN.
+        (self.root/'示例 游戏'/'SilverPalaceLauncherCN'/'Silver Palace'/'SilverPalaceClient.exe').unlink()
+        self.assertTrue(ui.official(str(self.exe)))
+        self.discover.return_value=str(self.exe)
+        self.assertEqual(ui.current_path(''),str(self.exe))
+
     def test_skip_then_select_from_settings(self):
         p=self.panel()
         self.respond(p,accept=False)
