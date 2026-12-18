@@ -108,6 +108,7 @@ def _advance_progress(bot,hero,cleared,total):
     """
     reader=bot.v
     target=total
+    arrow_retry=0
     for _ in range(10):
         if cleared>=target:
             old,old_cleared=hero,cleared
@@ -124,7 +125,12 @@ def _advance_progress(bot,hero,cleared,total):
             except BotError:
                 raw=bot.sample()
                 if _locked_text(reader,raw):return False
+                if arrow_retry<1:
+                    arrow_retry+=1
+                    bot.report('角色页右箭头未生效 · 重试一次')
+                    continue
                 raise
+            arrow_retry=0
             bot.report(f'角色 {old:02d} 已通关 {old_cleared}/{total}，切换到角色 {hero:02d}')
             continue
         def is_start(a,g):

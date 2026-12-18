@@ -133,6 +133,24 @@ class AdvanceFlow(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(bot.clicks,[(1232,355)])
 
+    def test_switches_after_one_ignored_arrow_click(self):
+        class FlakyArrow(FakeBot):
+            failed=False
+            def wait(self,probe,reason,timeout=5,stable=2):
+                if reason=='未确认下一个角色' and not self.failed:
+                    self.failed=True
+                    raise BotError(reason)
+                return super().wait(probe,reason,timeout,stable)
+        bot=FlakyArrow([hero(2,3),hero(3,0),hero(3,0),start(),start()])
+        bot.v.words.return_value=[]
+        with patch('vine_route.overview',side_effect=lambda r,a,g,hint=None:g.get('overview')), \
+             patch('vine_route.character_page',side_effect=lambda g:g.get('kind')=='hero'), \
+             patch('vine_route.match',side_effect=lambda g,key,*a,**k:key in g.get('matches',())):
+            result=start_next(bot,'hero',stage,lambda g:None)
+        self.assertTrue(result)
+        self.assertEqual(bot.clicks[:3],[(1232,355),(1232,355),(1107,632)])
+        self.assertTrue(any('右箭头未生效' in r for r in bot.reports))
+
     def test_character_below_target_starts_without_switching(self):
         bot,result=self.run_flow([hero(2,0),hero(2,0),start(),start()])
         self.assertTrue(result)
