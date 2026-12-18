@@ -47,14 +47,26 @@ ACCOUNT=re.compile('密码|验证码|扫码|二维码|登录账号|账号登录|
 REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|切换服务器|重新下载|卸载游戏')
 
 
+def official_error(path):
+    """Return a specific rejection reason, or '' when the launcher is valid."""
+    if not path:return '未选择启动器文件。'
+    target=Path(path)
+    root=target.parent
+    if target.name.lower()!='launcher.exe':
+        return '文件名不是 Launcher.exe。'
+    if root.name.lower()!='silverpalacelaunchercn':
+        return '请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。'
+    if not target.is_file():
+        return '找不到 Launcher.exe，文件可能已被移动或删除。'
+    # The game may be installed on another drive or custom directory; the
+    # official launcher remains valid without a sibling game folder.
+    if not any(root.glob('*/SilverPalaceLauncherCN.exe')):
+        return '目录中未找到版本子目录里的 SilverPalaceLauncherCN.exe。'
+    return ''
+
+
 def official(path):
-    if not path:return False
-    root=Path(path).parent
-    return (Path(path).name.lower()=='launcher.exe' and root.name.lower()=='silverpalacelaunchercn'
-            and Path(path).is_file()
-            # The game may be installed on another drive or custom directory;
-            # the official launcher remains valid without a sibling game folder.
-            and any(root.glob('*/SilverPalaceLauncherCN.exe')))
+    return not official_error(path)
 
 
 def discover():

@@ -8,6 +8,7 @@ from hotel import Hotel, room
 from quest import Quest, LABELS, MOVES
 from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup
+from replay import Journal
 import threading
 import time
 import logging
@@ -35,6 +36,7 @@ class Worker(QObject):
         self.checked=None
         self.combat_paused=False
         self.attack=BasicAttack()
+        self.journal=Journal()
         self.version=0
         self.exit=threading.Event()
         self.probe=False
@@ -57,6 +59,8 @@ class Worker(QObject):
         self.cfg=self.edition_config(cfg)
         self.live=live
         self.preparing=prepare and not live and cfg.get('auto_combat',False)
+        self.journal.add('configure',live=bool(live),preparing=bool(self.preparing),
+                         auto_combat=bool(cfg.get('auto_combat')),assume_combat=bool(cfg.get('assume_combat')))
         if not (live or self.preparing) or not cfg.get('auto_combat'):
             self.combat_paused=False
 
@@ -72,6 +76,7 @@ class Worker(QObject):
         self.preparing=False
         self.combat_paused=False
         self.version+=1
+        self.journal.add('cancel_setup')
 
     def check_combat(self,setup,cam,h,bg,layout,small,version):
         def valid():
@@ -144,6 +149,7 @@ class Worker(QObject):
         last_bg=None
         previous_layout=None
         setup_wait=None
+        last_state=None
         try:
             while not self.exit.wait(.025):
                 if not self.live and not self.preparing and not self.probe :
@@ -159,6 +165,7 @@ class Worker(QObject):
                     attack.release()
                     setup=Setup()
                     setup_wait=None
+                    last_state=None
                     last=version
                     gate=Gate()
                     guard.reset()
@@ -376,6 +383,12 @@ class Worker(QObject):
                             self.objective.emit(current)
                             prev_task=current
                     mode=("后台" if bg else "前台")+("仅识别" if observing or probe else "运行")
+                    state_key=(seen.label,seen.action,tuple(seen.point))
+                    if state_key!=last_state:
+                        self.journal.add('state',label=seen.label,action=seen.action,
+                                         point=list(seen.point),background=bool(bg),
+                                         observing=bool(observing or probe))
+                        last_state=state_key
                     self.status.emit(f"{mode} · {cam.method} · {seen.label} / {layout.label}")
                     if probe or stamp>=update:
                         pic=cv2.resize(raw,(640,360),interpolation=cv2.INTER_AREA)
@@ -428,6 +441,10 @@ class Worker(QObject):
                         cfg=dict(cfg,verified_battle=True)
                     attempt=InputAttempt()
                     sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt),allowed,layout))
+                    if move:
+                        self.journal.add('input',move=move,label=seen.label,background=bool(bg),
+                                         pressed=bool(attempt.pressed),
+                                         result='sent' if sent else ('unknown' if attempt.pressed else 'not_sent'))
                     # Input helpers set attempt.pressed before sending the press.
                     # A focus/size change while holding may return False after
                     # that press was delivered; record the cooldown anyway so the
@@ -454,6 +471,7 @@ class Worker(QObject):
                     attack.release()
                     self.preparing=False
                     cam.close()
+                    self.journal.add('error',message=str(e))
                     logging.exception("Probe or input error")
                     self.live=False
                     self.halted.emit(str(e))

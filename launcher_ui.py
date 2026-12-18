@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog,QFileDialog,QHBoxLayout
 from qfluentwidgets import FluentIcon as Icon
 
-from entry import discover,official
+from entry import discover,official,official_error
 from panel_kit import Button,Glyph,caption,colors,label,layout,surface
 
 
@@ -72,9 +72,11 @@ class LauncherDialog(QDialog):
         self.set_candidate(candidate,'检测到启动器' if first else '当前启动器')
 
     def set_candidate(self,path,source):
-        self.path=path if official(path) else ''
+        self.attempted=path
+        self.reason=official_error(path)
+        self.path=path if not self.reason else ''
         self.source.setText(source if self.path else '请选择启动器')
-        self.location.setText(self.path or '没有找到可用的官方启动器。')
+        self.location.setText(self.path or (self.reason if path else '没有找到可用的官方启动器。'))
         self.location.setToolTip(self.path)
         self.confirm.setEnabled(bool(self.path))
         self.error.hide()
@@ -87,14 +89,17 @@ class LauncherDialog(QDialog):
         self.set_candidate(path,'已选择启动器')
         if not self.path:self.invalid()
 
-    def invalid(self):
+    def invalid(self,path=None):
         self.confirm.setEnabled(False)
-        self.error.setText('无法核对官方启动器文件。请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。')
+        target=path if path is not None else (self.path or getattr(self,'attempted',''))
+        reason=official_error(target)
+        self.error.setText('无法核对官方启动器文件：'+reason if reason
+                           else '无法核对官方启动器文件。请选择 SilverPalaceLauncherCN 文件夹中的 Launcher.exe。')
         self.error.show()
 
     def save(self):
         if not official(self.path):
-            self.invalid()
+            self.invalid(self.path or getattr(self,'attempted',''))
             return
         self.accept()
 

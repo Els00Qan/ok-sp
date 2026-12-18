@@ -37,6 +37,9 @@ class WorkerPressed(unittest.TestCase):
         self.assertEqual(send.call_count,1)
         self.assertTrue(attempts and attempts[0] is not None and attempts[0].pressed)
         record.assert_called_once()
+        journal=w.journal.snapshot()
+        self.assertEqual([r['kind'] for r in journal],['configure','state','input'])
+        self.assertEqual(journal[-1]['result'],'unknown')
 
 
 if __name__=='__main__':

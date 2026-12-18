@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from screen import WindowGDI, read_only
+from screen import Capture, CaptureHealth, WindowGDI, read_only
 
 
 class StaticRenderFull(unittest.TestCase):
@@ -42,6 +42,51 @@ class PermissionFailClosed(unittest.TestCase):
     def test_confirmed_non_elevated_game_is_not_read_only(self):
         with patch('screen.elevated',return_value=False):
             self.assertFalse(read_only(123))
+
+
+class CaptureHealthStats(unittest.TestCase):
+    def test_session_frames_rejections_and_events(self):
+        h=CaptureHealth()
+        with patch('screen.u.GetDpiForWindow',return_value=120):
+            h.target(12,1280,720,'WGC')
+        h.opened('WGC')
+        h.note_frame(10.,True)
+        h.note_frame(10.1,False)
+        h.reject('black')
+        h.note_stale('连续静帧')
+        h.failed('WGC','窗口未返回有效尺寸')
+        snap=h.snapshot(now=11.)
+        self.assertEqual((snap['session'],snap['opens'],snap['reconnects']),(1,1,0))
+        self.assertEqual(snap['backend'],'WGC')
+        self.assertEqual(snap['window'],{'hwnd':12,'width':1280,'height':720,'dpi':120})
+        self.assertEqual((snap['frames'],snap['changed_frames'],snap['static_frames']),(2,1,1))
+        self.assertEqual(snap['last_success_age_s'],.9)
+        self.assertEqual(snap['last_change_age_s'],1.)
+        self.assertEqual(snap['frame_interval_ms'],{'p50':100.,'p95':100.,'max':100.})
+        self.assertEqual(snap['failures'],{'WGC':1})
+        self.assertEqual(snap['rejected'],{'black':1,'stale':1})
+        self.assertIn('backend_fail',[e['kind'] for e in snap['events']])
+        h.opened('WGC HDR')
+        snap=h.snapshot(now=11.)
+        self.assertEqual((snap['session'],snap['opens'],snap['reconnects']),(2,2,1))
+        self.assertEqual(snap['backend'],'WGC HDR')
+
+    def test_backend_failure_backoff_grows_and_is_capped(self):
+        cam=Capture()
+        with patch('screen.time.monotonic',return_value=100.):
+            for n in range(8):
+                cam._fail_backend('WGC')
+                self.assertEqual(cam.failures['WGC'],n+1)
+                self.assertAlmostEqual(cam.backoff['WGC'],100.+min(60.,2.**n))
+        self.assertEqual(cam.backoff['WGC'],160.)
+
+    def test_close_records_session_duration(self):
+        h=CaptureHealth()
+        h.opened('WGC')
+        h.closed()
+        snap=h.snapshot()
+        self.assertIn('close',[e['kind'] for e in snap['events']])
+        self.assertGreaterEqual(snap['last_session_ms'],0.)
 
 
 if __name__=='__main__':

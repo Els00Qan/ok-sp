@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch,Mock
 
@@ -100,6 +101,32 @@ class ManagerTests(unittest.TestCase):
                     self.assertFalse(p.daily_exit.isChecked())
                     self.assertTrue(p.monthly_prompt.isEnabled())
                 self.assertFalse(p.running or p.entering or p.brewing)
+            finally:
+                p.close()
+
+    def test_diagnostic_export_from_window_panel(self):
+        logs=self.root/'logs'
+        logs.mkdir()
+        (logs/'assistant.log').write_text('2026-12-18 export sample\n',encoding='utf8')
+        dest=self.root/'OK-SP-diagnostics.zip'
+        with (patch('app.CONFIG',self.root),patch('app.LOGS',logs),patch('app.Worker.loop'),
+              patch('app.locate',return_value=0),patch('app.read_only',return_value=False),
+              patch('window_panel.QFileDialog.getSaveFileName',return_value=(str(dest),'')),
+              patch('window_panel.QMessageBox.information') as info):
+            p=app.Panel()
+            try:
+                p.timer.stop()
+                p.window_monitor.stop()
+                p.window_panel.export()
+                info.assert_called_once()
+                with zipfile.ZipFile(dest) as archive:
+                    names=set(archive.namelist())
+                    self.assertIn('manifest.json',names)
+                    self.assertIn('assistant.log',names)
+                    self.assertIn('operation-events.jsonl',names)
+                    self.assertIn('capture-health.json',names)
+                    manifest=json.loads(archive.read('manifest.json'))
+                    self.assertGreaterEqual(manifest['replay']['records'],1)
             finally:
                 p.close()
 

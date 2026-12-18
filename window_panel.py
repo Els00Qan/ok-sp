@@ -5,7 +5,9 @@ from PySide6.QtCore import Qt,QPoint
 from PySide6.QtWidgets import QFrame,QHBoxLayout,QButtonGroup,QFileDialog,QMessageBox
 from qfluentwidgets import FluentIcon as Icon,RadioButton
 from panel_kit import Button,label,caption,layout,scroll,rule,toggle,colors,stylesheet
-from screen import Capture
+from screen import CAPTURE_HEALTH,Capture
+from diagnostics import build_diagnostics
+from update_ui import VERSION
 
 
 METHODS=(
@@ -72,7 +74,7 @@ class WindowPanel(QFrame):
         footer=QHBoxLayout()
         root.addLayout(footer)
         footer.setSpacing(3)
-        footer.addWidget(Button('flat','导出日志',Icon.DOWNLOAD,self.export))
+        footer.addWidget(Button('flat','导出诊断包',Icon.DOWNLOAD,self.export))
         footer.addWidget(Button('flat','日志目录',Icon.FOLDER,self.open_logs))
         footer.addWidget(Button('flat','查看日志',Icon.HISTORY,lambda:self.navigate('logs')))
         self.ocr=Button('flat','OCR',Icon.SEARCH,lambda:self.probe(ocr=True))
@@ -161,8 +163,27 @@ class WindowPanel(QFrame):
 
     def export(self):
         self.hide()
-        dest,_=QFileDialog.getSaveFileName(self.p,'导出当前运行日志','OK-SP.log','日志文件 (*.log)')
+        dest,_=QFileDialog.getSaveFileName(self.p,'导出诊断包','OK-SP-diagnostics.zip','诊断包 (*.zip)')
         if not dest:return
-        rows=[self.p.events.item(i).text() for i in range(self.p.events.count())]
-        try:Path(dest).write_text('\n'.join(reversed(rows))+'\n',encoding='utf-8')
-        except OSError as exc:QMessageBox.warning(self.p,'日志',str(exc))
+        if not dest.lower().endswith('.zip'):dest+='.zip'
+        rows=[self.p.events.item(i).text() for i in range(self.p.events.count()-1,-1,-1)]
+        w=self.p.worker
+        state={
+            'version':VERSION,
+            'status':self.p.status.text(),
+            'goal':self.p.goal.text(),
+            'running':bool(self.p.running),'entering':bool(self.p.entering),
+            'brewing':bool(self.p.brewing),'hotel_active':bool(self.p.hotel_active),
+            'capture_preference':getattr(self.p,'capture_preference',''),
+            'cursor_sync':bool(getattr(self.p,'cursor_sync',False)),
+            'worker':{'live':bool(w.live),'preparing':bool(w.preparing),
+                      'combat_paused':bool(w.combat_paused),'checked':bool(w.checked),
+                      'version':int(w.version)},
+        }
+        try:
+            path=build_diagnostics(dest,logs_dir=self.logs,cfg=w.cfg,events=rows,
+                                   state=state,health=CAPTURE_HEALTH.snapshot(),
+                                   replay=w.journal.snapshot())
+            QMessageBox.information(self.p,'诊断包','诊断包已保存：\n'+str(path)+'\n\n默认不含截图；日志和配置中的本机路径已过滤。')
+        except Exception as exc:
+            QMessageBox.warning(self.p,'诊断包','导出失败：'+str(exc))

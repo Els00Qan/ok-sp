@@ -91,6 +91,31 @@ class LauncherPreferences(unittest.TestCase):
         self.discover.return_value=str(self.exe)
         self.assertEqual(ui.current_path(''),str(self.exe))
 
+    def test_launcher_validation_reports_specific_reason(self):
+        from entry import official_error
+        self.assertEqual(official_error(str(self.exe)),'')
+        self.assertIn('文件名不是 Launcher.exe',official_error(str(self.exe.with_name('Other.exe'))))
+        badroot=self.root/'OtherFolder'
+        badroot.mkdir()
+        bad=badroot/'Launcher.exe'
+        bad.touch()
+        self.assertIn('SilverPalaceLauncherCN',official_error(str(bad)))
+        self.exe.unlink()
+        self.assertIn('找不到 Launcher.exe',official_error(str(self.exe)))
+        self.exe.touch()
+        (self.exe.parent/'1.0'/'SilverPalaceLauncherCN.exe').unlink()
+        self.assertIn('版本子目录',official_error(str(self.exe)))
+        self.assertFalse(ui.official(str(self.exe)))
+
+    def test_dialog_shows_specific_reason(self):
+        p=self.panel()
+        picker=ui.LauncherDialog(p,'',False)
+        wrong=self.exe.with_name('NotLauncher.exe')
+        wrong.touch()
+        picker.set_candidate(str(wrong),'已选择启动器')
+        picker.invalid()
+        self.assertIn('文件名不是 Launcher.exe',picker.error.text())
+
     def test_skip_then_select_from_settings(self):
         p=self.panel()
         self.respond(p,accept=False)
@@ -113,6 +138,7 @@ class LauncherPreferences(unittest.TestCase):
         self.exe.unlink()
         picker.save()
         self.assertFalse(picker.confirm.isEnabled())
+        self.assertIn('找不到 Launcher.exe',picker.error.text())
         self.assertNotEqual(picker.result(),ui.QDialog.Accepted)
         self.exe.touch()
         fresh.timer.start()

@@ -1,4 +1,4 @@
-import os,sys,time,json,logging,traceback,ctypes,shutil
+import os,sys,time,json,logging,traceback,ctypes
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 # PyAppify stores the Standard checkout and its ignored user files here.
@@ -30,33 +30,7 @@ from PySide6.QtWidgets import QApplication,QMessageBox
 from qfluentwidgets import FluentIcon, Theme, setTheme
 import dashboard
 from update_ui import Updates
-
-
-def _backup_corrupt_config(path):
-    path=Path(path)
-    stamp=time.strftime('%Y%m%d-%H%M%S')
-    target=path.with_name(f'{path.stem}.corrupt-{stamp}{path.suffix}')
-    n=1
-    while target.exists():
-        target=path.with_name(f'{path.stem}.corrupt-{stamp}-{n}{path.suffix}')
-        n+=1
-    try:
-        shutil.copy2(path,target)
-        return target
-    except OSError:
-        return None
-
-
-def _atomic_write_text(path,text):
-    """Replace a settings file atomically; never leave a half-written JSON."""
-    path=Path(path)
-    temporary=path.with_name(path.name+'.tmp')
-    with open(temporary,'w',encoding='utf8',newline='\n') as target:
-        target.write(text)
-        target.flush()
-        try:os.fsync(target.fileno())
-        except OSError:pass
-    os.replace(temporary,path)
+from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
 
 
 class Panel(Shell):

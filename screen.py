@@ -2,6 +2,7 @@
 import ctypes as c
 import threading
 import time,logging
+import importlib.metadata
 from types import SimpleNamespace
 
 u = c.windll.user32
@@ -22,6 +23,123 @@ class CaptureUnavailable(RuntimeError):
 
 class StaleFrame(RuntimeError):
     """No safe new frame. Keep the session open, withhold actions."""
+
+
+class CaptureHealth:
+    """Operational capture health; never stores pixels or window text."""
+    def __init__(self):
+        self._lock=threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self._lock:
+            self.session=0
+            self.opens=0
+            self.reconnects=0
+            self.backend=''
+            self.preferred=''
+            self.hwnd=0
+            self.width=0
+            self.height=0
+            self.dpi=0
+            self.frames=0
+            self.changes=0
+            self.static_frames=0
+            self.last_success=0.
+            self.last_change=0.
+            self.last_frame_at=0.
+            self.opened_at=0.
+            self.last_session_ms=0.
+            self.intervals=[]
+            self.failures={}
+            self.rejected={}
+            self.events=[]
+
+    def _event(self,kind,detail=''):
+        self.events.append({'time':time.strftime('%H:%M:%S'),'kind':kind,'detail':str(detail)[:240]})
+        if len(self.events)>50:del self.events[:-50]
+
+    def target(self,h,width,height,preferred):
+        try:dpi=int(u.GetDpiForWindow(h))
+        except Exception:dpi=0
+        with self._lock:
+            self.hwnd=int(h or 0)
+            self.width=int(width)
+            self.height=int(height)
+            self.preferred=str(preferred)
+            self.dpi=dpi
+
+    def opened(self,name):
+        with self._lock:
+            if self.session:self.reconnects+=1
+            self.session+=1
+            self.opens+=1
+            self.backend=name
+            self.opened_at=time.monotonic()
+            self._event('open',name)
+
+    def closed(self):
+        with self._lock:
+            if self.backend:
+                if self.opened_at:
+                    self.last_session_ms=round((time.monotonic()-self.opened_at)*1000,1)
+                    self.opened_at=0.
+                self._event('close',f'{self.backend} · {self.last_session_ms} ms')
+
+    def note_stale(self,detail):
+        with self._lock:
+            self.rejected['stale']=self.rejected.get('stale',0)+1
+            self._event('stale',detail)
+
+    def reject(self,kind):
+        with self._lock:
+            self.rejected[kind]=self.rejected.get(kind,0)+1
+
+    def failed(self,name,reason):
+        with self._lock:
+            self.failures[name]=self.failures.get(name,0)+1
+            self._event('backend_fail',name+' · '+str(reason))
+
+    def note_frame(self,now,changed):
+        with self._lock:
+            if self.last_frame_at:
+                self.intervals.append(max(0.,now-self.last_frame_at))
+                if len(self.intervals)>200:del self.intervals[:-200]
+            self.last_frame_at=now
+            self.frames+=1
+            self.last_success=now
+            if changed:
+                self.changes+=1
+                self.last_change=now
+            else:
+                self.static_frames+=1
+
+    def snapshot(self,now=None):
+        now=time.monotonic() if now is None else now
+        with self._lock:
+            def age(value):return round(max(0.,now-value),2) if value else None
+            def percentile(values,p):
+                if not values:return 0.
+                ordered=sorted(values)
+                return round(ordered[min(len(ordered)-1,max(0,int(len(ordered)*p+.999)-1))]*1000,1)
+            try:ok_script=importlib.metadata.version('ok-script')
+            except Exception:ok_script='unknown'
+            return {'session':self.session,'opens':self.opens,'reconnects':self.reconnects,
+                    'backend':self.backend,'preferred':self.preferred,'ok_script':ok_script,
+                    'window':{'hwnd':self.hwnd,'width':self.width,'height':self.height,'dpi':self.dpi},
+                    'frames':self.frames,'changed_frames':self.changes,'static_frames':self.static_frames,
+                    'last_success_age_s':age(self.last_success),
+                    'last_change_age_s':age(self.last_change),
+                    'last_session_ms':self.last_session_ms,
+                    'frame_interval_ms':{'p50':percentile(self.intervals,50),
+                                         'p95':percentile(self.intervals,95),
+                                         'max':percentile(self.intervals,100)},
+                    'failures':dict(self.failures),'rejected':dict(self.rejected),
+                    'events':list(self.events)}
+
+
+CAPTURE_HEALTH=CaptureHealth()
+
 
 class WindowGDI:
     """Only render the requested HWND into our bitmap. Never read desktop pixels."""
@@ -107,8 +225,11 @@ class Capture:
     preferred='WGC'
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
-    def __init__(self, validator=None):
+    def __init__(self, validator=None, health=None):
         self.validator=validator
+        self.health=health or CAPTURE_HEALTH
+        self.failures={}
+        self.backoff={}
         self.cam = self.sig = None
         self.method=''
         self.prev=None
@@ -118,8 +239,14 @@ class Capture:
     def close(self):
         if self.cam:
             self.cam.close()
+            self.health.closed()
         self.cam = self.sig = self.prev = None
         self.method=''
+
+    def _fail_backend(self,name):
+        tries=self.failures.get(name,0)+1
+        self.failures[name]=tries
+        self.backoff[name]=time.monotonic()+min(60.,2.**(tries-1))
 
     def grab(self, h):
         valid=self.validator or is_game
@@ -128,6 +255,7 @@ class Capture:
         _, _, width, height = w.GetClientRect(h)
         sig = h, width, height, win32process.GetWindowThreadProcessId(h)[1]
         preference=self.preferred if not self.validator else 'WGC'
+        self.health.target(h,width,height,preference)
         if (self.sig!=sig or getattr(self,'requested',None)!=preference
                 or self.method!=preference and time.monotonic()>self.retry_after):
             self.close()
@@ -136,31 +264,46 @@ class Capture:
         if self.cam:
             choices.sort(key=lambda pair:pair[0]!=self.method)
         for name,ctor in choices:
+            if time.monotonic()<self.backoff.get(name,0):
+                continue
             try:
                 if not self.cam:
                     self._open(h,width,height,sig,name,ctor)
                 frame=self.cam.get_frame_for_probe(1.5)
-                if frame is None or frame.shape[:2]!=(height,width):
+                if frame is None:
+                    self.health.reject('no_frame')
+                    raise ValueError("窗口未返回有效帧")
+                if frame.shape[:2]!=(height,width):
+                    self.health.reject('invalid_size')
                     raise ValueError("窗口未返回有效尺寸")
                 if not valid(h) or win32process.GetWindowThreadProcessId(h)[1]!=sig[-1]:
+                    self.health.note_stale('窗口已改变')
                     self.close()
                     raise StaleFrame("窗口已改变")
                 thumb=frame[::13,::13,:3]
                 now=time.monotonic()
                 if np.max(thumb)<3:
+                    self.health.reject('black')
                     raise ValueError("黑帧")
-                if self.prev is None or not np.array_equal(thumb,self.prev):
+                changed=self.prev is None or not np.array_equal(thumb,self.prev)
+                if changed:
                     self.changed=now
                     self.prev=thumb.copy()
                 elif now-self.changed>1.6:
+                    self.health.note_stale('连续静帧')
                     if now-self.changed>6:
                         raise ValueError("连续静帧，重连")
                     raise StaleFrame("等待游戏画面变化")
+                self.health.note_frame(now,changed)
+                self.failures.pop(name,None)
+                self.backoff.pop(name,None)
                 return np.ascontiguousarray(frame[:, :, :3])
             except StaleFrame:
                 raise
             except Exception as exc:
                 logging.warning("Capture %s: %s",name,exc)
+                self.health.failed(name,exc)
+                self._fail_backend(name)
                 self.close()
         raise CaptureUnavailable("窗口画面不可用，等待游戏恢复")
 
@@ -170,6 +313,7 @@ class Capture:
             self.cam = ctor(window)
             self.sig = sig
             self.method=name
+            self.health.opened(name)
             self.retry_after=time.monotonic()+45
 
 if __name__ == "__main__":
