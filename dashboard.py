@@ -395,6 +395,7 @@ def capture(p,cfg):
     p.pic.setFixedSize(480,270)
     p.pic.setStyleSheet('background:#101016;color:#abb9c8;border-radius:6px;font:14px "Microsoft YaHei UI"')
     preview.addWidget(p.pic,0,Qt.AlignCenter)
+    preview.addWidget(caption('左下角 UID 已打码并标注「UID 已隐藏」；只影响预览，不影响识别。'))
     p.status=caption('已暂停  ·  不发送按键')
     p.status.setMaximumWidth(480)
     preview.addWidget(p.status)

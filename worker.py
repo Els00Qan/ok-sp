@@ -1,4 +1,4 @@
-from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame
+from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame, redact_preview_uid
 from vision import Vision,Seen
 from entry import STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
@@ -423,7 +423,7 @@ class Worker(QObject):
                     self.status.emit(f"{mode} · {cam.method} · {seen.label} / {layout.label}")
                     if probe or stamp>=update:
                         pic=cv2.resize(raw,(640,360),interpolation=cv2.INTER_AREA)
-                        pic[337:,:139]=0
+                        redact_preview_uid(pic)
                         if seen.point and cfg.get('show_marks',True):
                             x,y=[i//4 for i in seen.point]
                             cv2.circle(pic,(x,y),12,(132,240,76),2)

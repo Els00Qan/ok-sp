@@ -2,7 +2,7 @@
 import logging,threading,time
 import resilience
 from pathlib import Path
-from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con
+from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con,redact_preview_uid
 from actions import InputAttempt,down,perform,background_input,send
 from vine_entry import marker,world
 from viewport import Viewport, task_frame, physical_shape, client_point
@@ -92,7 +92,7 @@ class Bridge:
             self.last_background=bg
         if time.monotonic()>=self.next_preview:
             pic=cv2.resize(img,(640,360),interpolation=cv2.INTER_AREA)
-            pic[337:,:139]=0
+            redact_preview_uid(pic)
             self.preview(pic)
             self.next_preview=time.monotonic()+.6
         return img

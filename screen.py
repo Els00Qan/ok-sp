@@ -1,5 +1,6 @@
 """Capture Silver Palace with the ok-script backends installed by PyAppify."""
 import ctypes as c
+import os
 import threading
 import time,logging
 import importlib.metadata
@@ -139,6 +140,64 @@ class CaptureHealth:
 
 
 CAPTURE_HEALTH=CaptureHealth()
+
+
+_UID_PREVIEW=(0,337,139,360)  # left, top, right, bottom on the 640x360 preview
+_UID_LABEL='UID 已隐藏'
+
+
+def _preview_font(size):
+    from PIL import ImageFont
+    windir=os.environ.get('WINDIR',r'C:\Windows')
+    for name in ('msyh.ttc','msyhbd.ttc','simhei.ttf','simsun.ttc'):
+        try:
+            return ImageFont.truetype(os.path.join(windir,'Fonts',name),size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def redact_preview_uid(pic):
+    """Pixelate the UID strip on a preview copy and mark it as hidden.
+
+    This is intentionally limited to the 640x360 preview: recognition uses the
+    untouched raw/task frames, so the redaction cannot change what OK-SP sees.
+    """
+    if pic is None or getattr(pic,'size',0)==0:return pic
+    h,w=pic.shape[:2]
+    if h<=0 or w<=0:return pic
+    left=round(_UID_PREVIEW[2]*w/640)
+    top=round(_UID_PREVIEW[1]*h/360)
+    if left<=0 or top>=h:return pic
+    left=min(left,w)
+    block=max(4,min(10,round(w/80)))
+    strip=pic[top:h,:left]
+    small=cv2.resize(strip,(max(1,left//block),max(1,(h-top)//block)),
+                     interpolation=cv2.INTER_AREA)
+    pic[top:h,:left]=cv2.resize(small,(left,h-top),interpolation=cv2.INTER_NEAREST)
+    try:
+        from PIL import Image,ImageDraw
+        font=_preview_font(max(9,round(12*w/640)))
+        rgb=Image.fromarray(np.ascontiguousarray(pic[:,:,::-1])).convert('RGBA')
+        draw=ImageDraw.Draw(rgb)
+        box=draw.textbbox((0,0),_UID_LABEL,font=font)
+        tw,th=box[2]-box[0],box[3]-box[1]
+        pad_x=max(4,round(5*w/640)); pad_y=max(2,round(3*h/360))
+        bw,bh=tw+pad_x*2,th+pad_y*2
+        bx=max(2,round(4*w/640)); by=max(top+1,h-bh-1)
+        if by+bh>h:by=h-bh
+        draw.rounded_rectangle((bx,by,bx+bw-1,by+bh-1),radius=4,fill=(24,27,33,235))
+        draw.text((bx+pad_x-box[0],by+pad_y-box[1]),_UID_LABEL,font=font,
+                  fill=(232,237,242,255))
+        pic[:]=np.asarray(rgb.convert('RGB'))[:,:,::-1]
+    except Exception:
+        # Pillow/font unavailable: keep the mosaic and use an ASCII label.
+        try:
+            cv2.putText(pic,'UID hidden',(4,max(top+10,h-5)),cv2.FONT_HERSHEY_SIMPLEX,
+                        .35,(232,237,242),1,cv2.LINE_AA)
+        except Exception:
+            pass
+    return pic
 
 
 class WindowGDI:
