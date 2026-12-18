@@ -90,10 +90,13 @@ def has(g,key,q=.77,box=None):
 
 def world_key(g,key):
     # After Esc from the battle-settings tabs the upper shortcut bar folds
-    # away and the bottom-right Tab keycap measures about 0.80 on real
-    # screenshots. The other two keycaps still score much higher; 0.78 keeps
-    # a clear margin over non-world captures (next best was about 0.42).
-    threshold=.78 if key=='mini_tab' else .87
+    # away and the bottom-right Tab keycap is the noisiest cue: real folded
+    # HUDs measured about 0.80, while an expanded bar can score 0.99. Alt+H
+    # remain at 0.87 and gate the match; scanning 96 captures put non-folded
+    # Tab scores at <=0.43 (expanded bar: H 0.997 but Alt only 0.398).
+    # 0.68 accepts noisier Tab keycaps (down to about 0.70 measured) while
+    # keeping the contextual Alt+H guard.
+    threshold=.68 if key=='mini_tab' else .87
     return has(g,key,.70) or visible(g,key,threshold,bank=_KEYCAPS)
 
 def locate(g,key,box,q=.73):

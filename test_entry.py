@@ -133,6 +133,25 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(entry.recognize(img,False,reader).kind,'world')
         self.assertEqual(Setup().propose(img).action,'menu')
 
+    def test_folded_world_accepts_noisier_tab_keycap_with_alt_and_h(self):
+        import daily_vision as dv
+        img=np.full((720,1280,3),233,np.uint8)
+        for k in ('mini_h','mini_alt'):
+            x,y=dv.T['xy_'+k]
+            t=dv.T[k]
+            img[y:y+t.shape[0],x:x+t.shape[1]]=t[:,:,None]
+        kt=dv._KEYCAPS['mini_tab']; kx,ky=map(int,dv._KEYCAPS['xy_mini_tab']); h,w=kt.shape
+        rng=np.random.default_rng(1)
+        noisy=np.clip(kt.astype(np.float32)+rng.normal(0,50,(h,w)),0,255).astype(np.uint8)
+        img[ky:ky+h,kx:kx+w]=noisy[:,:,None]
+        g=dv.gray(img)
+        # Score is below the old .78 cut, but Alt+H are intact and the new
+        # .68 Tab threshold still recognizes the folded world.
+        self.assertFalse(dv.visible(g,'mini_tab',.78,bank=dv._KEYCAPS))
+        self.assertTrue(dv.visible(g,'mini_tab',.68,bank=dv._KEYCAPS))
+        self.assertTrue(dv.compact(img))
+        self.assertEqual(entry.recognize(img,False,Mock()).kind,'world')
+
     def test_monthly_overlay(self):
         hint=[('点击空白处继续',640,632)]
         cue=Cue('reward',(640,632))
