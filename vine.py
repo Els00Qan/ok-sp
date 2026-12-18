@@ -191,6 +191,9 @@ def stage(g,reader=None):
     if match(g,'loss'):
         if match(g,'loss_again') and match(g,'loss_reward') and match(g,'chest'):return 'lost_options'
         if match(g,'loss_info') and match(g,'loss_continue'):return 'loss'
+        # Newer failure statistics page has no old loss_info/buttons, only
+        # the 竞秘失败 title and 点击空白处继续 prompt.
+        if match(g,'loss_continue'):return 'loss'
         if loss_receipt(g):return 'loss_receipt'
         return ''
     if match(g,'success'):

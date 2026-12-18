@@ -710,6 +710,14 @@ class ShopRecovery(TestCase):
         self.assertFalse(shop_slot_empty(v,self.shop,945,318))
 
 
+class NewFailureSummary(TestCase):
+    def test_blank_continue_failure_summary_is_recognized_as_loss(self):
+        # Current 阿芙 failure statistics page: 竞秘失败 + 点击空白处继续,
+        # without the old buttons/templates that the previous loss page used.
+        self.assertEqual(stage(gray(screen('loss','loss_continue'))),'loss')
+        self.assertEqual(stage(gray(screen('loss','loss_info','loss_continue'))),'loss')
+
+
 class DelayedClick(TestCase):
     """Only replay captures. The mock backend counts accepted clicks."""
     def setUp(self):
