@@ -88,11 +88,48 @@ class SetupDeferral(unittest.TestCase):
             cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
             setup.return_value.observe.return_value=None
             setup.return_value.propose.return_value=None
+            setup.return_value.verified=False
             vis.return_value.scan.return_value=Seen('跳过剧情','skip',(2390,54))
             send.side_effect=lambda *a,**k:clicked.set() or True
             w.loop()
         self.assertEqual(send.call_args.args[1],'click')
         vis.return_value.scan.assert_called()
+
+    def _setup_wait_worker(self, seen, threshold, stop_after):
+        w=Worker()
+        w.configure(dict(DEFAULTS,auto_combat=True,background=True,talk=True,skip=True),True)
+        halted=[]
+        w.halted.connect(halted.append)
+        counter=iter(range(stop_after))
+        with (patch('worker.Capture') as cam,patch('worker.Vision') as vis,patch('worker.w') as win,
+              patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+              patch('worker.read_only',return_value=False),patch('worker.Setup') as setup,
+              patch('worker.Guard.observe',return_value=None),
+              patch('worker.SETUP_WAIT',threshold),
+              patch.object(w.exit,'wait',side_effect=lambda _:next(counter,stop_after)>=stop_after-4)):
+            win.GetForegroundWindow.return_value=2
+            win.IsWindow.return_value=True
+            win.IsIconic.return_value=False
+            cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
+            setup.return_value.verified=False
+            setup.return_value.propose.return_value=None
+            vis.return_value.scan.return_value=seen
+            w.loop()
+        return w,halted,setup,vis
+
+    def test_unknown_page_times_out_setup_check(self):
+        w,halted,setup,vis=self._setup_wait_worker(Seen('无法识别的页面'),0.,24)
+        self.assertFalse(w.live)
+        self.assertTrue(any('未能识别简化模式设置页' in text for text in halted))
+        setup.return_value.preempt.assert_called()
+        setup.return_value.observe.assert_not_called()
+
+    def test_story_preempts_setup_timeout(self):
+        w,halted,setup,vis=self._setup_wait_worker(Seen('等待剧情控件'),0.,20)
+        self.assertTrue(w.live)
+        self.assertFalse(halted)
+        self.assertGreaterEqual(vis.return_value.scan.call_count,4)
+        setup.return_value.preempt.assert_called()
 
 
 if __name__=='__main__':

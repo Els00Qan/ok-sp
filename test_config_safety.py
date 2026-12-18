@@ -27,7 +27,7 @@ class ConfigSafety(unittest.TestCase):
              patch.object(Capture,'preferred','WGC'):
             return app.Panel()
 
-    def test_corrupt_json_is_backed_up_before_default_save(self):
+    def test_corrupt_json_is_backed_up_and_not_overwritten_before_confirm(self):
         path=self.root/'settings-standard.json'
         broken='{"daily_name": "实战锻炼", '
         path.write_text(broken,encoding='utf8')
@@ -39,7 +39,10 @@ class ConfigSafety(unittest.TestCase):
             self.assertEqual(len(backups),1)
             self.assertEqual(backups[0].read_text(encoding='utf8'),broken)
             self.assertIn('已备份',p.config_warning)
-            self.assertFalse(p.config_write_blocked)
+            self.assertTrue(p.config_write_blocked)
+            self.assertEqual(path.read_text(encoding='utf8'),broken)
+            p.config_write_blocked=False
+            p.save_config()
             self.assertIsInstance(json.loads(path.read_text(encoding='utf8')),dict)
         finally:
             p.close()
@@ -69,6 +72,8 @@ class ConfigSafety(unittest.TestCase):
             self.assertEqual(len(backup),1)
             self.assertEqual(backup[0].read_bytes(),raw)
             self.assertIn('无法解码',p.config_warning)
+            self.assertTrue(p.config_write_blocked)
+            self.assertEqual(path.read_bytes(),raw)
         finally:
             p.close()
 

@@ -164,6 +164,13 @@ class Setup:
         self.last=None
         self.count=0
 
+    def preempt(self):
+        """Drop an unfinished check when a story/dialogue page takes over."""
+        self.deadline=None
+        self.last=None
+        self.count=0
+        self.history=[]
+
     def propose(self,img):
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
         state=page(g)
@@ -193,12 +200,12 @@ class Setup:
         if state=='combat':return inspect_settings(g)
         return None
 
-    def observe(self,img,now):
+    def observe(self,img,now,step=None):
         if self.deadline is not None and now>self.deadline:
             if self.verified:raise RuntimeError('战斗设置已确认，但退出后未识别到大世界，请检查游戏画面')
             raise RuntimeError('未能核对简化模式和战斗辅助，请检查游戏界面和窗口权限')
         if now<self.next_at:return None
-        step=self.propose(img)
+        if step is None:step=self.propose(img)
         if not step:
             self.last=None
             self.count=0

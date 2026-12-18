@@ -15,6 +15,10 @@ import pythoncom
 from PySide6.QtCore import QObject, Signal
 
 CLOCK=time.monotonic
+SETUP_WAIT=35.
+SETUP_WAIT_MESSAGE='未能识别简化模式设置页，已暂停 · 请停在大世界、菜单或战斗设置页后重试'
+
+
 class Worker(QObject):
     status=Signal(str)
     event=Signal(str)
@@ -77,13 +81,22 @@ class Worker(QObject):
         if not valid():
             setup.suspend()
             return True
-        step=setup.observe(small,CLOCK())
+        if not setup.verified:
+            step=setup.propose(small)
+            if step is None:
+                # Story/dialogue/high-priority pages take over an unfinished
+                # check. Do not let the old setup deadline interrupt them.
+                setup.preempt()
+                return False
+            step=setup.observe(small,CLOCK(),step)
+        else:
+            step=setup.observe(small,CLOCK())
         if step is None:
             self.status.emit('核对简化模式 · 请停在大世界、菜单或战斗设置页')
             self.exit.wait(.10)
             # Tell the loop whether this is a setup page at all. Unknown pages
             # may be story/dialogue and must keep their controls working.
-            return setup.propose(small) is not None
+            return True if not setup.verified else setup.propose(small) is not None
         if not valid():return True
         if setup.ready:
             self.checked=h
@@ -130,6 +143,7 @@ class Worker(QObject):
         update=0
         last_bg=None
         previous_layout=None
+        setup_wait=None
         try:
             while not self.exit.wait(.025):
                 if not self.live and not self.preparing and not self.probe :
@@ -144,6 +158,7 @@ class Worker(QObject):
                 if version!=last:
                     attack.release()
                     setup=Setup()
+                    setup_wait=None
                     last=version
                     gate=Gate()
                     guard.reset()
@@ -162,6 +177,7 @@ class Worker(QObject):
                         quest.interrupt()
                         hotel.interrupt()
                         cam.close()
+                        setup_wait=None
                         self.status.emit('游戏已最小化 · 自动战斗已暂停')
                         self.exit.wait(.15)
                         continue
@@ -169,6 +185,7 @@ class Worker(QObject):
                         attack.release()
                         setup=Setup()
                         self.checked=None
+                        setup_wait=None
                         h=locate()
                         quest=Quest()
                         hotel=Hotel()
@@ -193,10 +210,12 @@ class Worker(QObject):
                         hotel.interrupt()
                         guard.reset()
                         last_bg=bg
+                        setup_wait=None
                     if not probe and bg and not cfg["background"]:
                         self.status.emit("已布防 · 切回游戏后继续")
                         gate=Gate()
                         cam.close()
+                        setup_wait=None
                         self.exit.wait(.16)
                         continue
                     if vision is None:
@@ -210,6 +229,7 @@ class Worker(QObject):
                         quest.interrupt()
                         hotel.interrupt()
                         gate.hits=0
+                        setup_wait=None
                         self.status.emit("画面暂停，等待新帧")
                         self.exit.wait(.35)
                         continue
@@ -220,6 +240,7 @@ class Worker(QObject):
                         hotel.interrupt()
                         cam.close()
                         gate=Gate()
+                        setup_wait=None
                         self.status.emit("等待新画面 · 若游戏已最小化，请还原窗口")
                         self.exit.wait(.6)
                         continue
@@ -232,6 +253,7 @@ class Worker(QObject):
                         setup.suspend()
                         quest.interrupt()
                         hotel.interrupt()
+                        setup_wait=None
                     previous_layout=layout
                     raw=layout.frame(raw)
                     small=task_frame(raw)
@@ -257,6 +279,7 @@ class Worker(QObject):
                     need_setup=(auto and not probe and not cfg.get('assume_combat',False)
                                 and (self.preparing or self.checked!=h))
                     setup_deferred=False
+                    if not need_setup:setup_wait=None
                     if need_setup and hotel_on and small is not None:
                         # The room HUD proves location, never the state of 辅助化解.
                         # Do not enter a fight with unchecked in-game defense.
@@ -277,11 +300,15 @@ class Worker(QObject):
                             self.exit.wait(.18)
                             continue
                         if self.check_combat(setup,cam,h,bg,layout,small,version):
+                            setup_wait=None
                             continue
                         # No setup page is visible. Story/dialogue controls must
                         # not be blocked while the settings check is waiting for
                         # the world menu to return.
+                        if setup_wait is None:setup_wait=stamp
                         if not (cfg.get('talk') or cfg.get('skip')):
+                            if CLOCK()-setup_wait>=SETUP_WAIT:
+                                raise RuntimeError(SETUP_WAIT_MESSAGE)
                             continue
                         setup_deferred=True
                     allowed=lambda: not observing and (self.live or setup_deferred) and version==self.version and not self.exit.is_set()
@@ -376,6 +403,7 @@ class Worker(QObject):
                         guard.reset()
                         quest.interrupt()
                         hotel.interrupt()
+                        setup_wait=None
                         continue
                     if basic:
                         gate=Gate()
@@ -413,6 +441,12 @@ class Worker(QObject):
                         name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
                         if move not in MOVES and move!='attack':
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+'    →    '+name)
+                    if setup_deferred:
+                        if (move or seen.action or task_seen is not None
+                                or any(word in seen.label for word in ('剧情','对话','跳过'))):
+                            setup_wait=CLOCK()
+                        elif setup_wait is not None and CLOCK()-setup_wait>=SETUP_WAIT:
+                            raise RuntimeError(SETUP_WAIT_MESSAGE)
                     if not battle:
                         if hotel_on and hotel.route.in_menu:self.exit.wait(.015)
                         else:self.exit.wait(.055 if task_seen else (.13 if seen.label.startswith('探索') else .19))

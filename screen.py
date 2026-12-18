@@ -97,9 +97,10 @@ def read_only(h):
     try:
         return bool(h and not elevated(win32api.GetCurrentProcessId()) and
                     elevated(win32process.GetWindowThreadProcessId(h)[1]))
-    except Exception:
+    except Exception as exc:
         # An unknown privilege state is not permission to send input. Fail
         # closed so an elevated game stays read-only until access can be checked.
+        logging.warning("权限查询失败，按只读处理: %s",exc)
         return True
 
 class Capture:

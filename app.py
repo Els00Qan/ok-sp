@@ -80,6 +80,7 @@ class Panel(Shell):
         self.cfgpath=CONFIG/'settings-standard.json'
         self.config_warning=''
         self.config_write_blocked=False
+        self.config_corrupt_backup=None
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
@@ -97,6 +98,8 @@ class Panel(Shell):
             backup=_backup_corrupt_config(self.cfgpath)
             if backup:
                 self.config_warning=f'配置文件无法解码（{exc}）；已备份为 {backup.name} 并使用默认配置。'
+                self.config_corrupt_backup=backup
+                self.config_write_blocked=True
             else:
                 self.config_warning=f'配置文件无法解码（{exc}），且无法备份；本次设置不会保存。'
                 self.config_write_blocked=True
@@ -110,6 +113,8 @@ class Panel(Shell):
                 backup=_backup_corrupt_config(self.cfgpath)
                 if backup:
                     self.config_warning=f'配置文件损坏（{exc}）；已备份为 {backup.name} 并使用默认配置。'
+                    self.config_corrupt_backup=backup
+                    self.config_write_blocked=True
                 else:
                     self.config_warning=f'配置文件损坏（{exc}），且无法备份；本次设置不会保存。'
                     self.config_write_blocked=True
@@ -659,7 +664,18 @@ if __name__=='__main__':
         sys.exit(0)
     win.show()
     if win.config_warning and '--self-test' not in sys.argv and '--test' not in sys.argv:
-        QMessageBox.warning(win,"配置读取异常",win.config_warning)
+        if win.config_corrupt_backup:
+            answer=QMessageBox.question(win,"配置读取异常",win.config_warning+
+                "\n\n是否使用默认设置继续？确认后才会替换原文件；选择「否」将退出并保留原文件。",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
+            if answer!=QMessageBox.Yes:
+                win.close()
+                lock.unlock()
+                sys.exit(0)
+            win.config_write_blocked=False
+            win.save_config()
+        else:
+            QMessageBox.warning(win,"配置读取异常",win.config_warning)
     if '--daily' in sys.argv and '--test' not in sys.argv:
         QTimer.singleShot(2500,win.start_daily)
     for arg in sys.argv:
