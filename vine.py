@@ -96,11 +96,9 @@ SEALS={'生息','趋光','赋权','升格','振翅','炼金','结晶','溢流','
 # out until their effect is read reliably; buying them blind wastes slots.
 INFORMANT_WEIGHTS={'双射之冠':16,'节俭':14,'二进之冠':13,'加冕':13,'同盟':12,
                    '穷途之冠':12,'孪生之冠':11,'饱和集':10,'同谋':10,'最后一战':10,
-                   '上流阶层':9,'同乐之冠':9,'双子之冠':8,'顺与从':8,'储君之冠':8,
-                   '默契之冠':8,'安可':7,'血亲之冠':7,'偶合之冠':7,'金月之冠':7,
-                   '霜雪之冠':7,'长风之冠':7,'血蔷之冠':7,'首秀':7,'三位之冠':7,
-                   '公信之冠':7,'偶数至上':6,'奇数至上':6,'众者之冠':6,'流淌之冠':6,
-                   '镜中之冠':6,'承继之冠':5,'节律之冠':5}
+                   '上流阶层':9,'双子之冠':8,'顺与从':8,'储君之冠':8,'默契之冠':8,
+                   '安可':7,'血亲之冠':7,'偶合之冠':7,'金月之冠':7,'霜雪之冠':7,
+                   '长风之冠':7,'血蔷之冠':7,'首秀':7,'偶数至上':6,'奇数至上':6}
 
 
 ROUND_STAGES={
@@ -418,6 +416,8 @@ def shop_order(strategy,played,owned=()):
     lagers=route_lagers(played)
     if strategy=='flush':
         lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
+    elif strategy=='smart':
+        lagers=tuple(dict.fromkeys(lagers+('同心拉格','烟熏拉格')))
     return tuple(dict.fromkeys(tuple(priority)+lagers))
 
 
@@ -808,7 +808,7 @@ class Vine:
                     self.report(f'桌边服务 · 已核实{name}扣款，剩余 {expected} 条秘密线索')
                 # Early shops with a large unspent clue balance can search for
                 # an actually useful informant instead of buying irrelevant lagers.
-                if rerolls>=3 or getattr(self,'round',0)>3:break
+                if rerolls>=3 or getattr(self,'round',0)>8:break
                 if not shop_refresh(self.v,img):break
                 cash=shop_funds(self.v,img)
                 if cash is None or cash<23:break
