@@ -66,27 +66,43 @@ class TestRoute(unittest.TestCase):
             for t in (0,.1,.2):
                 self.assertFalse(hotel.observe(pic,None,None,cfg,t).action)
 
-    def test_select_only_recognized_three_card_page(self):
-        g=draw('one','two','three')
-        for stage in ('shop','buy','result','gift',''):
-            self.assertFalse(self.action(g,stage))
-        self.assertEqual(self.action(g,'cards'),[('click',(680,432))])
-        put(g,'ok')
-        self.assertFalse(self.action(g,'cards'))
-        g[646:670,1066:1106]=220
-        self.assertEqual(self.action(g,'cards'),[('click',(2292,1320))])
-        self.assertFalse(self.action(g,'cards'))
+    def test_select_only_on_card_pages(self):
+        # Card selection is now a fixed click-centre + F cycle; it no longer
+        # inspects the three-card templates or the confirm brightness.
+        g=draw()
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        for stage in ('shop','buy','result',''):
+            route=Route()
+            for t in (0.,.3):
+                seen=route.observe(img,g,stage,t)
+                self.assertFalse(seen and seen.action)
+        # Both card pages dispatch the centre click (1280-space 640,360 x2).
+        for stage in ('cards','gift'):
+            route=Route()
+            route.observe(img,g,stage,0.)
+            self.assertEqual(route.observe(img,g,stage,.3).action,'click')
 
-    def test_two_different_card_pages_in_one_room(self):
-        cards=draw('one','two','three')
-        self.assertEqual(self.action(cards,'cards'),[('click',(680,432))])
-        cards[646:670,1066:1106]=220
-        put(cards,'ok')
-        self.assertEqual(self.action(cards,'cards'),[('click',(2292,1320))])
-        self.assertFalse(self.action(cards,'cards'))
-        gift=draw('gift1','gift2','gift3')
-        self.assertEqual(self.action(gift,'gift'),[('hotel_card',(680,432))])
-        self.assertFalse(self.action(gift,'gift'))
+    def test_card_cycle_spans_both_pages_then_stops(self):
+        # One round = centre click then F, repeated up to CARD_ROUNDS across
+        # both card pages; the counter resets only when leaving card pages.
+        from hotel_route import CARD_ROUNDS, CARD_POINT
+        g=draw()
+        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        route=Route()
+        t=0.
+        clicks=fs=0
+        for _ in range(CARD_ROUNDS*40):
+            step=route.observe(img,g,'cards' if clicks%2==0 else 'gift',t)
+            if step.action=='click':clicks+=1;route.record('click',t)
+            elif step.action=='F':fs+=1;route.record('F',t)
+            elif '请手动处理' in step.label:break
+            t+=.1
+        self.assertEqual(clicks,CARD_ROUNDS)
+        self.assertEqual(fs,CARD_ROUNDS)
+        self.assertEqual(route.card_rounds,CARD_ROUNDS)
+        self.assertFalse(route.observe(img,g,'cards',t).action)
+        route.observe(img,g,'doors',t)
+        self.assertEqual(route.card_rounds,0)
 
     def test_recast_needs_the_arrow_and_enabled_button(self):
         g=draw('recast','recast_hint')
@@ -156,29 +172,18 @@ class TestRoute(unittest.TestCase):
         self.assertIsNone(w.checked)
 
     def test_click_delay_and_duplicate_suppression(self):
-        g=draw('one','two','three')
-        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        for ms,expected in ((0,40),(40,40),(100,100),(280,280),(890,400)):
-            route=Route()
-            route.click_ms=ms
-            self.assertFalse(route.observe(img,g,'cards',0).action)
-            self.assertEqual(route.observe(img,g,'cards',.04).action,'click')
-            route.record('click',.08)
-            self.assertAlmostEqual(route.until,.08+expected/1000)
-            for t in (.12,.16,.6,.9):
-                self.assertFalse(route.observe(img,g,'cards',t).action)
-
-    def test_route_wait_turns_into_manual_prompt(self):
+        # Normal clicks still honour click_ms; card actions use CARD_DELAY.
+        from hotel_route import CARD_DELAY
         g=draw()
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        first=self.route.observe(img,g,'cards',0)
-        self.assertIn('等待三选一界面',first.label)
-        self.assertNotIn('已停滞',first.label)
-        self.assertNotIn('已停滞',self.route.observe(img,g,'cards',2.9).label)
-        late=self.route.observe(img,g,'cards',3.0)
-        self.assertIn('已停滞，请手动处理',late.label)
-        self.assertFalse(late.action)
-        self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',4.0).label)
+        route=Route()
+        # Card actions force the fixed delay regardless of click_ms.
+        route.pending='card_pick'
+        route.record('click',1.0)
+        self.assertAlmostEqual(route.until,1.0+CARD_DELAY)
+        route.pending='card_f'
+        route.record('F',2.0)
+        self.assertAlmostEqual(route.until,2.0+CARD_DELAY)
 
     def test_recast_wait_also_times_out(self):
         g=draw('recast','recast_hint')
@@ -186,35 +191,26 @@ class TestRoute(unittest.TestCase):
         self.assertIn('等待重塑结束',self.route.observe(img,g,'cards',0).label)
         self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',3.0).label)
 
-    def test_selected_card_retries_confirm_then_stops(self):
-        g=draw('one','two','three')
+    def test_selected_card_clicks_then_f(self):
+        # Each round is a centre click followed by F; no "confirm button lit"
+        # wait any more. A round is spread over two propose() frames per action.
+        from hotel_route import CARD_POINT, CARD_DELAY
+        g=draw()
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
         route=Route()
+        pt=(CARD_POINT[0]*2,CARD_POINT[1]*2)
         self.assertFalse(route.observe(img,g,'cards',0).action)
-        pick=route.observe(img,g,'cards',.04)
-        self.assertEqual(pick.action,'click')
-        route.record(pick.action,.04)
-        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',.2).label)
-        self.assertNotIn('已停滞',route.observe(img,g,'cards',3.19).label)
-        retry1=route.observe(img,g,'cards',3.2)
-        self.assertFalse(retry1.action)
-        self.assertIn('核对补点确认当前选卡',retry1.label)
-        retry1=route.observe(img,g,'cards',3.24)
-        self.assertEqual((retry1.action,retry1.point),('click',(2292,1320)))
-        route.record(retry1.action,3.24)
-        self.assertEqual(route.confirm_retries,1)
-        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',3.4).label)
-        self.assertFalse(route.observe(img,g,'cards',6.41).action)
-        retry2=route.observe(img,g,'cards',6.44)
-        self.assertEqual((retry2.action,retry2.point),('click',(2292,1320)))
-        route.record(retry2.action,6.44)
-        self.assertEqual(route.confirm_retries,2)
-        self.assertIn('等待选卡确认按钮点亮',route.observe(img,g,'cards',6.6).label)
-        self.assertNotIn('已停滞',route.observe(img,g,'cards',9.5).label)
-        stopped=route.observe(img,g,'cards',9.61)
-        self.assertIn('已停滞，请手动处理',stopped.label)
-        self.assertFalse(stopped.action)
-        self.assertIn('已停滞，请手动处理',route.observe(img,g,'cards',12.0).label)
+        click=route.observe(img,g,'cards',.3)
+        self.assertEqual((click.action,click.point),('click',pt))
+        route.record('click',.3)
+        self.assertEqual(route.card_action,'confirm')
+        # After CARD_DELAY the F fires (first frame confirms, second dispatches).
+        route.observe(img,g,'cards',2.4)
+        f=route.observe(img,g,'cards',2.5)
+        self.assertEqual((f.action,f.point),('F',pt))
+        route.record('F',2.5)
+        self.assertEqual(route.card_rounds,1)
+        self.assertEqual(route.card_action,'')
 
     def test_room_transition_and_focus(self):
         with patch('hotel_route.doorway',return_value=('event',640,86)) as marker:

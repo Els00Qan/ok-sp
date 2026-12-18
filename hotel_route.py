@@ -12,11 +12,41 @@ with np.load(Path(__file__).with_suffix('.npz'),allow_pickle=False) as archive:
 PREFIX='希尔伯特旅馆 · '
 DOORS={'normal':'普通战斗','hard':'困难战斗','final':'首领战斗','supply':'补给商店','event':'随机事件'}
 # Route waits have no outer deadline. Turn a long wait into a manual prompt
-# instead of polling silently forever. Before giving up on the selected-card
-# state, retry the known confirm button a bounded number of times: lit() can
-# miss an enabled button on a darker background.
+# instead of polling silently forever.
 WAIT_TIMEOUT=3.
 CONFIRM_RETRIES=2
+
+# ---- Card selection (点中心 + F) ----
+# The card pages are cleared by a fixed number of "click centre + F" cycles.
+# No OCR / brightness / "is a card selected" check is used on purpose:
+#   * the confirm key F only takes effect when a card is already selected;
+#     "a card is selected" can only be seen visually (card raised/highlighted),
+#     which drags back in the brightness/template predicates that drift with
+#     GPU/HDR and caused lit() to hang. We deliberately do not judge it.
+#   * a missed click is absorbed by the next cycle: F lands on "please pick
+#     one card", the game stays on the card page, and we simply try again.
+# RISK: a bounded count can be too few (pages not done yet) or too many (an
+# extra click+F after the last page can touch the next screen). The count must
+# cover the whole card run (催化剂 + 礼宾卡 together) and is reset only when
+# we actually leave the card pages. If a future maintainer wants a smarter
+# stop condition (e.g. OCR the title), replace card_rounds_open() below and
+# keep the action layer untouched -- that is the intended extension point.
+# UPGRADE PAGE: after a card is picked it may upgrade (升级) and show a
+# non-selectable detail page that needs one extra F to confirm/dismiss. On that
+# round the centre click is a no-op (nothing is selectable) and only the F
+# advances, so each upgrade silently eats one whole click+F cycle. Several
+# consecutive upgrades can therefore exceed the plain 2-page budget, which is
+# why the cap has headroom (7, not 5). If a future upgrade chain is longer,
+# raise CARD_ROUNDS or replace card_rounds_open() with a real page check.
+CARD_ROUNDS=7
+CARD_POINT=(640,360)   # 1280-space client centre -> propose() doubles it -> client_point()
+CARD_DELAY=2.0         # wait after every card action (click and F) before the next one
+
+
+def card_rounds_open(rounds):
+    """Whether to keep clicking+F. Replace this single function to change the
+    stop criterion without touching the action layer."""
+    return rounds < CARD_ROUNDS
 
 
 def match(g,key,dx=0,dy=0):
@@ -124,6 +154,8 @@ class Route:
         self.waiting=''
         self.wait_since=0.
         self.confirm_retries=0
+        self.card_rounds=0
+        self.card_action=''       # '' | 'confirm' -- two-frame click+F pair
         self.in_menu=False
         self.click_ms=100
         self.until=0.
@@ -237,6 +269,12 @@ class Route:
         self.now=now
         self.pending=None
         self.in_menu=stage in ('cards','gift')
+        # Card-run counter spans both card pages (催化剂 + 礼宾卡). Reset only
+        # when we truly leave the card pages -- NOT on stage!=card_stage below,
+        # which also fires on cards->gift and would wrongly restart the count.
+        if stage not in ('cards','gift'):
+            self.card_rounds=0
+            self.card_action=''
         if stage in ('approach','start','lobby','doors','buy'):
             self.card=self.card_stage=''
             self.confirm_retries=0
@@ -263,21 +301,15 @@ class Route:
                 return self.propose('recast','确认当前催化剂重塑',(1146,660))
             return self.wait('等待重塑结束或手动选择催化剂')
         if stage in ('gift','cards'):
-            if not card_row(g,stage) or self.card=='done':
-                return self.wait('等待三选一界面或手动处理')
-            if lit(g,'ok'):
-                return self.propose('confirm','确认当前选卡',(1146,660))
-            if not self.card:
-                return self.propose('pick','选择首张'+('礼宾卡' if stage=='gift' else '催化剂'),(340,216),
-                                    'hotel_card' if stage=='gift' else 'click')
-            label='等待选卡确认按钮点亮'
-            if self.waiting==label and now-self.wait_since>=WAIT_TIMEOUT:
-                if self.confirm_retries<CONFIRM_RETRIES:
-                    return self.propose('confirm_retry',
-                                        f'补点确认当前选卡（{self.confirm_retries+1}/{CONFIRM_RETRIES}）',
-                                        (1146,660))
-                return Seen(PREFIX+label+' · 已停滞，请手动处理')
-            return self.wait(label)
+            # Fixed-cycle card selection: click centre then press F, repeated.
+            # No OCR / brightness / "is a card selected" test -- see the module
+            # comment for why. card_rounds spans both card pages and is reset
+            # only when stage leaves the card pages (see observe() above).
+            if not card_rounds_open(self.card_rounds):
+                return Seen(PREFIX+f'选卡已尝试 {self.card_rounds} 次 · 请手动处理')
+            if self.card_action=='confirm':
+                return self.propose('card_f','按 F 确认选卡',CARD_POINT,'F')
+            return self.propose('card_pick','点击卡片',CARD_POINT,'click')
         if stage=='doors':return self.navigate(img,g,now)
         self.last=None
         return None
@@ -285,7 +317,14 @@ class Route:
     def record(self,move,now):
         name=self.pending
         if not name:return False
-        if name=='preset':self.team='list'
+        if name=='card_pick':
+            # Centre click sent; next frame presses F to confirm.
+            self.card_action='confirm'
+        elif name=='card_f':
+            # One full click+F round done.
+            self.card_action=''
+            self.card_rounds+=1
+        elif name=='preset':self.team='list'
         elif name=='apply':self.team='applied'
         elif name=='register':self.team='entered'
         elif name=='pick':
@@ -311,5 +350,10 @@ class Route:
                     if point[1]<168:self.cross_until=now+.85
         self.last=self.pending=None
         self.waiting=''
-        self.until=now+(max(40,min(400,self.click_ms))/1000 if move in ('click','hotel_card') else .10)
+        if name in ('card_pick','card_f'):
+            # Card cycle: wait CARD_DELAY after each action (click and F) so the
+            # next one lands on a settled screen (point -> F -> point ...).
+            self.until=now+CARD_DELAY
+        else:
+            self.until=now+(max(40,min(400,self.click_ms))/1000 if move in ('click','hotel_card') else .10)
         return True
