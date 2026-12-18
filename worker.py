@@ -7,7 +7,7 @@ from daily_vision import navigation, weekly_complete
 from hotel import Hotel, room
 from hotel_route import roster
 from quest import Quest, LABELS, MOVES
-from actions import Gate, perform, background_input, DEFAULTS, BasicAttack, background_combat
+from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup
 import threading
 import time
@@ -399,11 +399,18 @@ class Worker(QObject):
                     if bg and move in ('attack','guard','dodge'):
                         if not (bg_allowed and battle):continue
                         cfg=dict(cfg,verified_battle=True)
-                    if move and dispatch(h,move,seen,cfg,allowed,layout):
-                        # Prompt reactions are already debounced by Guard.
+                    attempt=InputAttempt()
+                    sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt),allowed,layout))
+                    # Input helpers set attempt.pressed before sending the press.
+                    # A focus/size change while holding may return False after
+                    # that press was delivered; record the cooldown anyway so the
+                    # same action is not sent again by the next loop.
+                    if sent or (attempt.pressed and not basic):
                         if not basic:
                             if task_seen:controller.record(seen,CLOCK())
                             else:gate.record(seen,move,CLOCK())
+                    if sent:
+                        # Prompt reactions are already debounced by Guard.
                         name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
                         if move not in MOVES and move!='attack':
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+'    →    '+name)

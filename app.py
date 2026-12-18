@@ -1,4 +1,4 @@
-import os,sys,time,json,logging,traceback,ctypes
+import os,sys,time,json,logging,traceback,ctypes,shutil
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 # PyAppify stores the Standard checkout and its ignored user files here.
@@ -31,6 +31,34 @@ from qfluentwidgets import FluentIcon, Theme, setTheme
 import dashboard
 from update_ui import Updates
 
+
+def _backup_corrupt_config(path):
+    path=Path(path)
+    stamp=time.strftime('%Y%m%d-%H%M%S')
+    target=path.with_name(f'{path.stem}.corrupt-{stamp}{path.suffix}')
+    n=1
+    while target.exists():
+        target=path.with_name(f'{path.stem}.corrupt-{stamp}-{n}{path.suffix}')
+        n+=1
+    try:
+        shutil.copy2(path,target)
+        return target
+    except OSError:
+        return None
+
+
+def _atomic_write_text(path,text):
+    """Replace a settings file atomically; never leave a half-written JSON."""
+    path=Path(path)
+    temporary=path.with_name(path.name+'.tmp')
+    with open(temporary,'w',encoding='utf8',newline='\n') as target:
+        target.write(text)
+        target.flush()
+        try:os.fsync(target.fileno())
+        except OSError:pass
+    os.replace(temporary,path)
+
+
 class Panel(Shell):
 
     def __init__(self):
@@ -50,13 +78,43 @@ class Panel(Shell):
         self.buttons={}
         self.prev={}
         self.cfgpath=CONFIG/'settings-standard.json'
+        self.config_warning=''
+        self.config_write_blocked=False
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
         legacy=False
         try:
-            data=json.loads(self.cfgpath.read_text(encoding='utf8'))
+            text=self.cfgpath.read_text(encoding='utf8')
+        except FileNotFoundError:
+            text=None
+        except OSError as exc:
+            self.config_warning=f'配置读取失败（{exc}）；未改动原文件，本次设置不会保存。'
+            self.config_write_blocked=True
+            text=None
+        except UnicodeError as exc:
+            backup=_backup_corrupt_config(self.cfgpath)
+            if backup:
+                self.config_warning=f'配置文件无法解码（{exc}）；已备份为 {backup.name} 并使用默认配置。'
+            else:
+                self.config_warning=f'配置文件无法解码（{exc}），且无法备份；本次设置不会保存。'
+                self.config_write_blocked=True
+            text=None
+        data=None
+        if text is not None:
+            try:
+                data=json.loads(text)
+                if not isinstance(data,dict):raise ValueError('配置不是对象')
+            except (ValueError,TypeError) as exc:
+                backup=_backup_corrupt_config(self.cfgpath)
+                if backup:
+                    self.config_warning=f'配置文件损坏（{exc}）；已备份为 {backup.name} 并使用默认配置。'
+                else:
+                    self.config_warning=f'配置文件损坏（{exc}），且无法备份；本次设置不会保存。'
+                    self.config_write_blocked=True
+                data=None
+        if data is not None:
             legacy=isinstance(data,dict) and 'launcher_path' in data and 'launcher_setup_done' not in data
             cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
             if 'cursor_sync' not in data and isinstance(data.get('vine_restore'),bool):
@@ -65,7 +123,6 @@ class Panel(Shell):
             if 'daily_rewards' not in data:
                 # Preserve an explicit opt-out when consolidating older reward choices.
                 cfg['daily_rewards']=all(data.get(k,True) is True for k in ('daily_stages','daily_gifts','daily_pass'))
-        except Exception:pass
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         launcher_ui.load_preferences(self,cfg,legacy)
         dashboard.setup(self,cfg)
@@ -80,6 +137,9 @@ class Panel(Shell):
         self.worker.objective.connect(self.goal.setText)
         self.worker.objective.connect(self.task_state.setText)
         self.note("后台向目标窗口发送消息。游戏可能忽略输入，请勿最小化。")
+        if self.config_warning:
+            self.note(self.config_warning)
+            self.status.setText(self.config_warning)
         if read_only(locate()):
             self.note("游戏权限较高，当前仅能识别。请右键以管理员身份运行 ok-sp.exe。" if PACKAGED
                       else "游戏权限较高，当前仅能识别。请改用管理员快捷方式。")
@@ -207,6 +267,7 @@ class Panel(Shell):
 
     def save_config(self,*_):
         if '--self-test' in sys.argv:return
+        if self.config_write_blocked:return
         cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
                  entry_record=self.entry_record.isChecked(),
@@ -228,7 +289,12 @@ class Panel(Shell):
             for key in self.tasks.spec:
                 if key in self.buttons:cfg[key]=self.buttons[key].isChecked()
         cfg['quest_fight']=self.buttons['quest_fight'].isChecked()
-        self.cfgpath.write_text(json.dumps(cfg,indent=2),encoding='utf8')
+        try:
+            _atomic_write_text(self.cfgpath,json.dumps(cfg,indent=2))
+        except OSError as exc:
+            self.config_write_blocked=True
+            self.config_warning=f'配置保存失败（{exc}）；本次设置不会覆盖原文件。'
+            self.note(self.config_warning)
 
     def toggle_hotel(self):
         if self.entering or self.brewing:return
@@ -592,6 +658,8 @@ if __name__=='__main__':
             lock.unlock()
         sys.exit(0)
     win.show()
+    if win.config_warning and '--self-test' not in sys.argv and '--test' not in sys.argv:
+        QMessageBox.warning(win,"配置读取异常",win.config_warning)
     if '--daily' in sys.argv and '--test' not in sys.argv:
         QTimer.singleShot(2500,win.start_daily)
     for arg in sys.argv:

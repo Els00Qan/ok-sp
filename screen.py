@@ -56,6 +56,12 @@ class WindowGDI:
             if new is not None and np.any(first[::16,::16,:3]!=new[::16,::16,:3]):
                 self.validated=True
                 return new
+        # Static menus and tables are valid captures. Requiring a pixel change
+        # discarded the user's RenderFull backend whenever the scene paused.
+        if (first.shape[:2]==(self.window.height,self.window.width)
+                and np.max(first[::16,::16,:3])>=3):
+            self.validated=True
+            return first
         return None
 
     def close(self):
@@ -92,7 +98,9 @@ def read_only(h):
         return bool(h and not elevated(win32api.GetCurrentProcessId()) and
                     elevated(win32process.GetWindowThreadProcessId(h)[1]))
     except Exception:
-        return False
+        # An unknown privilege state is not permission to send input. Fail
+        # closed so an elevated game stays read-only until access can be checked.
+        return True
 
 class Capture:
     preferred='WGC'
