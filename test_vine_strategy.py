@@ -107,6 +107,13 @@ class QuickStrategy(TestCase):
         for extra in (dict(effects=('wind',)),dict(seen={'TB','JB','3B'})):
             self.assertEqual(self.decide(hand,strategy='flush',**extra).picks,(0,1,2,6,7))
 
+    def test_low_pace_flush_is_discarded_instead_of_wasting_a_play(self):
+        hand='2Y 3Y 4Y 5Y 7Y 9B 9R KG 6G'
+        top=best(hand.split(),Rules(discards=3))
+        self.assertEqual((top.name,top.score),('同族',426))
+        move=self.decide(hand,2200,plays=4,discards=3,strategy='smart')
+        self.assertEqual(move.name,'弃牌')
+
     def test_alliance_keeps_original_suit_bonuses_and_ranks(self):
         hand='AB KG QB JG TB 2R 5R 7Y'
         united=self.decide(hand,effects=('alliance','snow'))

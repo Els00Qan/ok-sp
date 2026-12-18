@@ -245,7 +245,7 @@ def store_offers(v,img):
         def read_button(words):
             label=''.join(t for t,u,w in sorted(words,key=lambda row:row[1])
                           if x+134<u<x+209 and abs(w-y-112)<10)
-            return re.fullmatch(r'([1-9])购买',label)
+            return re.fullmatch(r'值?(1[0-8]|[1-9])[|丨]?购买',label.replace(' ',''))
         m=read_button(tokens)
         if name and not m and any(t=='购买' and x+169<u<x+209 and abs(w-y-112)<10 for t,u,w in tokens):
             cut=gray[y+102:y+122,x+149:x+167]
@@ -276,6 +276,14 @@ def shop_slot_empty(v,img,x,y):
     if np.count_nonzero(img[y-10:y+10,x-48:x+32]>140)>=24:return False
     words=v.words(img,x-154,y-39,x-81,y-4,.70,4)
     return len(words)==1 and words[0][0] in ('暂无道具','曾无道具')
+
+
+def shop_refresh(v,img):
+    """Only click the reroll button when its 更换 caption is actually read."""
+    for scale in (2,3):
+        words=v.words(img,435,620,565,680,.78,scale)
+        if any('更换' in t.replace(' ','') for t,_,_ in words):return True
+    return False
 
 
 def levels(v,img):

@@ -1,4 +1,5 @@
 """One round set of 红藤秘弈 through the existing window-only input bridge."""
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
 from vine_vision import (counters,informants,levels,lifted,match,positions,preview,
-                         read_hand,quill_marks,shop_funds,shop_slot_empty,store_offers,stamps,table,
+                         read_hand,quill_marks,shop_funds,shop_slot_empty,shop_refresh,store_offers,stamps,table,
                          stamp_symbol,stamp_caption,stamp_cards)
 
 
@@ -62,10 +63,14 @@ class VinePlan:
 COST={'三位之冠':4,'同心拉格':3,'五月拉格':3,'烟熏拉格':3,'双料拉格':3,
       '承继之冠':4,'赋权':3,'血亲之冠':4,'生息':2,'节俭':5,'偶数至上':6,
       '趋光':2,'长风之冠':5,'同谋':4,'三花拉格':3,
-      '双射之冠':5,'饱和集':5,'首秀':5,'众者之冠':4,'流淌之冠':4,'四彩拉格':3,'琥珀拉格':3,'孤独拉格':3,
-      '穷途之冠':7,'镜中之冠':5,'偶合之冠':9,'节律之冠':5,'完美拉格':3,
+      '双射之冠':5,'饱和集':7,'首秀':5,'众者之冠':4,'流淌之冠':4,'四彩拉格':3,'琥珀拉格':3,'孤独拉格':3,
+      '穷途之冠':5,'镜中之冠':5,'偶合之冠':4,'节律之冠':5,'完美拉格':3,
       '储君之冠':5,'安可':6,'公信之冠':6,
-      '同盟':7,'挑剔':7,'同乐之冠':4,'金月之冠':8,'霜雪之冠':5,'血蔷之冠':5}
+      '同盟':7,'挑剔':7,'同乐之冠':4,'金月之冠':8,'霜雪之冠':5,'血蔷之冠':5,
+      '二进之冠':4,'苦修':10,'加冕':8,'辐射':3,'上流阶层':4,'孪生之冠':3,'双子之冠':3,
+      '最后一战':11,'顺与从':8,'跳跃':7,'奇数至上':10,'特权':4,'默契之冠':9,
+      '高等教育':5,'笼络':5,'偏爱之冠':7,'弃子之冠':3,'互斥集':3,'奇巧之冠':4,
+      '白银生长':6,'全成就者':10,'守财奴':6,'强盗':6,'蛰伏者':7,'亲与爱':99}
 # These shop effects commute. Track confirmed purchases even before we have
 # matching in-hand icons for the new informants.
 SHOP_EFFECTS={'同盟':'alliance','挑剔':'extra_draw','同乐之冠':'flush_mult',
@@ -73,8 +78,29 @@ SHOP_EFFECTS={'同盟':'alliance','挑剔':'extra_draw','同乐之冠':'flush_mu
               '储君之冠':'heir','安可':'encore','公信之冠':'trust',
               '穷途之冠':'spare','镜中之冠':'two_pair_mult','偶合之冠':'even_mult','节律之冠':'rhythm',
               '双射之冠':'pair_mult','饱和集':'five_mult','首秀':'debut','众者之冠':'triple_mult','流淌之冠':'run_mult'}
-SLOTS={'三位之冠','承继之冠','血亲之冠','节俭','偶数至上','长风之冠','同谋'}|set(SHOP_EFFECTS)
-SEALS={'生息','趋光','赋权'}
+SHOP_EFFECTS.update({'三位之冠':'crown','承继之冠':'chain','血亲之冠':'blood',
+                     '偶数至上':'even','节俭':'saving','同谋':'partners','长风之冠':'wind',
+                     '二进之冠':'two_in','加冕':'coronation','上流阶层':'elite',
+                     '孪生之冠':'twin','双子之冠':'pairs_plus','最后一战':'last_stand',
+                     '顺与从':'straight_x3','奇数至上':'odd','默契之冠':'rapport',
+                     '亲与爱':'love_flush','互斥集':'mutual','苦修':'kuxiu','辐射':'radiate',
+                     '跳跃':'jump','特权':'hand_limit','高等教育':'education','笼络':'networking',
+                     '偏爱之冠':'preferred','弃子之冠':'discard_child','奇巧之冠':'odd_chips',
+                     '白银生长':'income','全成就者':'achiever','守财奴':'miser','强盗':'robber',
+                     '蛰伏者':'dormant'})
+SLOTS=set(SHOP_EFFECTS)
+SEALS={'生息','趋光','赋权','升格','振翅','炼金','结晶','溢流','嬗变','衰变','献礼',
+       '威慑','机遇','取悦','矫饰','结品','熄迹'}
+
+# Current-version informant ratings. Unmodelled or economy-only cards are left
+# out until their effect is read reliably; buying them blind wastes slots.
+INFORMANT_WEIGHTS={'双射之冠':16,'节俭':14,'二进之冠':13,'加冕':13,'同盟':12,
+                   '穷途之冠':12,'孪生之冠':11,'饱和集':10,'同谋':10,'最后一战':10,
+                   '上流阶层':9,'同乐之冠':9,'双子之冠':8,'顺与从':8,'储君之冠':8,
+                   '默契之冠':8,'安可':7,'血亲之冠':7,'偶合之冠':7,'金月之冠':7,
+                   '霜雪之冠':7,'长风之冠':7,'血蔷之冠':7,'首秀':7,'三位之冠':7,
+                   '公信之冠':7,'偶数至上':6,'奇数至上':6,'众者之冠':6,'流淌之冠':6,
+                   '镜中之冠':6,'承继之冠':5,'节律之冠':5}
 
 
 ROUND_STAGES={
@@ -361,39 +387,56 @@ def bill(v,img,failed=False):
 LAGERS={'族中秘闻':'完美拉格','同族':'同心拉格','三二互证':'烟熏拉格','四家族':'四彩拉格',
         '连环':'五月拉格','三方':'三花拉格','双发':'双料拉格','成对':'琥珀拉格','散证':'孤独拉格'}
 CLASSIC_SHOP=('公信之冠','同谋','节俭','偶数至上','首秀','储君之冠','安可','双射之冠','流淌之冠','众者之冠','饱和集',
-                 '穷途之冠','偶合之冠','镜中之冠','节律之冠','长风之冠','血亲之冠','三位之冠','承继之冠',
-                 '同心拉格','五月拉格','烟熏拉格','双料拉格','三花拉格','赋权','生息','趋光',
-                 '琥珀拉格','四彩拉格','孤独拉格','完美拉格')
+               '穷途之冠','偶合之冠','镜中之冠','节律之冠','长风之冠','血亲之冠','三位之冠','承继之冠',
+               '同心拉格','五月拉格','烟熏拉格','双料拉格','三花拉格',
+               '琥珀拉格','四彩拉格','孤独拉格','完美拉格')
 
 
-def shop_order(strategy,played):
+def route_lagers(played):
+    """Only upgrade patterns the run actually plays; never collect every lager."""
+    main=[name for name,_ in played.most_common(2) if name in LAGERS and played[name]>=2]
+    if len(main)<2:
+        for name in ('同族','成对','双发'):
+            if name not in main:main.append(name)
+            if len(main)>=2:break
+    return tuple(LAGERS[name] for name in main if name in LAGERS)
+
+
+def shop_order(strategy,played,owned=()):
     if strategy=='classic':return CLASSIC_SHOP
-    common=[LAGERS[name] for name,_ in played.most_common(2) if name in LAGERS]
-    focus=['同盟','同乐之冠','血亲之冠','同心拉格']
-    scoring=['公信之冠','同谋','节俭','穷途之冠','储君之冠']
-    color=['金月之冠','长风之冠','霜雪之冠','血蔷之冠']
+    held=set(owned or ())
+    weights=dict(INFORMANT_WEIGHTS)
+    # Prefer a coherent pair or flush package once its core is owned.
+    if '双射之冠' in held:
+        weights.update({'双子之冠':13,'孪生之冠':13,'默契之冠':13,'二进之冠':13})
+    if '同盟' in held:
+        weights.update({'血亲之冠':12,'同乐之冠':12,'金月之冠':10,'霜雪之冠':10,
+                        '长风之冠':10,'血蔷之冠':10})
+    if '加冕' in held:weights['安可']=13
+    if '上流阶层' in held:weights['首秀']=11
+    priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
+    lagers=route_lagers(played)
     if strategy=='flush':
-        priority=focus+['挑剔','完美拉格']+scoring+color+common+['生息','趋光']
-    else:
-        priority=['同盟']+scoring+common+focus+['挑剔','烟熏拉格','完美拉格']+color
-    return tuple(dict.fromkeys(priority+list(CLASSIC_SHOP)))
+        lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
+    return tuple(dict.fromkeys(tuple(priority)+lagers))
 
 
 def shop_pick(v,img,bought,order=CLASSIC_SHOP):
     cash=shop_funds(v,img)
     if not cash:return None
     options=store_offers(v,img)
-    # Do not replace or sell an existing informant or refresh a store.
+    # Do not replace or sell an existing informant. Buy only the current
+    # version's high-value informants and on-route lagers from shop_order.
     for name in order:
         for title,cost,x,y in options:
             if title!=name or cost!=COST[name] or cash<cost or name in bought:continue
             if name in SLOTS|SEALS:
                 box=(148,136,289,173) if name in SLOTS else (1000,266,1162,307)
-                marker='知情者' if name in SLOTS else '火漆印章'
-                cap=5 if name in SLOTS else 2
-                text=''.join(t for t,_,_ in v.words(img,*box,.78,3))
-                if name in SLOTS and '偶合之冠' in bought and text.endswith('/6'):cap=6
-                if text not in [marker+str(j)+'/'+str(cap) for j in range(cap)]:continue
+                text=''.join(t for t,_,_ in v.words(img,*box,.78,3)).replace(' ','')
+                m=re.fullmatch(r'知情者(\d+)[/／](\d+)',text) if name in SLOTS else re.fullmatch(r'火漆印章(\d+)[/／](\d+)',text)
+                if not m:continue
+                have,cap=map(int,m.groups())
+                if not 0<=have<cap or not 1<=cap<=6:continue
             return name,x,y,cash
     return None
 
@@ -727,40 +770,62 @@ class Vine:
 
     def shop(self,img):
         if self.opt.shop:
-            order=shop_order(self.opt.strategy,self.played)
             purchased=set()
-            for _ in range(4):
-                offer=shop_pick(self.v,img,purchased|self.owned,order)
-                if not offer:break
-                name,x,y,cash=offer
-                current=self.sample()
-                if stage(gray(current))!='shop' or offer!=shop_pick(self.v,current,purchased|self.owned,order):
-                    self.report('桌边服务 · 商品或余额变化，跳过本轮剩余购买')
-                    break
-                expected=cash-COST[name]
-                self.report(f'桌边服务 · 购买{name} · 秘密线索 {cash} → {expected}')
-                self.click(x,y,.65)
-                observed=None
-                def updated(a,g):
-                    nonlocal observed
+            rerolls=0
+            for _ in range(7):
+                order=shop_order(self.opt.strategy,self.played,self.owned)
+                for _ in range(4):
+                    offer=shop_pick(self.v,img,purchased|self.owned,order)
+                    if not offer:break
+                    name,x,y,cash=offer
+                    current=self.sample()
+                    if stage(gray(current))!='shop' or offer!=shop_pick(self.v,current,purchased|self.owned,order):
+                        self.report('桌边服务 · 商品或余额变化，跳过本轮剩余购买')
+                        break
+                    expected=cash-COST[name]
+                    self.report(f'桌边服务 · 购买{name} · 秘密线索 {cash} → {expected}')
+                    self.click(x,y,.65)
+                    observed=None
+                    def updated(a,g):
+                        nonlocal observed
+                        if stage(g)!='shop':return
+                        observed=shop_funds(self.v,a)
+                        if observed==expected:return 'balance'
+                        if shop_slot_empty(self.v,a,x,y):return 'empty'
+                    try:
+                        result,img=self.wait(updated,'未核实桌边商品或余额',8)
+                    except FrameTimeout:
+                        amount='未读到' if observed is None else str(observed)
+                        self.report(f'桌边服务 · {name}未确认，余额{amount}，不补点，跳过本轮剩余购买')
+                        break
+                    purchased.add(name)
+                    if name in SLOTS:self.owned.add(name)
+                    if name not in SLOTS|SEALS:self.read_levels=True
+                    if name.endswith('拉格'):self.upgrades+=1
+                    if result=='empty':
+                        self.report(f'桌边服务 · {name}所在商品位已空，余额未核实，跳过本轮剩余购买')
+                        break
+                    self.report(f'桌边服务 · 已核实{name}扣款，剩余 {expected} 条秘密线索')
+                # Early shops with a large unspent clue balance can search for
+                # an actually useful informant instead of buying irrelevant lagers.
+                if rerolls>=3 or getattr(self,'round',0)>3:break
+                if not shop_refresh(self.v,img):break
+                cash=shop_funds(self.v,img)
+                if cash is None or cash<23:break
+                self.report(f'桌边服务 · 更换商品 · 秘密线索 {cash}')
+                self.click(499,645,.8)
+                def refreshed(a,g):
                     if stage(g)!='shop':return
-                    observed=shop_funds(self.v,a)
-                    if observed==expected:return 'balance'
-                    if shop_slot_empty(self.v,a,x,y):return 'empty'
+                    now=shop_funds(self.v,a)
+                    if now is not None and now!=cash:return now
                 try:
-                    result,img=self.wait(updated,'未核实桌边商品或余额',8)
+                    after,img=self.wait(refreshed,'更换商品未确认，继续当前商店',5)
                 except FrameTimeout:
-                    amount='未读到' if observed is None else str(observed)
-                    self.report(f'桌边服务 · {name}未确认，余额{amount}，不补点，跳过本轮剩余购买')
+                    self.report('桌边服务 · 更换商品未确认，按当前商品继续')
                     break
-                purchased.add(name)
-                if name in SLOTS:self.owned.add(name)
-                if name not in SLOTS|SEALS:self.read_levels=True
-                if name.endswith('拉格'):self.upgrades+=1
-                if result=='empty':
-                    self.report(f'桌边服务 · {name}所在商品位已空，余额未核实，跳过本轮剩余购买')
-                    break
-                self.report(f'桌边服务 · 已核实{name}扣款，剩余 {expected} 条秘密线索')
+                rerolls+=1
+                purchased=set()
+                self.report(f'桌边服务 · 已更换商品 · 秘密线索 {cash} → {after}')
         # Only the recognized shop has a Next button. If the game has moved
         # on, give control back to the round loop without another click.
         def destination(a,g):
@@ -815,13 +880,20 @@ class Vine:
         # Slot-specific marks never carry over to a different deal.
         self.marks={k:v for k,v in self.marks.items() if isinstance(k,str) and cards.count(k)<2}
         self.marks.update(quill_marks(g,cards))
-        effects=list(order)
-        for title,key in SHOP_EFFECTS.items():
-            if title in self.owned and key not in effects:
-                if 'unknown' in effects:effects[effects.index('unknown')]=key
-                elif len(effects)<5+int('偶合之冠' in self.owned):effects.append(key)
+        owned_keys=[key for title,key in SHOP_EFFECTS.items() if title in self.owned]
+        if owned_keys and len(owned_keys)>=len(order):
+            # Current-version informants have icons we do not template yet.
+            # Once bought this run, their names are the reliable source of truth.
+            effects=owned_keys[:6]
+        else:
+            effects=list(order)
+            for key in owned_keys:
+                if key not in effects:
+                    if 'unknown' in effects:effects[effects.index('unknown')]=key
+                    elif len(effects)<6:effects.append(key)
         rules=Rules(self.levels,tuple(effects),discards,self.marks,
-                    rhythm_runs=self.rhythm_runs,upgrades=self.upgrades)
+                    rhythm_runs=self.rhythm_runs,upgrades=self.upgrades,
+                    last_play=plays==1)
         seals=stamps(g)
         available=seals.keys()-self.skipped_seals
         self.seen.update(cards)

@@ -30,25 +30,32 @@ class Rules:
     marks:dict=field(default_factory=dict)
     rhythm_runs:int=0
     upgrades:int=0
+    last_play:bool=False
 
     def score(self,name,hand,slots=()):
         chips,mult=self.levels.get(name,BASE[name])
         for j,c in enumerate(hand):
             mark=self.marks.get(slots[j],self.marks.get(c)) if slots else self.marks.get(c)
+            face=c[0] in 'JQK'
             repeat=(('even' in self.informants and c[0] in '2468T') or
+                    ('odd' in self.informants and c[0] in 'A9753') or
                     ('encore' in self.informants and c[0] in 'JQK'))
             for _ in range(1+int(repeat)):
                 chips+=POINTS[c[0]]
                 if SUIT_BONUS[c[1]] in self.informants:mult+=3
                 if 'even_mult' in self.informants and c[0] in '2468T':mult+=4
-                if 'debut' in self.informants and c[0] in 'JQK':mult+=6
+                if 'debut' in self.informants and face:mult+=6
+                if 'elite' in self.informants and face:chips+=30
+                if 'coronation' in self.informants and c[0] in 'KQ':mult*=2
                 if mark=='quill':mult+=4
                 if mark=='gift':mult*=2
             # 储君之冠 counts unmarked cards, not each extra scoring trigger.
             if 'heir' in self.informants and not mark:
                 chips+=3
                 mult+=2
-        # Slots can be moved. Apply effects in the order seen on screen.
+        # Slots can be moved. Additive and multiplicative effects are kept
+        # separate so a different slot order cannot change the estimate.
+        extra=1.0
         for effect in self.informants:
             if effect=='crown' and name in ('三方','三二互证','四家族'):chips+=80
             elif effect=='chain' and name in ('连环','族中秘闻'):chips+=60
@@ -68,7 +75,15 @@ class Rules:
                 mult+=2*(len(BASE)+self.upgrades)
             elif effect=='saving':chips+=25*self.discards
             elif effect=='partners':mult+=3*len(self.informants)
-        return chips*mult
+            elif effect=='love_flush' and name in ('同族','族中秘闻'):extra*=2
+            elif effect=='straight_x3' and name in ('连环','族中秘闻'):extra*=3
+            elif effect=='last_stand' and self.last_play:extra*=3
+            elif effect=='twin' and name in ('成对','双发','三方','三二互证','四家族'):chips+=50
+            elif effect=='pairs_plus' and name in ('成对','双发','三方','三二互证','四家族'):mult+=8
+            elif effect=='rapport' and name in ('双发','三二互证'):chips+=60
+            elif effect=='two_in' and len(hand)==2:mult+=15
+            elif effect=='mutual' and len(hand)>=2 and len({c[0] for c in hand})==len(hand):chips+=60
+        return int(chips*mult*extra)
 
 
 @dataclass(frozen=True)
@@ -347,9 +362,16 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
     draws=_flush_draws(cards,rules,seen)
     strong=top.name in ('族中秘闻','四家族','三二互证','同族','连环')
     if plays>1:
-        if strong:return replace(top,reason='已有高分牌型')
+        goal=needed/plays
+        # 三二互证/四家族/族中秘闻 are rare enough to keep. A low 同族 or
+        # 连环 below the required pace is better converted with the remaining
+        # discards instead of burning a play on it.
+        top_tier=top.name in ('族中秘闻','四家族','三二互证')
+        if top_tier or (strong and (top.score>=goal*.85 or
+                                    (discards==2 and 'spare' in rules.informants and top.score>=goal*.55))):
+            return replace(top,reason='已有高分牌型')
         # Keep the last redraw for a difficult finish. Avoid breaking spare's +15.
-        if discards==2 and 'spare' in rules.informants:
+        if discards==2 and 'spare' in rules.informants and top.score>=goal*.55:
             return replace(top,reason='保留弃牌次数，先拿分')
         # Saving the final redraw only helps when repeating the current best
         # hand can still reach the target. If even that is short, spend the
@@ -359,7 +381,7 @@ def _quick(cards,rules,moves,needed,plays,discards,seen,strategy):
         if draws and (strategy=='flush' or len(draws[0].picks)==len(cards)-4
                       or top.name=='散证' or top.score<=180):
             return draws[0]
-        if not draws and (strategy=='flush' or top.name!='散证'):
+        if not draws and (strategy=='flush' or top.name!='散证') and top.score>=goal*.85:
             return replace(top,reason='同色不足，先拿分')
     if strategy=='flush' and draws and discards>1 and not strong:return draws[0]
     return _forecast(cards,rules,moves,needed,plays,discards,seen,draws)
