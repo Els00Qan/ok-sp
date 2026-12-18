@@ -1204,3 +1204,13 @@ class Takeover(TestCase):
         with patch('vine.read_hand',return_value=tuple('ABCDEFGH')):
             with self.assertRaises(core.BotError):b.run()
         self.assertEqual(b.clicks,[(x+36,557)])
+
+
+class TableRecognitionTests(TestCase):
+    def test_suit_sorted_table_is_recognized_without_wax_template(self):
+        # In suit sort the 点数 label becomes 花色; at lower quality the
+        # translucent 火漆印章 template can also drop below its threshold.
+        self.assertEqual(stage(gray(screen('table_suit','hand8','empty'))),'table')
+
+    def test_old_rank_sorted_table_still_recognized(self):
+        self.assertEqual(stage(gray(screen('table','wax','hand8','empty'))),'table')
