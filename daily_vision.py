@@ -89,7 +89,12 @@ def has(g,key,q=.77,box=None):
     return visible(g,key,q,box,T)
 
 def world_key(g,key):
-    return has(g,key,.70) or visible(g,key,.87,bank=_KEYCAPS)
+    # After Esc from the battle-settings tabs the upper shortcut bar folds
+    # away and the bottom-right Tab keycap measures about 0.80 on real
+    # screenshots. The other two keycaps still score much higher; 0.78 keeps
+    # a clear margin over non-world captures (next best was about 0.42).
+    threshold=.78 if key=='mini_tab' else .87
+    return has(g,key,.70) or visible(g,key,threshold,bank=_KEYCAPS)
 
 def locate(g,key,box,q=.73):
     x,y,r,b=box

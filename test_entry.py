@@ -106,6 +106,33 @@ class TestEntry(unittest.TestCase):
         with patch('entry.reward_label',return_value=((650,600),.92)):
             self.assertEqual(entry.recognize(img,False,reader).kind,'reward')
 
+    def test_folded_world_tab_keycap_around_080_is_still_world(self):
+        import daily_vision as dv
+        from simple_combat import Setup
+        img=np.full((720,1280,3),233,np.uint8)
+        for k in ('mini_h','mini_alt'):
+            x,y=dv.T['xy_'+k]
+            t=dv.T[k]
+            img[y:y+t.shape[0],x:x+t.shape[1]]=t[:,:,None]
+        kt=dv._KEYCAPS['mini_tab']
+        kx,ky=map(int,dv._KEYCAPS['xy_mini_tab'])
+        h,w=kt.shape
+        # The real folded-HUD screenshot measured about 0.81 for Tab. Reproduce
+        # that score: it must fail the old 0.87 cut yet still be recognized.
+        rng=np.random.default_rng(1)
+        noisy=np.clip(kt.astype(np.float32)+rng.normal(0,40,(h,w)),0,255).astype(np.uint8)
+        img[ky:ky+h,kx:kx+w]=noisy[:,:,None]
+        g=dv.gray(img)
+        self.assertFalse(dv.page(g))
+        self.assertFalse(dv.visible(g,'mini_tab',.87,bank=dv._KEYCAPS))
+        self.assertTrue(dv.visible(g,'mini_tab',.78,bank=dv._KEYCAPS))
+        self.assertTrue(dv.compact(img))
+        self.assertEqual(dv.navigation(img),'world')
+        reader=Mock()
+        reader.words.return_value=[]
+        self.assertEqual(entry.recognize(img,False,reader).kind,'world')
+        self.assertEqual(Setup().propose(img).action,'menu')
+
     def test_monthly_overlay(self):
         hint=[('点击空白处继续',640,632)]
         cue=Cue('reward',(640,632))
