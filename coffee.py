@@ -462,10 +462,12 @@ class Coffee(QObject):
                     if not resilience.should_retry(exc,self.stop):break
                     if not budget.fail(exc):
                         message=resilience.retry_exhausted_message('事务',budget.max_attempts,exc)
+                        logging.error('%s；同一位置连续 %d 次',message,budget.same_site)
                         self.event.emit(message)
                         break
                     if isinstance(exc,core.BotError):
-                        logging.warning("Coffee task error; retrying in 5s: %s",message)
+                        logging.warning("Coffee task error; retrying in 5s: %s",
+                                        resilience.failure_reason(exc))
                     else:
                         logging.exception("Coffee task error; retrying in 5s")
                     self.event.emit(resilience.retry_message(exc,'事务'))

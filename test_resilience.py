@@ -67,7 +67,7 @@ class RetryPolicy(TestCase):
         def task():
             calls.append(1)
             raise RuntimeError('游戏权限较高，请用管理员快捷方式重开助手')
-        with patch('resilience.logging.exception'):
+        with patch('resilience.logging.exception'), self.assertLogs(level='ERROR') as logs:
             with self.assertRaises(resilience.RetryExhausted) as ctx:
                 resilience.run_with_retry(task,stop=Stop(),label='事务',notify=notes.append)
         self.assertEqual(len(calls),5)
@@ -75,6 +75,21 @@ class RetryPolicy(TestCase):
         self.assertIn('连续重试 5 次仍失败',str(ctx.exception))
         self.assertEqual(notes[-1],resilience.retry_message(
             RuntimeError('游戏权限较高，请用管理员快捷方式重开助手'),'事务'))
+        self.assertTrue(any('请用管理员快捷方式重开助手' in line and 'test_resilience.py' in line
+                            for line in logs.output))
+
+    def test_failure_reason_and_site_are_logged(self):
+        def fail_here():
+            raise RuntimeError('权限不足')
+        try:
+            fail_here()
+        except Exception as exc:
+            msg=resilience.retry_exhausted_message('事务',5,exc)
+            self.assertIn('权限不足',msg)
+            self.assertIn('fail_here',msg)
+            self.assertIn('test_resilience.py',msg)
+            self.assertTrue(resilience.is_retry_exhausted_message(msg))
+            self.assertFalse(resilience.is_retry_exhausted_message('事务已停止'))
 
     def test_stop_event_cancels_the_wait(self):
         stop=threading.Event(); calls=[]
@@ -118,6 +133,26 @@ class EntryRetry(TestCase):
         self.assertEqual(waits,[5.0])
         self.assertEqual(finished,['OK'])
         self.assertTrue(any('5 秒后自动继续' in text for text in progress))
+
+    def test_entry_pauses_after_five_failures_with_reason_and_site(self):
+        from entry import Entry
+        class AlwaysFail(Entry):
+            def __init__(self):
+                super().__init__(); self.calls=0
+            def loop(self,path,folder):
+                self.calls+=1
+                raise RuntimeError('临时识别失败')
+        task=AlwaysFail(); finished=[]
+        task.finished.connect(finished.append)
+        with patch('entry.pythoncom.CoInitialize'),patch('entry.pythoncom.CoUninitialize'), \
+             patch('entry.resilience.wait_for_retry',return_value=True), \
+             patch('entry.resilience.logging.exception'),patch('entry.resilience.logging.error'):
+            task.run('',None)
+        self.assertEqual(task.calls,5)
+        self.assertEqual(len(finished),1)
+        self.assertIn('连续重试 5 次仍失败，已暂停',finished[0])
+        self.assertIn('临时识别失败',finished[0])
+        self.assertIn('test_resilience.py',finished[0])
 
 
 class CoffeeRetry(TestCase):

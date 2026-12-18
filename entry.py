@@ -458,7 +458,9 @@ class Entry(QObject):
             except (w.error,psutil.Error,PermissionError):
                 result='窗口已变化或权限不足，请核对游戏与助手的权限'
             except RuntimeError as exc:
-                result=str(exc)[:90]
+                text=str(exc)
+                # Keep the whole reason + failing location for retry pauses.
+                result=text[:240] if resilience.is_retry_exhausted_message(text) else text[:90]
             except Exception as exc:
                 result='进入游戏中止 · '+type(exc).__name__
         finally:

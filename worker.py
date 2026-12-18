@@ -139,6 +139,7 @@ class Worker(QObject):
                         self.live=False
                         self.preparing=False
                         msg=resilience.retry_exhausted_message('助手',self.retry_budget.max_attempts,e)
+                        logging.error('%s；同一位置连续 %d 次',msg,self.retry_budget.same_site)
                         self.event.emit(msg)
                         self.status.emit(msg)
                         self.halted.emit(msg)

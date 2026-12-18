@@ -26,11 +26,12 @@ from panel_kit import Shell
 import psutil
 from PySide6.QtCore import Qt,QTimer,Signal,QLockFile
 from PySide6.QtGui import QPixmap,QImage,QIcon
-from PySide6.QtWidgets import QApplication,QMessageBox
+from PySide6.QtWidgets import QApplication,QMessageBox,QSystemTrayIcon
 from qfluentwidgets import FluentIcon, Theme, setTheme
 import dashboard
 from update_ui import Updates
 from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
+import resilience
 
 
 class Panel(Shell):
@@ -392,6 +393,8 @@ class Panel(Shell):
         self.daily_exit.setChecked(False)
         self.sync()
         self.entry_note(text)
+        if resilience.is_retry_exhausted_message(text):
+            self.notify_paused(text)
         if self.daily.close_assistant and not self.daily.stop.is_set():
             self.close()
             return
@@ -542,6 +545,8 @@ class Panel(Shell):
         self.cafe_hint()
         self.sync()
         self.coffee_note(text)
+        if resilience.is_retry_exhausted_message(text):
+            self.notify_paused(text)
         self.vine_active=False
         self.racing=False
         if was_running:self.task_stopped(self.coffee.stop.is_set() or self.advice_only)
@@ -552,8 +557,35 @@ class Panel(Shell):
         if self.running:self.toggle()
         if hotel:self.hotel_status.setText(msg)
         self.status.setText(msg[:110])
-        self.note(msg[:65])
+        self.note(msg)
+        if resilience.is_retry_exhausted_message(msg):
+            self.notify_paused(msg)
         if was_running:self.task_stopped()
+
+    def bring_forward(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def notify_paused(self,msg):
+        """Five consecutive failures: flash taskbar, beep and show a tray notice."""
+        logging.error('任务重试后暂停：%s',msg)
+        try:
+            QApplication.alert(self,30000)
+            QApplication.beep()
+        except Exception:
+            logging.exception('任务栏提醒失败')
+        try:
+            if not hasattr(self,'tray'):
+                self.tray=QSystemTrayIcon(self.brand_icon or self.windowIcon(),self)
+                self.tray.setToolTip('OK-SP · 白银之城助手')
+                self.tray.messageClicked.connect(self.bring_forward)
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.tray.show()
+                self.tray.showMessage('OK-SP 任务已暂停',msg[:240],
+                                      QSystemTrayIcon.Warning,15000)
+        except Exception:
+            logging.exception('任务暂停托盘提醒失败')
 
     def keys(self):
         if self.updates.installing or (QApplication.activeModalWidget() and not self.updates.busy()):return
@@ -591,6 +623,9 @@ class Panel(Shell):
         self.worker.exit.set()
         self.worker.live=False
         self.worker.thread.join(3)
+        if getattr(self,'tray',None):
+            try:self.tray.hide()
+            except Exception:pass
         event.accept()
 
 def check_portable(app,win):
