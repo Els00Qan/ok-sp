@@ -130,18 +130,18 @@ class TestRoute(unittest.TestCase):
         self.assertIsNone(w.checked)
 
     def test_click_delay_and_duplicate_suppression(self):
-        # Normal clicks still honour click_ms; card actions use CARD_DELAY.
-        from hotel_route import CARD_DELAY
+        # Normal clicks still honour click_ms; card actions use their own delays.
+        from hotel_route import CARD_PICK_DELAY, CARD_F_DELAY
         g=draw()
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
         route=Route()
         # Card actions force the fixed delay regardless of click_ms.
         route.pending='card_pick'
         route.record('click',1.0)
-        self.assertAlmostEqual(route.until,1.0+CARD_DELAY)
+        self.assertAlmostEqual(route.until,1.0+CARD_PICK_DELAY)
         route.pending='card_f'
         route.record('F',2.0)
-        self.assertAlmostEqual(route.until,2.0+CARD_DELAY)
+        self.assertAlmostEqual(route.until,2.0+CARD_F_DELAY)
 
     def test_recast_wait_also_times_out(self):
         g=draw('recast','recast_hint')
@@ -152,7 +152,7 @@ class TestRoute(unittest.TestCase):
     def test_selected_card_clicks_then_f(self):
         # Each round is a centre click followed by F; no "confirm button lit"
         # wait any more. A round is spread over two propose() frames per action.
-        from hotel_route import CARD_POINT, CARD_DELAY
+        from hotel_route import CARD_POINT, CARD_PICK_DELAY
         g=draw()
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
         route=Route()
@@ -162,11 +162,12 @@ class TestRoute(unittest.TestCase):
         self.assertEqual((click.action,click.point),('click',pt))
         route.record('click',.3)
         self.assertEqual(route.card_action,'confirm')
-        # After CARD_DELAY the F fires (first frame confirms, second dispatches).
-        route.observe(img,g,'cards',2.4)
-        f=route.observe(img,g,'cards',2.5)
+        # After CARD_PICK_DELAY the F fires (first frame confirms, second dispatches).
+        f_at=.3+CARD_PICK_DELAY+.1
+        route.observe(img,g,'cards',f_at-.1)
+        f=route.observe(img,g,'cards',f_at)
         self.assertEqual((f.action,f.point),('F',pt))
-        route.record('F',2.5)
+        route.record('F',f_at)
         self.assertEqual(route.card_rounds,1)
         self.assertEqual(route.card_action,'')
 
