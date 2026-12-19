@@ -83,7 +83,7 @@ def story(top, bottom, mid, cfg, pending):
 
 def story_summary(words, cfg):
     """The summary page shown after a story skip: 剧情梗概 + 继续观看/跳过剧情."""
-    if not cfg.get('skip'):return None
+    if not (cfg.get('skip') or cfg.get('talk')):return None
     if any(re.search("支付|购买|消耗|解锁|充值|兑换|花费", t) for t,_,_ in words):
         return None
     title=[(x,y) for t,x,y in words if t.startswith('剧情梗概')]
@@ -126,25 +126,36 @@ class Vision:
         world = match(g[90:190,1710:1850],"hud")[0]>.77 and match(g[90:190,2340:2540],"esc")[0]>.77
         if world:return Seen("探索中")
         if not (cfg['skip'] or cfg['talk']):return Seen("等待探索界面")
-        if pending and cfg['skip']:
+        if pending and (cfg['skip'] or cfg['talk']):
             target=story_summary(self.words(a,380,250,2220,1240,scale=.65),cfg)
             if target:return Seen("剧情梗概 · 跳过剧情","skip",target)
             return story([],[],self.words(a,500,390,2060,1110,scale=.75),cfg,True)
         arrows,(sx,sy)=match(g[30:180,2360:2540],"arrows")
         pause,_=match(g[30:180,2230:2370],"pause")
         tip,(tx,ty)=match(g[1250:1400,1210:1350],"tip")
-        arrow_point=locate(g,ANCHORS['arrows'],(2360,30,2540,180),.81) if arrows>.81 else None
-        if arrow_point or (arrows>.81 and (pause>.78 or tip>.79)):
+        # The fast-forward/skip control is the double arrow at the top right.
+        # Do not require the unrelated "..." tip alongside it: real dialogue
+        # frames can have a ~0.99 arrow with tip only ~0.5. For a weaker arrow,
+        # the adjacent pause button is enough corroboration; only clear
+        # matches are used as click points.
+        arrow_ok=arrows>=.68 or (arrows>=.55 and pause>=.65)
+        arrow_point=locate(g,ANCHORS['arrows'],(2360,30,2540,180),.64) if arrow_ok else None
+        if arrow_ok and arrow_point is None:
+            h,w=ANCHORS['arrows'].shape
+            arrow_point=(2360+sx+w//2,30+sy+h//2)
+        if arrow_point:
             if cfg["skip"]:
-                return Seen("跳过剧情","skip",arrow_point or (2390+sx,54+sy))
-            if cfg["talk"] and tip>.79:
-                return Seen("推进对话","next",(1228+tx,1270+ty))
+                return Seen("跳过剧情","skip",arrow_point)
+            if cfg["talk"]:
+                # Follow the same confirmation/summary flow as 跳过剧情;
+                # let 推进对话 drive the top-right fast-forward control too.
+                return Seen("推进对话 · 跳过剧情","skip",arrow_point)
             return Seen("剧情播放中")
         if pause>.78 and tip>.79 and cfg['talk']:
             return Seen("推进对话","next",(1228+tx,1270+ty))
         top=self.words(a,0,0,860,235,scale=.8)+self.words(a,1630,0,2560,235,scale=.8)
         first=story(top,[],[],cfg,False)
-        if not first.action and first.label=="等待剧情控件" and cfg['skip']:
+        if not first.action and first.label=="等待剧情控件" and (cfg['skip'] or cfg['talk']):
             # A summary page has no top-right arrows or top skip text; its
             # title and buttons are lower in the frame.
             target=story_summary(self.words(a,380,250,2220,1240,scale=.65),cfg)

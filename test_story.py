@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from actions import DEFAULTS
+import vision
 from vision import ANCHORS, Vision, Seen, story_summary
 from worker import Worker
 
@@ -42,6 +43,70 @@ class StorySkip(unittest.TestCase):
         v=Vision.__new__(Vision)
         v.words=Mock(return_value=[('剧情梗概',1280,620),('继续观看',890,1125),('跳过剧情',1670,1125)])
         seen=v.scan(story_frame(),dict(DEFAULTS,skip=True,talk=False),pending=True)
+        self.assertEqual((seen.action,seen.point),('skip',(1670,1125)))
+
+
+class FastForwardTalk(unittest.TestCase):
+    """推进对话 uses the top-right fast-forward arrow and confirms its skip prompt."""
+
+    def arrow_frame(self):
+        frame=story_frame()
+        arrow=ANCHORS['arrows']
+        h,w=arrow.shape
+        x,y=2428,80
+        frame[y:y+h,x:x+w]=arrow[:,:,None]
+        return frame,(x+w//2,y+h//2)
+
+    def test_talk_clicks_top_right_arrow_without_requiring_tip(self):
+        frame,point=self.arrow_frame()
+        v=Vision.__new__(Vision)
+        v.words=Mock(return_value=[])
+        seen=v.scan(frame,dict(DEFAULTS,talk=True,skip=False))
+        self.assertEqual((seen.action,seen.point),('skip',point))
+        self.assertIn('推进对话',seen.label)
+
+    def test_weaker_arrow_is_enough_when_pause_icon_corroborates(self):
+        frame,point=self.arrow_frame()
+        real=vision.match
+        def weak(g,k):
+            score,pos=real(g,k)
+            if k=='arrows':return .64,pos
+            if k=='pause':return .74,pos
+            return score,pos
+        v=Vision.__new__(Vision)
+        v.words=Mock(return_value=[])
+        with patch('vision.match',side_effect=weak):
+            seen=v.scan(frame,dict(DEFAULTS,talk=True,skip=False))
+        self.assertEqual((seen.action,seen.point),('skip',point))
+        self.assertIn('推进对话',seen.label)
+
+    def test_weak_arrow_without_corroboration_does_not_click(self):
+        frame,point=self.arrow_frame()
+        real=vision.match
+        def weak(g,k):
+            score,pos=real(g,k)
+            if k=='arrows':return .64,pos
+            if k=='pause':return .40,pos
+            return score,pos
+        v=Vision.__new__(Vision)
+        v.words=Mock(return_value=[])
+        with patch('vision.match',side_effect=weak):
+            seen=v.scan(frame,dict(DEFAULTS,talk=True,skip=False))
+        self.assertNotEqual(seen.action,'skip')
+
+    def test_talk_arrow_can_confirm_and_finish_summary(self):
+        summary=[('剧情梗概',1280,620),('继续观看',890,1125),('跳过剧情',1670,1125)]
+        v=Vision.__new__(Vision)
+        v.words=Mock(return_value=[('是否跳过当前剧情',1200,600),('取消',1000,900),('确定',1500,900)])
+        seen=v.scan(story_frame(),dict(DEFAULTS,talk=True,skip=False),pending=True)
+        self.assertEqual((seen.action,seen.point),('confirm',(1500,900)))
+
+        def words(img,x,y,r,b,*a,**k):
+            return summary if (x,y)==(380,250) else []
+        v.words=Mock(side_effect=words)
+        seen=v.scan(story_frame(),dict(DEFAULTS,talk=True,skip=False),pending=True)
+        self.assertEqual((seen.action,seen.point),('skip',(1670,1125)))
+        seen=v.scan(story_frame(),dict(DEFAULTS,talk=True,skip=False))
         self.assertEqual((seen.action,seen.point),('skip',(1670,1125)))
 
 

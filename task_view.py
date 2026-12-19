@@ -21,7 +21,7 @@ TASKS = {
     'coffee': Task('咖啡工坊', '日常与峰值营业，可从导航、制作或结算页接手', Icon.CAFE, 'manual'),
     'race': Task('皇家骑术竞技赛（暂未实现）', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),
     'auto_combat': Task('自动战斗', '简化模式进攻，跟随「后台运行」设置', Icon.GAME, 'trigger', 'battle'),
-    'talk': Task('推进对话', '自动推进单句对话，遇到分支时等待', Icon.CHAT, 'trigger'),
+    'talk': Task('推进对话', '点击右上角快进按钮推进对话，遇到分支时等待', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
     'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'manual', 'battle'),
 }
