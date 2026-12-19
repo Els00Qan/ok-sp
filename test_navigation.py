@@ -241,3 +241,10 @@ class Navigation(unittest.TestCase):
         self.assertTrue(p.running)
         self.assertFalse(p.worker.cfg['hotel'])
         p.start.click()
+
+    def test_skip_story_owns_the_former_dialogue_task(self):
+        p=self.p
+        self.assertEqual(p.tasks.spec['talk'].name,'跳过剧情')
+        self.assertIn('talk',p.buttons)
+        self.assertNotIn('skip',p.buttons)
+        self.assertTrue(p.buttons['talk'].isChecked())

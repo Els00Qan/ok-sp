@@ -15,6 +15,18 @@ DEFAULTS=dict(background=True, talk=True, skip=False,
               quest=False, navigate=True, quest_fight=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100,
               cursor_sync=True)
+
+
+def normalize_story_settings(cfg):
+    """Merge the old separate 跳过剧情 sub-switch into the renamed talk task.
+
+    The task formerly called 推进对话 now means 跳过剧情 and owns all of its
+    paths.  A legacy config with talk off + skip on must stay enabled; the
+    hidden skip key must not keep overriding a user who turns the new switch off.
+    """
+    if cfg.get('skip') and not cfg.get('talk',True):cfg['talk']=True
+    cfg['skip']=False
+    return cfg
 class Gate:
     def __init__(self):
         self.last=None

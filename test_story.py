@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from actions import DEFAULTS
+from actions import DEFAULTS, normalize_story_settings
 import vision
 from vision import ANCHORS, Vision, Seen, story_summary
 from worker import Worker
@@ -47,7 +47,7 @@ class StorySkip(unittest.TestCase):
 
 
 class FastForwardTalk(unittest.TestCase):
-    """推进对话 uses the top-right fast-forward arrow and confirms its skip prompt."""
+    """跳过剧情 uses the top-right fast-forward arrow and confirms its skip prompt."""
 
     def arrow_frame(self):
         frame=story_frame()
@@ -63,7 +63,7 @@ class FastForwardTalk(unittest.TestCase):
         v.words=Mock(return_value=[])
         seen=v.scan(frame,dict(DEFAULTS,talk=True,skip=False))
         self.assertEqual((seen.action,seen.point),('skip',point))
-        self.assertIn('推进对话',seen.label)
+        self.assertIn('跳过剧情',seen.label)
 
     def test_weaker_arrow_is_enough_when_pause_icon_corroborates(self):
         frame,point=self.arrow_frame()
@@ -78,7 +78,7 @@ class FastForwardTalk(unittest.TestCase):
         with patch('vision.match',side_effect=weak):
             seen=v.scan(frame,dict(DEFAULTS,talk=True,skip=False))
         self.assertEqual((seen.action,seen.point),('skip',point))
-        self.assertIn('推进对话',seen.label)
+        self.assertIn('跳过剧情',seen.label)
 
     def test_weak_arrow_without_corroboration_does_not_click(self):
         frame,point=self.arrow_frame()
@@ -108,6 +108,21 @@ class FastForwardTalk(unittest.TestCase):
         self.assertEqual((seen.action,seen.point),('skip',(1670,1125)))
         seen=v.scan(story_frame(),dict(DEFAULTS,talk=True,skip=False))
         self.assertEqual((seen.action,seen.point),('skip',(1670,1125)))
+
+    def test_talk_alone_clicks_a_top_skip_label_too(self):
+        from vision import story
+        cfg=dict(DEFAULTS,talk=True,skip=False)
+        seen=story([('跳过剧情',100,100)],[],[],cfg,False)
+        self.assertEqual((seen.action,seen.label),('skip','跳过剧情'))
+
+    def test_legacy_skip_switch_merges_into_new_story_task(self):
+        for before,after in [
+            ({'talk':False,'skip':True},{'talk':True,'skip':False}),
+            ({'talk':True,'skip':True},{'talk':True,'skip':False}),
+            ({'talk':False,'skip':False},{'talk':False,'skip':False}),
+            ({'talk':True,'skip':False},{'talk':True,'skip':False})]:
+            cfg=dict(before)
+            self.assertEqual(normalize_story_settings(cfg),after)
 
 
 class SetupDeferral(unittest.TestCase):

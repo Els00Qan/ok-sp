@@ -11,7 +11,7 @@ for directory in (CONFIG,LOGS,RUNTIME):
 if sys.stdout is None or PACKAGED:
     sys.stdout=sys.stderr=open(LOGS/'assistant.log',"a",encoding="utf-8",buffering=1)
 from screen import w, is_game, locate, read_only
-from actions import down, DEFAULTS
+from actions import down, DEFAULTS, normalize_story_settings
 from worker import Worker
 from coffee import Coffee
 from daily import Daily
@@ -104,6 +104,7 @@ class Panel(Shell):
                 # Preserve an explicit opt-out when consolidating older reward choices.
                 cfg['daily_rewards']=all(data.get(k,True) is True for k in ('daily_stages','daily_gifts','daily_pass'))
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
+        normalize_story_settings(cfg)
         launcher_ui.load_preferences(self,cfg,legacy)
         dashboard.setup(self,cfg)
         from window_panel import WindowPanel,configure

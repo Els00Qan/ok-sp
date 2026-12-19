@@ -68,12 +68,12 @@ def story(top, bottom, mid, cfg, pending):
             return Seen("确认跳过剧情","confirm",yes[0])
         return Seen("等待跳过提示")
     skip = [(x,y) for t,x,y in top if t in ("跳过","跳过剧情","跳过动画","跳过对话","跳过Esc","Esc跳过")]
-    if cfg['skip'] and len(skip)==1:
+    if (cfg['skip'] or cfg['talk']) and len(skip)==1:
         return Seen("跳过剧情","skip",skip[0])
     dialogue = any(t in ("自动","自动播放","对话记录","历史对话","回顾","对话回顾","对话历史","自动对话") for t,_,_ in top)
     cont = [(x,y) for t,x,y in bottom if t in ("继续对话","点击继续","点击屏幕继续","点击空白处继续","下一句","点击推进")]
     if cfg['talk'] and (dialogue or skip) and cont:
-        return Seen("推进对话","next",cont[0])
+        return Seen("推进剧情","next",cont[0])
     if cfg['talk'] and dialogue and any(len(t)>=4 and y>1050 for t,x,y in bottom):
         if any(len(t)>=2 and x>1440 for t,x,y in mid):
             return Seen("可能有选项，等待手动选择")
@@ -144,15 +144,11 @@ class Vision:
             h,w=ANCHORS['arrows'].shape
             arrow_point=(2360+sx+w//2,30+sy+h//2)
         if arrow_point:
-            if cfg["skip"]:
+            if cfg["skip"] or cfg["talk"]:
                 return Seen("跳过剧情","skip",arrow_point)
-            if cfg["talk"]:
-                # Follow the same confirmation/summary flow as 跳过剧情;
-                # let 推进对话 drive the top-right fast-forward control too.
-                return Seen("推进对话 · 跳过剧情","skip",arrow_point)
             return Seen("剧情播放中")
         if pause>.78 and tip>.79 and cfg['talk']:
-            return Seen("推进对话","next",(1228+tx,1270+ty))
+            return Seen("推进剧情","next",(1228+tx,1270+ty))
         top=self.words(a,0,0,860,235,scale=.8)+self.words(a,1630,0,2560,235,scale=.8)
         first=story(top,[],[],cfg,False)
         if not first.action and first.label=="等待剧情控件" and (cfg['skip'] or cfg['talk']):
