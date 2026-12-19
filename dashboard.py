@@ -297,10 +297,10 @@ def manual_pages(p,cfg):
     field(box,'自动进入牌桌','从大世界打开城中动向，经万能事务传送，走近牌桌后按 F。',p.vine_enter)
     p.vine_enter.checkedChanged.connect(p.save_config)
     p.vine_mode=ComboBox()
-    p.vine_mode.addItem('重复当前关卡',userData='repeat')
+    p.vine_mode.addItem('当前角色 · 当前默认关卡',userData='repeat')
     p.vine_mode.addItem('逐关挑战 · 自动换角色',userData='advance')
     p.vine_mode.setFixedWidth(204)
-    field(box,'挑战模式','可中途接手。逐关挑战自动往下一难度继续，当前角色 3/3 后自动切下一个角色。',p.vine_mode)
+    field(box,'挑战模式','可中途接手。当前角色 · 当前默认关卡：每局进入当前角色游戏默认选中的关卡，不自动换角色；逐关挑战自动往下一难度继续，当前角色 3/3 后自动切下一个角色。',p.vine_mode)
     p.vine_strategy=ComboBox()
     for strategy,title in STRATEGIES.items():
         p.vine_strategy.addItem(title,userData=strategy)

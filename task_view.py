@@ -16,7 +16,7 @@ class Task:
 
 
 TASKS = {
-    'vine': Task('红藤秘弈', '自动进桌或中途接手，重复本关或逐关挑战', Icon.LIBRARY, 'manual'),
+    'vine': Task('红藤秘弈', '自动进桌或中途接手，进入当前角色默认关卡或逐关挑战', Icon.LIBRARY, 'manual'),
     'daily': Task('每日任务', '可从登录、月卡、历练、派遣或奖励页接手', Icon.CALENDAR, 'manual'),
     'coffee': Task('咖啡工坊', '日常与峰值营业，可从导航、制作或结算页接手', Icon.CAFE, 'manual'),
     'race': Task('皇家骑术竞技赛（暂未实现）', '选择赛道，使用当前骑手完成两圈', Icon.FLAG, 'manual'),

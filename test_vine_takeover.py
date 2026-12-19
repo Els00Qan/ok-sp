@@ -976,9 +976,10 @@ class Takeover(TestCase):
 
     def test_receipt_does_not_count_or_claim(self):
         for receipt in (self.paid,screen('success','retry','leave')):
-            b=Run(receipt,screen('begin','foe'),self.loss)
+            b=Run(receipt,self.choice_page(),screen('begin','foe'),self.loss)
             b.run()
-            self.assertEqual((b.started,b.done,b.spent,b.clicks),(1,0,0,[(810,659),(640,646)]))
+            self.assertEqual((b.started,b.done,b.spent,b.clicks),
+                             (1,0,0,[(467,659),(1118,660),(640,646)]))
 
     def test_previous_loss_receipt_respects_retry(self):
         receipt=screen('loss','received','retry','leave')
@@ -1006,15 +1007,16 @@ class Takeover(TestCase):
 
     finish_words=[('回合12/12',298,385),('结算',466,646),('红藤尽头',813,646)]
 
-    def test_final_choice_settles_once_then_retries_only_remaining_rounds(self):
+    def test_final_choice_settles_once_then_enters_default_for_remaining_rounds(self):
         stats=screen('success','win_info','loss_continue')
         a=self.final_choice()
         self.assertEqual(stage(gray(a)),'final_choice')
-        b=Run(a,stats,self.claim,self.paid,screen('begin','foe'),self.loss,rounds=2)
+        b=Run(a,stats,self.claim,self.paid,self.choice_page(active=5,cleared=5),
+              screen('begin','foe'),self.loss,rounds=2)
         b.v.words.return_value=self.finish_words
         b.run()
         self.assertEqual((b.started,b.done,b.spent),(2,1,0))
-        self.assertEqual(b.clicks,[(466,646),(640,666),(468,659),(810,659),(640,646)])
+        self.assertEqual(b.clicks,[(466,646),(640,666),(468,659),(467,659),(1118,660),(640,646)])
         self.assertTrue(delayed_click_check(a,a,(1626,1292))[0])
         self.assertTrue(delayed_click_check(a,self.claim,(932,1292))[0])
 
@@ -1057,6 +1059,24 @@ class Takeover(TestCase):
             self.assertEqual((b.started,b.done,b.spent),(2,1,0))
             self.assertEqual(b.clicks,[(466,646)]+([(106,488)] if advance else [])+
                              [(1118,660),(640,646)])
+
+    def test_default_mode_refreshes_old_selection_through_role_page(self):
+        start=self.choice_page(cleared=5,active=4)
+        paste(start,BANK['level_back'][:,:,None],*BANK['xy_level_back'])
+        hero=screen('hero','role_heading','role_next','challenge','role_2','role_3','role_4')
+        default=self.choice_page(cleared=5,active=5)
+        b=Run(self.paid,start,hero,default,screen('begin','foe'),self.loss)
+        b.run()
+        self.assertEqual((b.started,b.done,b.spent),(1,0,0))
+        self.assertEqual(b.clicks,[(467,659),(1230,40),(1107,632),(1118,660),(640,646)])
+
+    def test_default_mode_initial_entry_uses_role_default(self):
+        hero=screen('hero','role_heading','role_next','challenge','role_2','role_3','role_4')
+        default=self.choice_page(cleared=5,active=5)
+        b=Run(hero,default,screen('begin','foe'),self.loss)
+        b.run()
+        self.assertEqual((b.started,b.done,b.spent),(1,0,0))
+        self.assertEqual(b.clicks,[(1107,632),(1118,660),(640,646)])
 
     def test_final_choice_never_starts_a_locked_or_unverified_next_level(self):
         for count in (4,5):
@@ -1130,7 +1150,7 @@ class Takeover(TestCase):
     def test_no_reentry_into_settlement_after_retry(self):
         b=Run(self.paid,self.claim)
         with self.assertRaises(core.BotError):b.run()
-        self.assertEqual((b.spent,b.clicks),(0,[(810,659)]))
+        self.assertEqual((b.spent,b.clicks),(0,[(467,659)]))
 
     def test_initial_skip_requires_background_and_unambiguous_prompt(self):
         words=[('是否放弃本局奖励',640,340),('确认',780,490)]
@@ -1205,7 +1225,8 @@ class Takeover(TestCase):
     def test_zero_paid_spends_across_win_and_loss_then_pauses(self):
         lost_paid=screen('loss','received','retry','leave')
         table=screen('table','wax','hand8','play')
-        b=Run(self.claim,self.paid,table,self.lost_options,lost_paid,rounds=0,claim=True,budget=5)
+        b=Run(self.claim,self.paid,self.choice_page(active=5,cleared=5),table,
+              self.lost_options,lost_paid,rounds=0,claim=True,budget=5)
         def play(img):
             b.round+=1
             b.click(1,1)
@@ -1219,7 +1240,7 @@ class Takeover(TestCase):
         self.assertIn('剩余 2 点，不足 5 点，已暂停',result)
         self.assertIn('消耗 15 点',result)
         self.assertEqual((b.started,b.done,b.spent),(2,1,15))
-        self.assertEqual(b.clicks,[(808,659),(810,659),(1,1),(872,659)])
+        self.assertEqual(b.clicks,[(808,659),(467,659),(1118,660),(1,1),(872,659)])
 
     def test_zero_paid_last_share_stays_at_receipt(self):
         b=Run(self.claim,self.paid,rounds=0,claim=True,advance=True)
