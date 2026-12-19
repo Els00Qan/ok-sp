@@ -192,27 +192,28 @@ class CafeAnalyzer(core.Analyzer):
         return replace(obs,target_matches=matches) if matches!=obs.target_matches else obs
 
     def _relaxed_cups(self,gray,step,candidate_descriptors,matches):
-        if any(m.candidate.category=='cup' for m in matches):
-            return matches
         slots=step.target_slots if step.target_slots is not None else self.config.target_slots
-        cup_indices=[i for i,c in enumerate(step.candidates) if c.category=='cup']
+        used_slots={m.slot_index for m in matches}
+        used_cups={m.candidate_index for m in matches if m.candidate.category=='cup'}
+        cup_indices=[i for i,c in enumerate(step.candidates) if c.category=='cup' and i not in used_cups]
         if len(cup_indices)<2:return matches
-        chosen=None
+        additions=[]
         for slot_index,slot in enumerate(slots):
-            if any(m.slot_index==slot_index for m in matches):continue
+            if slot_index in used_slots:continue
             td=self.matcher.descriptors(slot.crop(gray),upscale=self.config.target_upscale)
             if td is None:continue
             scored=sorted(((self.matcher.good_matches(td,candidate_descriptors[i]),i)
                            for i in cup_indices),reverse=True)[:2]
             if len(scored)<2:continue
             (score,index),(runner,_)=scored
-            if (score>=self.CUP_MIN and score-runner>=self.CUP_MARGIN
-                    and (chosen is None or score>chosen[0])):
-                chosen=(score,runner,slot_index,index,step.candidates[index])
-        if not chosen:return matches
-        score,runner,slot_index,index,candidate=chosen
-        added=core.TargetMatch(slot_index,index,candidate,score,runner)
-        return tuple(sorted((*matches,added),key=lambda m:(m.slot_index,m.candidate_index)))
+            if score>=self.CUP_MIN and score-runner>=self.CUP_MARGIN:
+                additions.append(core.TargetMatch(slot_index,index,step.candidates[index],score,runner))
+                used_slots.add(slot_index); used_cups.add(index)
+                cup_indices=[i for i,c in enumerate(step.candidates)
+                             if c.category=='cup' and i not in used_cups]
+                if len(cup_indices)<2:break
+        if not additions:return matches
+        return tuple(sorted((*matches,*additions),key=lambda m:(m.slot_index,m.candidate_index)))
 
     def _color_syrups(self,frame,step,matches):
         def color(img):
@@ -251,11 +252,12 @@ class CafeAnalyzer(core.Analyzer):
         return bar.x,bar.y+trim,bar.w,max(1,bar.h-2*trim)
 
     def detect_fire_target_y(self,frame,control):
-        """Find the stationary target line inside the real (trimmed) bar."""
-        x,y,w,h=self._fire_inner(control)
+        """Find the stationary target line; a thin top-of-bar line is valid too."""
+        bar=control.bar; x=bar.x
         gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
-        rows=gray[y:y+h,x:x+w].mean(axis=1)
+        rows=gray[bar.y:bar.y+bar.h,x:x+bar.w].mean(axis=1)
         above=rows>=control.target_line_threshold
+        bottom_cut=round(bar.h*self.FIRE_TRIM)
         best_peak=-1.;best_y=None;index=0
         while index<len(above):
             if not above[index]:
@@ -263,8 +265,25 @@ class CafeAnalyzer(core.Analyzer):
             end=index
             while end<len(above) and above[end]:end+=1
             peak_index=index+int(np.argmax(rows[index:end]));peak=float(rows[peak_index])
-            if peak>best_peak:
-                best_peak=peak;best_y=y+peak_index
+            # The top scene is a wide bright band and the bottom cap sits in
+            # the trimmed last 12%. A real target line is thin (about 4 px).
+            if end-index<=12 and index<len(rows)-bottom_cut and peak>best_peak:
+                best_peak=peak;best_y=bar.y+peak_index
+            index=end
+        if best_y is not None:return best_y
+        # Filled bars merge the target into a wide bright run; use the trimmed
+        # interior peak so the hold loop can still tell whether to continue.
+        x0,y0,w0,h0=self._fire_inner(control)
+        inner=gray[y0:y0+h0,x0:x0+w0].mean(axis=1)
+        mask=inner>=control.target_line_threshold
+        best_peak=-1.;best_y=None;index=0
+        while index<len(mask):
+            if not mask[index]:
+                index+=1;continue
+            end=index
+            while end<len(mask) and mask[end]:end+=1
+            pi=index+int(np.argmax(inner[index:end]));peak=float(inner[pi])
+            if peak>best_peak:best_peak=peak;best_y=y0+pi
             index=end
         return best_y
 
@@ -333,6 +352,24 @@ class CafeBot(core.CoffeeBot):
                 return True
         return super()._run_hold_step(step,frame)
 
+    def _card_click(self,candidate):
+        # 16:10 windows compress the right-hand card column; the configured
+        # centre (fine on 16:9) can fall into the gap below a lower card, e.g.
+        # 雪顶. The upper third stays inside the artwork on both layouts.
+        rect=candidate.rect
+        return (candidate.click[0],round(rect.y+rect.h*.30))
+
+    def _click_targets(self,matches):
+        assert self.input is not None
+        core.log.info('目标匹配：%s','，'.join(
+            f'槽位{m.slot_index+1}→{m.candidate.name}({m.candidate.category}, {m.good_matches}分)'
+            for m in matches))
+        for match in matches:
+            point=self._card_click(match.candidate)
+            core.log.info('点击未选中的 %s（%s）：%s',match.candidate.name,match.candidate.category,point)
+            self.input.click(point)
+        core.log.info('已发送点击，等待选中标记点亮。')
+
     def _confirm_selection(self,order,clicked):
         from screen import CaptureUnavailable,StaleFrame
         # The daily task keeps its original input policy. Manual runs can
@@ -388,7 +425,7 @@ class CafeBot(core.CoffeeBot):
                     return current is not None and index in current and current<=before
                 core.log.info('制作复核 · %s 仍未选中，第 %d/2 次补点',match.candidate.name,attempt)
                 try:
-                    sent=self.input.click(match.candidate.click,entry_check=still_missing,
+                    sent=self.input.click(self._card_click(match.candidate),entry_check=still_missing,
                                           retry_check=still_missing if self.retry_cursor else None)
                 except CoffeeInputBusy as exc:
                     core.log.info('点击复核 · %s',exc)
@@ -936,7 +973,11 @@ class Affairs:
                 continue
             except _SettlementVisible:
                 self.report('制作复核 · 选材料时已到结算，停止补点并核对结果')
-            state,frame=self.wait(results,12,'未能确认营业结算，已停止')
+            try:
+                state,frame=self.wait(results,12,'未能确认营业结算，已停止')
+            except core.BotError:
+                self.settlement_diagnostics()
+                raise
             break
         if state=='score':
             state,frame=self.continue_score()
@@ -947,6 +988,20 @@ class Affairs:
             if self.plan.exact_ten:
                 raise core.BotError('峰值营业失败，已保留结算页，未领取奖励')
         return state,frame
+
+    def settlement_diagnostics(self):
+        """Leave enough evidence to identify an unrecognised results layout."""
+        try:
+            frame=self.bridge.grab(); g=gray720(frame)
+            flags={key:bool(visible(g,key)) for key in (
+                'complete','claim','chest','exit','retry','obtained',
+                'failed','failure_note','score_label','score_orders','score_continue')}
+            words=self.v.words(color720(frame),0,0,1280,720,.70,1.5)
+            text=' | '.join(token[0] for token in words)[:700]
+            core.log.error('结算复核 · 画面分类=%r；特征=%s；OCR=%s',
+                           service_screen(g),flags,text)
+        except Exception as exc:
+            core.log.error('结算复核 · 画面诊断失败：%r',exc)
 
     def run_unpaid(self):
         self.bridge.deadline = time.monotonic()+720

@@ -34,6 +34,9 @@ class CoffeeSelection(TestCase):
                       for i,index in enumerate(indices))
         return core.Observation(step,{},0,False,targets,(False,)*len(step.candidates))
 
+    def at(self,order,index):
+        return self.bot._card_click(order.target_matches[index].candidate)
+
     def confirm(self,order):
         clicked=tuple(m for m in order.target_matches if not order.marker_states[m.candidate_index])
         return self.bot._confirm_selection(order,clicked)
@@ -44,7 +47,7 @@ class CoffeeSelection(TestCase):
         with patch.object(core,'esc_pressed',return_value=False):
             self.assertEqual(self.bot._run_session(),0)
         first,retry=self.bot.input.click.call_args_list
-        self.assertEqual(first,call(self.bean.clicks[0]))
+        self.assertEqual(first,call(self.at(self.bean,0)))
         self.assertEqual(retry.args,first.args)
         self.assertIn('retry_check',retry.kwargs)
         self.bot.input.press.assert_called_once_with('space')
@@ -87,13 +90,13 @@ class CoffeeSelection(TestCase):
         self.read.side_effect=[{4},{4},set(),set()]
         self.assertTrue(self.confirm(self.pair))
         self.bot.input.click.assert_called_once()
-        self.assertEqual(self.bot.input.click.call_args.args,(self.pair.clicks[1],))
+        self.assertEqual(self.bot.input.click.call_args.args,(self.at(self.pair,1),))
 
     def test_two_missing_additions_and_delayed_markers(self):
         self.read.side_effect=[{4,6},{4,6},{4,6},{4,6},set(),set()]
         self.assertTrue(self.confirm(self.mix))
         first,second=self.bot.input.click.call_args_list
-        self.assertEqual([first.args[0],second.args[0]],list(self.mix.clicks))
+        self.assertEqual([first.args[0],second.args[0]],[self.at(self.mix,i) for i in range(2)])
         self.read.side_effect=[{6},{6}]
         self.assertFalse(first.kwargs['retry_check']())
         self.assertTrue(second.kwargs['retry_check']())
@@ -114,7 +117,7 @@ class CoffeeSelection(TestCase):
         with self.assertRaisesRegex(core.BotError,'果香型'):
             self.confirm(order)
         self.assertEqual(self.bot.input.click.call_count,1)
-        self.assertEqual(self.bot.input.click.call_args.args,(order.clicks[1],))
+        self.assertEqual(self.bot.input.click.call_args.args,(self.at(order,1),))
 
     def test_disabled_cursor_and_daily_task_are_separate(self):
         self.bot.retry_cursor=False
@@ -154,7 +157,7 @@ class CoffeeSelection(TestCase):
         self.read.side_effect=[{1,5}]*2+[{5}]*6+[set()]*2
         self.assertTrue(self.confirm(order))
         self.assertEqual([c.args[0] for c in self.bot.input.click.call_args_list],
-                         [order.clicks[0],order.clicks[1],order.clicks[1]])
+                         [self.at(order,0),self.at(order,1),self.at(order,1)])
         self.bot.screen.stop.wait.assert_any_call(.35)
         final=self.bot.input.click.call_args.kwargs
         self.read.side_effect=[{5},{1,5},set(),None]
@@ -228,6 +231,30 @@ class CoffeeSelection(TestCase):
         self.assertEqual((got[0].slot_index,got[0].candidate.name,got[0].good_matches),
                          (1,'大杯',14))
 
+    def test_second_cup_slot_also_gets_relaxed_match(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        a.matcher=Mock()
+        step=self.cfg.steps[0]
+        # slot 1 is already matched, so descriptors are requested for 0, 2, 3.
+        descriptors=iter([('slot',i) for i in range(3)])
+        a.matcher.descriptors.side_effect=lambda crop,upscale=None:next(descriptors)
+        scores={('slot',1):{5:16,3:5,0:2,1:2,2:1,4:0}}
+        a.matcher.good_matches.side_effect=lambda td,cd:scores.get(td,{}).get(cd,0)
+        cand=tuple(range(len(step.candidates)))
+        existing=(core.TargetMatch(1,4,step.candidates[4],30,10),)
+        got=a._relaxed_cups(np.zeros((1536,2730),np.uint8),step,cand,existing)
+        self.assertEqual([(m.slot_index,m.candidate.name) for m in got],
+                         [(1,'中杯'),(2,'大杯')])
+
+    def test_compressed_lower_card_clicks_upper_area(self):
+        bot=CafeBot.__new__(CafeBot)
+        candidate=next(c for c in self.cfg.steps[1].candidates if c.name=='雪顶')
+        point=bot._card_click(candidate)
+        self.assertEqual(point[0],candidate.click[0])
+        self.assertLess(point[1],candidate.click[1])
+        self.assertLess(point[1],candidate.rect.y+candidate.rect.h)
+
     def test_color_syrup_fallback_finds_fuzzy_hazelnut(self):
         a=CafeAnalyzer.__new__(CafeAnalyzer)
         a.config=self.cfg
@@ -255,3 +282,12 @@ class CoffeeSelection(TestCase):
         fill_y=bar.y+round(bar.h*.70)
         frame[fill_y:bar.y+bar.h-round(bar.h*.12),bar.x:bar.x+bar.w]=220
         self.assertAlmostEqual(a.detect_fire_fill_top(bar.crop(frame),ctl),fill_y,delta=3)
+
+    def test_fire_target_in_upper_trim_band_is_still_found(self):
+        step=self.cfg.steps[2]; ctl=step.fire_control; bar=ctl.bar
+        a=CafeAnalyzer.__new__(CafeAnalyzer); a.config=self.cfg
+        frame=np.zeros((1536,2730,3),np.uint8)
+        top_y=bar.y+round(bar.h*.05)
+        frame[top_y:top_y+4,bar.x:bar.x+bar.w]=210
+        frame[bar.y+bar.h-round(bar.h*.07):bar.y+bar.h-round(bar.h*.03),bar.x:bar.x+bar.w]=245
+        self.assertAlmostEqual(a.detect_fire_target_y(frame,ctl),top_y,delta=3)

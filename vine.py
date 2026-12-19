@@ -925,20 +925,33 @@ class Vine:
         require(n in (8,10),'未确认选牌，未操作')
         xs=positions(n); off=29 if n==10 else 36
         chosen=picked
-        for j in reversed(picked):
+        steps=0
+        while chosen and steps<len(picked)+6:
+            steps+=1
+            j=chosen[-1]
             target=tuple(i for i in chosen if i!=j)
             def cleared(a,g):
                 return stage(g)=='table' and lifted(g)==target
+            before=lifted(gray(self.sample()))
+            if before!=chosen:
+                # User/game changed the selection; replan from the live state
+                # instead of marking an unclicked card as removed.
+                chosen=before
+                continue
             for attempt in range(3):
-                before=lifted(gray(self.sample()))
-                if before!=chosen:break
                 self.click(xs[j]+off,557,.23)
                 try:
                     self.wait(cleared,f'第 {j+1} 张未能取消选择，未继续',4)
+                    chosen=target
                     break
                 except FrameTimeout:
+                    now=lifted(gray(self.sample()))
+                    if now==target:
+                        chosen=target;break
+                    if now!=chosen:
+                        chosen=now;break
                     if attempt==2:raise
-            chosen=target
+        require(not chosen,'取消选择状态反复变化，未继续')
         def hand_back(a,g):
             return stage(g)=='table' and not lifted(g) and read_hand(a)
         _,img=self.wait(hand_back,'取消选择后未重新读齐手牌',5)

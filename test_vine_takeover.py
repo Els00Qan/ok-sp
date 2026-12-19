@@ -613,6 +613,14 @@ class SelectionRecovery(TestCase):
         self.assertIs(b.clear_selection(a),empty)
         self.assertEqual(b.clicks,[(positions()[j]+36,557) for j in (4,3,2)])
 
+    def test_clear_selection_replans_when_live_selection_changed(self):
+        a=self.table(*self.picked)
+        b=TimedRun(self.table(2,3),self.table(2),self.table())
+        self.hand.side_effect=lambda img,**kw:() if lifted(gray(img)) else self.cards
+        self.enterContext(patch('vine.unraised_cards',return_value=('?0','?1')))
+        self.assertIs(b.clear_selection(a),b.frames[0])
+        self.assertEqual(b.clicks,[(positions()[j]+36,557) for j in (3,2)])
+
     def test_stamp_has_no_retry(self):
         a=stamp_panel()
         b=TimedRun(a,a)

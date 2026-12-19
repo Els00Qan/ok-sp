@@ -85,13 +85,14 @@ class Takeover(TestCase):
 
     def test_score_after_ambiguous_material_stops_only_at_reward(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         bot.analyzer.analyze.return_value=order
         bot.analyzer.pending_selection.return_value=None
         score=scene('complete','score_label','score_orders','score_continue')
         self.b.grab.side_effect=lambda:reward() if self.b.click.call_count==2 else (
             score if bot.analyzer.pending_selection.call_count>=8 else canvas())
         self.assertEqual(self.task.finish_session()[0],'claim')
-        self.assertEqual(self.clicks(),[order.clicks[1],(640,554)])
+        self.assertEqual(self.clicks(),[alt,(640,554)])
         self.b.press.assert_not_called()
 
     def test_score_replaces_order_during_live_marker_read(self):
@@ -304,7 +305,8 @@ class Takeover(TestCase):
                     task=Affairs(bot.input,bot,Mock(),Plan('daily',1,0),self.v)
                     with patch.object(core,'esc_pressed',return_value=False):
                         task.run()
-                    self.assertEqual(bot.input.click.call_args_list,[call(step.candidates[i].click) for i in indices if i not in checked])
+                    self.assertEqual(bot.input.click.call_args_list,
+                                     [call(bot._card_click(step.candidates[i])) for i in indices if i not in checked])
                     bot.input.press.assert_called_once_with('space')
                     self.assertEqual((task.done,task.spent),(1,0))
 
@@ -354,44 +356,49 @@ class Takeover(TestCase):
 
     def test_no_progress_after_retries_never_rearms_the_same_order(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         bot.analyzer.analyze.return_value=order
         with patch('affairs.time.monotonic',side_effect=count(0,1)):
             with self.assertRaisesRegex(core.BotError,'未确认进展'):
                 self.task.finish_session()
-        self.assertEqual(self.clicks(),[order.clicks[1]]*3)
+        self.assertEqual(self.clicks(),[alt,alt,alt])
         self.b.press.assert_not_called()
         self.assertEqual((self.task.done,self.task.spent),(0,0))
 
     def test_late_success_resumes_session_without_clicking_again(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         complete=self.selection(self.cfg.steps[0],(1,5),(1,5))
         bot.analyzer.analyze.side_effect=[order,order,complete,complete,complete,core.Observation(None,{},180,True)]
         self.b.grab.side_effect=lambda:reward() if self.b.press.called else canvas()
         self.assertEqual(self.task.finish_session()[0],'claim')
-        self.assertEqual(self.clicks(),[order.clicks[1]]*3)
+        self.assertEqual(self.clicks(),[alt,alt,alt])
         self.b.press.assert_called_once_with('space')
         self.assertEqual(self.task.spent,0)
 
     def test_changed_order_after_missed_cup_restarts_recognition_not_the_game(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         new=self.selection(self.cfg.steps[0],(2,),())
+        new_click=bot._card_click(new.target_matches[0].candidate)
         partial=self.selection(self.cfg.steps[0],(1,),(1,))
         bot.analyzer.analyze.side_effect=[order,partial,partial,new,new,new,core.Observation(None,{},180,True)]
         self.b.grab.side_effect=lambda:reward() if self.b.press.called else canvas()
         bot._wait_for_target_markers.side_effect=[False,False,False,True]
         self.assertEqual(self.task.finish_session()[0],'claim')
-        self.assertEqual(self.clicks(),[order.clicks[1]]*3+[new.clicks[0]])
+        self.assertEqual(self.clicks(),[alt,alt,alt,new_click])
         self.b.press.assert_called_once_with('space')
         self.b.interact.assert_not_called()
 
     def test_busy_material_then_settlement_or_f8(self):
         from affairs import CoffeeInputBusy
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         bot.analyzer.analyze.return_value=order
         self.b.click.side_effect=[None,CoffeeInputBusy('busy')]
         self.b.grab.side_effect=lambda:reward() if self.b.click.call_count==2 else canvas()
         self.assertEqual(self.task.finish_session()[0],'claim')
-        self.assertEqual(self.clicks(),[order.clicks[1]]*2)
+        self.assertEqual(self.clicks(),[alt,alt])
         self.b.press.assert_not_called()
         self.b.click.side_effect=[None,core.AbortRequested('F8')]
         with self.assertRaisesRegex(core.AbortRequested,'F8'):
@@ -399,20 +406,22 @@ class Takeover(TestCase):
 
     def test_f8_during_passive_recovery_prevents_more_input(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         bot.analyzer.analyze.return_value=order
         self.b.stop.wait.side_effect=lambda delay:delay==.08
         with self.assertRaises(core.AbortRequested):
             self.task.finish_session()
-        self.assertEqual(self.clicks(),[order.clicks[1]]*3)
+        self.assertEqual(self.clicks(),[alt,alt,alt])
         self.b.press.assert_not_called()
 
     def test_settlement_while_waiting_after_last_retry_counts_failure_once(self):
         bot,order=self.missed_cup()
+        alt=bot._card_click(order.target_matches[1].candidate)
         bot.analyzer.analyze.return_value=order
         failed=scene('failed','failure_note','obtained','exit','retry')
         self.b.grab.side_effect=lambda:failed if bot.analyzer.pending_selection.call_count>=8 else canvas()
         self.assertEqual(self.task.finish_session()[0],'failed')
-        self.assertEqual(self.clicks(),[order.clicks[1]]*3)
+        self.assertEqual(self.clicks(),[alt,alt,alt])
         self.b.press.assert_not_called()
         self.assertEqual((self.task.done,self.task.failures,self.task.spent),(1,1,0))
 
