@@ -810,6 +810,43 @@ class Budgets(unittest.TestCase):
             self.assertEqual(d.loop('',None),'验证')
             locate.assert_not_called()
 
+    def test_reward_marker_handles_jitter_without_freezing(self):
+        r=Mock(); finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.marker',side_effect=[(900,150),(690,160)]):
+            finder.step(r,None,1)
+            finder.step(r,None,1.2)
+        r.send.assert_called_once_with('walk',delay=.17)
+
+    def test_reward_marker_found_resets_search_budget_and_direction(self):
+        r=Mock(); finder=RewardApproach()
+        finder.scans=42; finder.scan_right=True
+        with patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.marker',side_effect=[(330,215),(330,215)]):
+            finder.step(r,None,1)
+            finder.step(r,None,1.2)
+        self.assertEqual((finder.scans,finder.scan_right),(0,False))
+        r.send.assert_called_once_with('turn_left',(330,215),.12)
+
+    def test_reward_marker_followed_even_when_world_hud_is_unrecognized(self):
+        r=Mock(); finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value=''), \
+             patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.marker',side_effect=[(943,168),(943,168)]):
+            finder.step(r,None,1)
+            finder.step(r,None,1.2)
+        r.send.assert_called_once_with('turn_right',(943,168),.12)
+
+    def test_reward_marker_flicker_still_advances(self):
+        r=Mock(); finder=RewardApproach()
+        with patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.marker',side_effect=[(900,150),None,(690,160)]):
+            for t in (1,1.2,1.4):finder.step(r,None,t)
+        r.send.assert_called_once_with('walk',delay=.17)
+
 
 class WeeklyClaim(unittest.TestCase):
     def test_weekly_bill_accepts_single_60_tier_without_a_second_row(self):

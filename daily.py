@@ -109,6 +109,7 @@ class RewardApproach:
         self.moves=self.turns=self.scans=0
         self.missing_since=None
         self.settle_until=0
+        self.pending=0
 
     def step(self,route,img,elapsed):
         if elapsed>65:raise RuntimeError('未能靠近历练奖励点')
@@ -116,6 +117,7 @@ class RewardApproach:
             return self.approach(route,img,elapsed)
         except MovementBlocked:
             self.prior=None
+            self.pending=0
             route.note('历练 · 转向或移动受阻，等待游戏窗口和按键空闲后重新定位')
             route.wait(.45)
             return False
@@ -125,9 +127,11 @@ class RewardApproach:
         self.prior=None
         if self.weekly and (not dv.weekly_complete(img) or dv.navigation(img)):
             self.missing_since=None
+            self.pending=0
             route.wait(.12)
             return False
         if dv.prompt(img,'take'):
+            self.pending=0
             if previous=='take':
                 route.note('历练 · 已确认 F 领取奖励，核对体力和倍率')
                 route.send('F')
@@ -137,8 +141,12 @@ class RewardApproach:
         elif elapsed<self.settle_until:
             # A prompt can flicker while the character brakes. No more steps
             # or turns until it settles. F still needs two consecutive hits.
+            self.pending=0
             pass
-        elif self.weekly or dv.navigation(img)=='world':
+        elif self.weekly or dv.navigation(img) in ('world',''):
+            # A post-fight HUD can briefly fail the world template while the
+            # white reward marker is still visible. Allow that unknown frame
+            # to prove itself through the marker instead of freezing.
             pos=dv.weekly_marker(img) if self.weekly else dv.marker(img)
             if not pos:
                 if self.missing_since is None:self.missing_since=elapsed
@@ -154,13 +162,20 @@ class RewardApproach:
                     return False
             else:
                 self.missing_since=None
-                if isinstance(previous,tuple) and abs(previous[0]-pos[0])<60 and abs(previous[1]-pos[1])<50:
+                stable=(isinstance(previous,tuple) and abs(previous[0]-pos[0])<60
+                        and abs(previous[1]-pos[1])<50)
+                if not stable:self.pending+=1
+                # The marker animates slightly while turning. After two
+                # position-reading frames without the strict pair, act on the
+                # latest reading instead of freezing forever on prior checks.
+                if stable or self.pending>=2:
+                    self.pending=0
+                    self.scans=0  # reset the search budget for either mode
+                    self.scan_right=pos[0]>640
                     if not self.moves and not self.turns:route.note('历练 · 已找到白色奖励点，正在靠近')
-                    if self.weekly:self.scans=0  # A new sweep may be needed at close range.
                     if abs(pos[0]-640)>(48 if self.weekly else 86):
                         if self.turns>=96:raise RuntimeError('未能对准奖励点，已停止转向')
                         self.turns+=1
-                        if self.weekly:self.scan_right=pos[0]>640
                         route.send('turn_left' if pos[0]<640 else 'turn_right',pos,.12)
                     else:
                         if self.moves>=28:raise RuntimeError('未能靠近奖励点，已停止移动')
