@@ -181,3 +181,67 @@ class TestRoute(unittest.TestCase):
             marker.return_value=None
             self.assertFalse(self.action(draw('floor7'),'doors'))
             self.assertFalse(self.action(draw(),'doors'))
+
+
+class HotelBattleHold(unittest.TestCase):
+    """A live hotel fight must keep holding attack even when count/HP OCR fails."""
+
+    def run_battle(self,hotel_seen,guard_seen):
+        from unittest.mock import Mock
+        from worker import Worker
+        from vision import Seen
+
+        worker=Worker()
+        cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
+                 auto_combat=True,background=False,assume_combat=True)
+        worker.configure(cfg,True)
+        worker.attack=Mock()
+        worker.attack.held=False
+        worker.attack.posted=None
+        worker.attack.update.return_value=True
+        guard_frames=iter(list(guard_seen)+[None]*30)
+        hotel_frames=iter(list(hotel_seen)+[Seen('希尔伯特旅馆 · 等待手动操作')]*30)
+        waits={'n':0}
+        def stop(_):
+            waits['n']+=1
+            return waits['n']>80
+        with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
+              patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+              patch('worker.read_only',return_value=False),patch('worker.perform') as perform,
+              patch('worker.background_input') as background,patch('worker.Setup'),
+              patch('worker.CLOCK',return_value=100.),patch.object(worker.exit,'wait',side_effect=stop),
+              patch('worker.Guard.observe',side_effect=lambda *a,**k: next(guard_frames,None)),
+              patch('worker.Hotel.observe',
+                    side_effect=lambda *a,**k: next(hotel_frames,Seen('希尔伯特旅馆 · 等待手动操作'))),
+              patch('worker.Hotel.record'),patch('worker.verified_this_run',return_value=False)):
+            win.GetForegroundWindow.return_value=1
+            win.IsIconic.return_value=False
+            win.IsWindow.return_value=True
+            cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
+            worker.loop()
+        return worker.attack,perform,background
+
+    def test_hold_attack_while_hotel_waits_for_count_or_hp(self):
+        from vision import Seen
+        attack,perform,background=self.run_battle(
+            [Seen('希尔伯特旅馆 · 等待确认击败计数'),
+             Seen('希尔伯特旅馆 · 等待确认首领血条'),
+             Seen('希尔伯特旅馆 · 等待限时击败目标'),
+             Seen('希尔伯特旅馆 · 按键提示 · 右键化解','guard',(10,20))],
+            [('战斗中',(),''),('战斗中',(),''),('战斗中',(),''),
+             ('按键提示 · 右键化解',(10,20),'guard')])
+        self.assertEqual(attack.update.call_count,4)
+        self.assertEqual(perform.call_args.args[1],'guard')
+        self.assertTrue(perform.call_args.args[3]['holding_attack'])
+        background.assert_not_called()
+
+    def test_hold_attack_stops_when_count_is_complete_or_room_proof_is_lost(self):
+        from vision import Seen
+        attack,perform,background=self.run_battle(
+            [Seen('希尔伯特旅馆 · 等待确认击败计数'),
+             Seen('希尔伯特旅馆 · 击败 3/3 · 已完成'),
+             Seen('希尔伯特旅馆 · 请先显示旅馆房间进度')],
+            [('战斗中',(),''),('战斗中',(),''),('战斗中',(),'')])
+        self.assertEqual(attack.update.call_count,1)
+        perform.assert_not_called()
+        background.assert_not_called()

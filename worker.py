@@ -374,11 +374,15 @@ class Worker(QObject):
                             self.live=False
                             self.halted.emit('希尔伯特旅馆已到退房页，任务结束，请手动结算')
                             continue
-                        # Keep the hotel objective, progress and warning checks even
-                        # when the game's simplified rotation handles skills.
-                        basic=basic and (seen.action=='attack' or
-                                         ((attack.held or attack.posted) and battle[0].startswith('按键提示')
-                                          and seen.label.endswith(battle[0])))
+                        # Guard already proves a live battle; the hotel count and
+                        # boss-health OCR only enrich its label. Do not make the
+                        # held attack depend on that OCR: when a later fight's count
+                        # or HP was not recognised, seen.action stayed empty and
+                        # only guard/dodge prompts were handled. Keep holding while
+                        # the battle is live, and stop only when the count is
+                        # confirmed complete or the room proof has been lost.
+                        basic=basic and not ('已完成' in seen.label
+                                             or '请先显示旅馆房间进度' in seen.label)
                         if not basic:attack.release()
                     elif auto and battle:
                         title,point,react=battle
