@@ -39,7 +39,7 @@ class CurrentRoster(unittest.TestCase):
 
 
 class CurrentShop(unittest.TestCase):
-    def test_shop_prioritizes_informants_and_route_only_lagers(self):
+    def test_shop_prioritizes_route_lagers_and_seals_before_general_informants(self):
         order=shop_order('smart',Counter({'同族':3,'连环':2}))
         self.assertIn('加冕',order)
         self.assertIn('同乐之冠',order)
@@ -47,10 +47,25 @@ class CurrentShop(unittest.TestCase):
         self.assertIn('五月拉格',order)
         self.assertNotIn('孤独拉格',order)
         self.assertNotIn('三花拉格',order)
-        self.assertNotIn('趋光',order)
-        self.assertLess(order.index('加冕'),order.index('同心拉格'))
+        for seal in ('趋光','生息','赋权'):
+            self.assertIn(seal,order)
+        self.assertNotIn('升格',order)
+        self.assertLess(order.index('同心拉格'),order.index('加冕'))
+        self.assertLess(order.index('趋光'),order.index('加冕'))
         # A full shop should not buy a lager for a pattern never played.
         self.assertGreater(order.index('加冕'),-1)
+
+    def test_supported_fire_seals_can_be_bought_only_with_free_tray_space(self):
+        reader=Mock()
+        reader.words.return_value=[('火漆印章0/2',0,0)]
+        with patch('vine.store_offers',return_value=[('趋光',2,1,1)]), \
+             patch('vine.shop_funds',return_value=9):
+            offer=shop_pick(reader,None,set(),('趋光',))
+            self.assertEqual((offer[0],offer[3],offer[4]),('趋光',9,2))
+        reader.words.return_value=[('火漆印章2/2',0,0)]
+        with patch('vine.store_offers',return_value=[('趋光',2,1,1)]), \
+             patch('vine.shop_funds',return_value=9):
+            self.assertIsNone(shop_pick(reader,None,set(),('趋光',)))
 
     def test_sixth_slot_can_take_a_new_informant(self):
         reader=Mock()

@@ -182,7 +182,7 @@ class QuickStrategy(TestCase):
             self.assertEqual(pick('smart')[0],'烟熏拉格')
             self.assertEqual(pick('flush')[0],'同心拉格')
             reader.words.return_value=[('知情者4/5',0,0)]
-            self.assertEqual(pick('smart')[0],'同盟')
+            self.assertEqual(pick('smart')[0],'烟熏拉格')
             self.assertEqual(pick('classic')[0],'同心拉格')
             items[:]=[items[-1]]
             self.assertIsNone(pick('flush'))

@@ -20,7 +20,7 @@ class RoleShopPolicies(TestCase):
                 self.assertNotIn(name,order)
         self.assertEqual(role_policy(3).name,'劳伦')
         self.assertLess(self.order(3).index('双射之冠'),self.order(3).index('同谋'))
-        self.assertIn('偶数至上',self.order(3)[:16])
+        self.assertIn('偶数至上',self.order(3)[:18])
 
     def test_afu_prefers_multi_informant_and_single_play_payoffs(self):
         order=self.order(2)
@@ -82,7 +82,7 @@ class RoleShopPolicies(TestCase):
         self.assertNotIn('血蔷之冠',o6)
         self.assertNotIn('同盟',o6)  # Moon+Feather are in different 同盟 groups
         self.assertLess(o6.index('同乐之冠'),o6.index('偶数至上'))
-        self.assertEqual(o6[0],'同乐之冠')
+        self.assertIn('同心拉格',o6[:2])
 
     def test_informant_cap_is_read_from_hud_not_hardcoded(self):
         class Reader:

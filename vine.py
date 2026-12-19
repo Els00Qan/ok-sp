@@ -92,6 +92,9 @@ SHOP_EFFECTS.update({'三位之冠':'crown','承继之冠':'chain','血亲之冠
 SLOTS=set(SHOP_EFFECTS)
 SEALS={'生息','趋光','赋权','升格','振翅','炼金','结晶','溢流','嬗变','衰变','献礼',
        '威慑','机遇','取悦','矫饰','结品','熄迹'}
+# Only these three have tray icons, action templates and a known effect path.
+# Buying an unmodelled seal would waste a slot: the stamp flow could not select it.
+SUPPORTED_SEALS=('趋光','生息','赋权')
 
 # Current-version informant ratings. Unmodelled or economy-only cards are left
 # out until their effect is read reliably; buying them blind wastes slots.
@@ -429,14 +432,23 @@ def shop_order(strategy,played,owned=(),hero=None):
     if '上流阶层' in held:weights['首秀']=11
     weights=apply_role_weights(weights,hero)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
-    lagers=route_lagers(played)
+    route=route_lagers(played)
     policy=role_policy(hero)
-    if policy and policy.lagers:lagers=tuple(dict.fromkeys(policy.lagers+lagers))
+    primary=route
+    if policy and policy.lagers:primary=tuple(dict.fromkeys(policy.lagers+route))
     if strategy=='flush':
-        lagers=tuple(dict.fromkeys(('同心拉格','完美拉格')+lagers))
-    elif strategy=='smart':
-        lagers=tuple(dict.fromkeys(lagers+('同心拉格','烟熏拉格')))
-    return tuple(dict.fromkeys(tuple(priority)+lagers))
+        primary=tuple(dict.fromkeys(('同心拉格','完美拉格')+primary))
+    lagers=primary
+    if strategy=='smart':
+        lagers=tuple(dict.fromkeys(primary+('同心拉格','烟熏拉格')))
+    extras=[name for name in lagers if name not in primary]
+    core=[name for name in (policy.core if policy else ()) if name in priority]
+    rest=[name for name in priority if name not in core]
+    # Score upgrades come before general informants once the hand's route is
+    # known: the route lagers are cheap and multiply every later play, while
+    # seals were previously missing from the order altogether.
+    return tuple(dict.fromkeys(tuple(core)+tuple(primary)+tuple(SUPPORTED_SEALS)
+                               +tuple(extras)+tuple(rest)))
 
 
 def shop_pick(v,img,bought,order=CLASSIC_SHOP):
