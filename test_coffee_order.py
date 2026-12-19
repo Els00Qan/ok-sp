@@ -210,3 +210,48 @@ class CoffeeSelection(TestCase):
         self.assertIsNone(a.pending_selection(img,self.mix))
         a._detect_step.return_value=self.bean.step,{}
         self.assertIsNone(a.pending_selection(img,self.mix))
+
+    def test_borderline_cup_sift_score_uses_relaxed_cup_match(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        a.matcher=Mock()
+        step=self.cfg.steps[0]
+        descriptors=iter([('slot',i) for i in range(len(self.cfg.target_slots))])
+        a.matcher.descriptors.side_effect=lambda crop,upscale=None:next(descriptors)
+        # slot 1 -> 大杯, slot 2 -> 小杯; only the first is a real cup.
+        scores={('slot',1):{5:14,4:10,0:3,1:2,2:1,3:0},
+                ('slot',2):{3:11,4:10,5:2,0:0,1:0,2:0}}
+        a.matcher.good_matches.side_effect=lambda td,cd:scores.get(td,{}).get(cd,0)
+        cand=tuple(range(len(step.candidates)))
+        got=a._relaxed_cups(np.zeros((1536,2730),np.uint8),step,cand,())
+        self.assertEqual(len(got),1)
+        self.assertEqual((got[0].slot_index,got[0].candidate.name,got[0].good_matches),
+                         (1,'大杯',14))
+
+    def test_color_syrup_fallback_finds_fuzzy_hazelnut(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        step=self.cfg.steps[1]
+        frame=np.zeros((1536,2730,3),np.uint8)
+        colours={3:(220,90,30),4:(20,180,245),5:(30,40,220)}  # vanilla/syrup burst/caramel BGR
+        for index,colour in colours.items():
+            r=step.candidates[index].rect
+            frame[r.y:r.y+int(r.h*.72),r.x:r.x+r.w]=colour
+        slot=step.target_slots[1]
+        frame[slot.y:slot.y+slot.h,slot.x:slot.x+slot.w]=(20,180,245)
+        got=a._color_syrups(frame,step,())
+        self.assertEqual([(m.slot_index,m.candidate.name) for m in got],[(1,'馥郁榛果')])
+
+    def test_fire_bar_ignores_bottom_cap_and_detects_real_target_and_fill(self):
+        cfg=self.cfg
+        step=cfg.steps[2]; ctl=step.fire_control; bar=ctl.bar
+        a=CafeAnalyzer.__new__(CafeAnalyzer); a.config=cfg
+        frame=np.zeros((1536,2730,3),np.uint8)
+        target_y=bar.y+round(bar.h*.36)
+        frame[target_y:target_y+5,bar.x:bar.x+bar.w]=200
+        frame[bar.y+bar.h-round(bar.h*.08):bar.y+bar.h-round(bar.h*.04),bar.x:bar.x+bar.w]=245
+        self.assertAlmostEqual(a.detect_fire_target_y(frame,ctl),target_y,delta=6)
+        self.assertIsNone(a.detect_fire_fill_top(bar.crop(frame),ctl))
+        fill_y=bar.y+round(bar.h*.70)
+        frame[fill_y:bar.y+bar.h-round(bar.h*.12),bar.x:bar.x+bar.w]=220
+        self.assertAlmostEqual(a.detect_fire_fill_top(bar.crop(frame),ctl),fill_y,delta=3)

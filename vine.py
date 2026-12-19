@@ -13,9 +13,9 @@ from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
-from vine_vision import (counters,informants,levels,lifted,match,positions,preview,
+from vine_vision import (counters,hand_size,informants,levels,lifted,match,positions,preview,
                          read_hand,quill_marks,shop_funds,shop_slot_empty,shop_refresh,store_offers,stamps,table,
-                         stamp_symbol,stamp_caption,stamp_cards)
+                         stamp_symbol,stamp_caption,stamp_cards,unraised_cards)
 
 
 @dataclass(frozen=True)
@@ -696,7 +696,7 @@ class Vine:
         xs=positions(n)
         off=29 if n==10 else 36
         def selection(a,g):
-            if stage(g)=='table' and read_hand(a,allow_selected=True)==cards:
+            if stage(g)=='table' and read_hand(a,allow_selected=True,known=cards)==cards:
                 return lifted(g)
         _,img=self.wait(lambda a,g:selection(a,g)==chosen,'手牌或选牌与计划不符，未操作',3)
         removals=[j for j in reversed(chosen) if j not in goal]
@@ -915,9 +915,34 @@ class Vine:
     def clear_selection(self,img):
         cards=read_hand(img,allow_selected=True)
         picked=lifted(gray(img))
-        require(cards and picked,'未确认选牌，未操作')
+        require(picked,'未确认选牌，未操作')
         self.report(f'已选 {len(picked)} 张 · 取消选择后重新计算')
-        return self.set_selection(cards,picked,())
+        if cards:return self.set_selection(cards,picked,())
+        # The raised card face could not be read (e.g. hovered/enlarged at a
+        # non-16:9 scale). Deselect by verified lift positions only.
+        require(unraised_cards(img,picked),'未确认选牌，未操作')
+        g=gray(img); n=hand_size(g)
+        require(n in (8,10),'未确认选牌，未操作')
+        xs=positions(n); off=29 if n==10 else 36
+        chosen=picked
+        for j in reversed(picked):
+            target=tuple(i for i in chosen if i!=j)
+            def cleared(a,g):
+                return stage(g)=='table' and lifted(g)==target
+            for attempt in range(3):
+                before=lifted(gray(self.sample()))
+                if before!=chosen:break
+                self.click(xs[j]+off,557,.23)
+                try:
+                    self.wait(cleared,f'第 {j+1} 张未能取消选择，未继续',4)
+                    break
+                except FrameTimeout:
+                    if attempt==2:raise
+            chosen=target
+        def hand_back(a,g):
+            return stage(g)=='table' and not lifted(g) and read_hand(a)
+        _,img=self.wait(hand_back,'取消选择后未重新读齐手牌',5)
+        return img
 
     def play(self,img):
         cards=read_hand(img,allow_selected=self.opt.advice)
@@ -1011,7 +1036,7 @@ class Vine:
         if discard:require(discards>0,'无弃牌次数')
         def ready_to_submit(a,g):
             return (stage(g)=='table' and lifted(g)==move.picks and match(g,action,.73)
-                    and read_hand(a,allow_selected=True)==cards)
+                    and read_hand(a,allow_selected=True,known=cards)==cards)
         if not discard and preview(self.v,chosen)!=move.name:
             self.wait(lambda a,g:ready_to_submit(a,g) and preview(self.v,a)==move.name,
                       '游戏预览与计算牌型不一致，未出牌',0)
@@ -1145,7 +1170,10 @@ class Vine:
                     if not s and not self.opt.advice and self.pending_skip(a,g):s='skip_pending'
                 if s=='table':
                     resume=entry or last=='rules' or last in OVERLAYS
-                    if not read_hand(a,allow_selected=resume):return ''
+                    if not read_hand(a,allow_selected=resume):
+                        # One selected card may hide its own face; still enter
+                        # the table so clear_selection can deselect by lift.
+                        if not (resume and lifted(g) and unraised_cards(a)):return ''
                 if settling_final and s not in ('victory','claim','start','hero'):return ''
                 if last=='retry' and s in ('final_choice','victory','claim'):raise core.BotError('未进入新牌局，禁止重复结算')
                 if last=='retry' and s in ('loss','lost_options','receipt','skipped','loss_receipt'):return ''

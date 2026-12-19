@@ -321,10 +321,22 @@ class Takeover(TestCase):
         bot.screen=bot.input=Mock()
         bot.analyzer=Mock()
         bot.analyzer.detect_fire_fill_top.return_value=800
+        bot.analyzer.detect_fire_target_y.return_value=800
         f=np.zeros((1536,2730,3),np.uint8)
         self.assertTrue(bot._run_hold_step(self.cfg.steps[2],f))
         bot.input.key_down.assert_not_called()
         bot.input.key_up.assert_not_called()
+
+    def test_partially_filled_fire_bar_continues_holding(self):
+        bot=CafeBot.__new__(CafeBot)
+        bot.screen=bot.input=Mock()
+        bot.analyzer=Mock()
+        bot.analyzer.detect_fire_fill_top.return_value=980
+        bot.analyzer.detect_fire_target_y.return_value=900
+        f=np.zeros((1536,2730,3),np.uint8)
+        with patch.object(core.CoffeeBot,'_run_hold_step',return_value=True) as hold:
+            self.assertTrue(bot._run_hold_step(self.cfg.steps[2],f))
+        hold.assert_called_once()
 
     def missed_cup(self):
         bot=CafeBot.__new__(CafeBot)

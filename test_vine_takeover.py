@@ -594,6 +594,25 @@ class SelectionRecovery(TestCase):
         self.assertIs(b.clear_selection(a),empty)
         self.assertEqual(b.clicks,[(positions()[j]+36,557) for j in (4,4,3,2)])
 
+    def test_selected_face_unreadable_reuses_known_hand(self):
+        before=self.table(*self.picked)
+        after=self.table(*self.picked,5)
+        b=TimedRun(before,after)
+        def read(a,**kw):
+            return self.cards if kw.get('known')==self.cards or a is before else ()
+        self.hand.side_effect=read
+        self.assertIs(b.set_selection(self.cards,self.picked,(*self.picked,5)),after)
+        self.assertEqual(b.clicks,[(754,588)])
+
+    def test_clear_selection_by_lift_when_raised_faces_unreadable(self):
+        a=self.table(*self.picked)
+        empty=self.table()
+        b=TimedRun(a,self.table(2,3),self.table(2),empty)
+        self.hand.side_effect=lambda img,**kw:() if lifted(gray(img)) else self.cards
+        self.enterContext(patch('vine.unraised_cards',return_value=('?0','?1')))
+        self.assertIs(b.clear_selection(a),empty)
+        self.assertEqual(b.clicks,[(positions()[j]+36,557) for j in (4,3,2)])
+
     def test_stamp_has_no_retry(self):
         a=stamp_panel()
         b=TimedRun(a,a)

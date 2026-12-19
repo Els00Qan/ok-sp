@@ -120,16 +120,34 @@ def hovered(g,x):
     return top>152 and top-g[518:525,x+8:x+48].mean()>55 and rank_at(g,x)[1]<.76
 
 
-def read_hand(img,*,allow_selected=False):
+def read_hand(img,*,allow_selected=False,known=None):
     g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
     if not table(g):return ()
     n=hand_size(g)
     raised=lifted(g)
     if raised:
         if not allow_selected or len(raised)>5:return ()
-        if not (match(g,'play',.73) or match(g,'discard',.73)):return ()
+        # With a known hand we already verified these positions before the
+        # click; only the raised-card faces / action-button templates may be
+        # hard to read at other scales. Do not require them again.
+        if known is None and not (match(g,'play',.73) or match(g,'discard',.73)):return ()
     elif not match(g,'empty',.72):return ()
-    return _read_faces(img,g,raised,n)
+    return _read_faces(img,g,raised,n,known=known)
+
+
+def unraised_cards(img,raised=None):
+    """Read every non-raised slot, leaving selected slots as placeholders.
+
+    Used only to verify the unselected part of a hand is intact before
+    clearing a selection whose raised face cannot be read.
+    """
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+    if not table(g):return ()
+    n=hand_size(g)
+    if raised is None:raised=lifted(g)
+    if not raised or len(raised)>5 or max(raised)>=n:return ()
+    known=tuple(f'?{j}' for j in range(n))
+    return _read_faces(img,g,raised,n,known=known)
 
 
 def _raised_rank(g,x):
@@ -143,11 +161,18 @@ def _raised_rank(g,x):
     return k,p,p-q
 
 
-def _read_faces(img,g,raised,n=None):
+def _read_faces(img,g,raised,n=None,known=None):
     n=n or hand_size(g) or 8
+    if known is not None and len(known)!=n:known=None
     xs=positions(n)
     cards=[]
     for j,x in enumerate(xs):
+        if known is not None and j in raised:
+            # Selected cards can be enlarged/hovered beyond the raised
+            # templates. Their slot is already verified by lifted(); reuse the
+            # face read before the click so one bad crop cannot lose the hand.
+            cards.append(known[j])
+            continue
         if j in raised and n==10:
             # On a 10-card hand a lifted card is wider and shifts up/left.
             # Search its rank in a small band; the suit colour is still read

@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 import cv2
 import numpy as np
 
@@ -170,6 +170,114 @@ class _SettlementVisible(Exception):
 
 class CafeAnalyzer(core.Analyzer):
     """Secondary two-label check for scaled or compressed order panels."""
+    FIRE_TRIM=.12          # ignore the bright cap below the real fire bar
+    CUP_MIN=12             # low-res cup icons are much weaker than bean icons
+    CUP_MARGIN=3
+    SYRUP_SIM=.85
+    SYRUP_MARGIN=.25
+
+    def analyze(self,frame,*,skip_actions_for_step=None):
+        obs=super().analyze(frame,skip_actions_for_step=skip_actions_for_step)
+        step=obs.step
+        if not step or step.action!='match_and_advance':
+            return obs
+        if step.name=='step1':
+            gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+            cand=self._get_candidate_descriptors(gray,step)
+            matches=self._relaxed_cups(gray,step,cand,obs.target_matches)
+        elif step.name=='step2':
+            matches=self._color_syrups(frame,step,obs.target_matches)
+        else:
+            return obs
+        return replace(obs,target_matches=matches) if matches!=obs.target_matches else obs
+
+    def _relaxed_cups(self,gray,step,candidate_descriptors,matches):
+        if any(m.candidate.category=='cup' for m in matches):
+            return matches
+        slots=step.target_slots if step.target_slots is not None else self.config.target_slots
+        cup_indices=[i for i,c in enumerate(step.candidates) if c.category=='cup']
+        if len(cup_indices)<2:return matches
+        chosen=None
+        for slot_index,slot in enumerate(slots):
+            if any(m.slot_index==slot_index for m in matches):continue
+            td=self.matcher.descriptors(slot.crop(gray),upscale=self.config.target_upscale)
+            if td is None:continue
+            scored=sorted(((self.matcher.good_matches(td,candidate_descriptors[i]),i)
+                           for i in cup_indices),reverse=True)[:2]
+            if len(scored)<2:continue
+            (score,index),(runner,_)=scored
+            if (score>=self.CUP_MIN and score-runner>=self.CUP_MARGIN
+                    and (chosen is None or score>chosen[0])):
+                chosen=(score,runner,slot_index,index,step.candidates[index])
+        if not chosen:return matches
+        score,runner,slot_index,index,candidate=chosen
+        added=core.TargetMatch(slot_index,index,candidate,score,runner)
+        return tuple(sorted((*matches,added),key=lambda m:(m.slot_index,m.candidate_index)))
+
+    def _color_syrups(self,frame,step,matches):
+        def color(img):
+            hsv=cv2.cvtColor(img,cv2.COLOR_BGR2HSV); h,s,v=cv2.split(hsv)
+            mask=(s>70)&(v>50)
+            hist=np.histogram(h[mask],bins=[0,10,20,35,60,100,140,180])[0].astype(float)
+            total=hist.sum()
+            return hist/total if total else hist
+        slots=step.target_slots if step.target_slots is not None else self.config.target_slots
+        matched_slots={m.slot_index for m in matches}
+        used={m.candidate_index for m in matches}
+        syrup={}
+        for index,candidate in enumerate(step.candidates):
+            if candidate.category!='syrup' or index in used:continue
+            rect=candidate.rect
+            crop=frame[rect.y:rect.y+int(rect.h*.72),rect.x:rect.x+rect.w]
+            syrup[index]=color(crop)
+        if not syrup:return matches
+        added=[]
+        for slot_index,slot in enumerate(slots):
+            if slot_index in matched_slots:continue
+            target=color(slot.crop(frame))
+            if not target.sum():continue
+            scored=sorted(((float(np.minimum(target,h).sum()),i) for i,h in syrup.items()),reverse=True)
+            if len(scored)<2:continue
+            (score,index),(runner,_)=scored[:2]
+            if score>=self.SYRUP_SIM and score-runner>=self.SYRUP_MARGIN and index not in used:
+                added.append(core.TargetMatch(slot_index,index,step.candidates[index],
+                                              int(round(score*100)),int(round(runner*100))))
+                used.add(index)
+        if not added:return matches
+        return tuple(sorted((*matches,*added),key=lambda m:(m.slot_index,m.candidate_index)))
+
+    def _fire_inner(self,control):
+        bar=control.bar; trim=round(bar.h*self.FIRE_TRIM)
+        return bar.x,bar.y+trim,bar.w,max(1,bar.h-2*trim)
+
+    def detect_fire_target_y(self,frame,control):
+        """Find the stationary target line inside the real (trimmed) bar."""
+        x,y,w,h=self._fire_inner(control)
+        gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+        rows=gray[y:y+h,x:x+w].mean(axis=1)
+        above=rows>=control.target_line_threshold
+        best_peak=-1.;best_y=None;index=0
+        while index<len(above):
+            if not above[index]:
+                index+=1;continue
+            end=index
+            while end<len(above) and above[end]:end+=1
+            peak_index=index+int(np.argmax(rows[index:end]));peak=float(rows[peak_index])
+            if peak>best_peak:
+                best_peak=peak;best_y=y+peak_index
+            index=end
+        return best_y
+
+    def detect_fire_fill_top(self,bar_frame,control):
+        """Contiguous fill from the interior bottom; the cap line is excluded."""
+        trim=round(control.bar.h*self.FIRE_TRIM)
+        rows=cv2.cvtColor(bar_frame,cv2.COLOR_BGR2GRAY).mean(axis=1)
+        rows=rows[trim:len(rows)-trim]
+        if rows.size==0 or rows[-1]<control.fill_threshold:return None
+        index=rows.size-1
+        while index>=0 and rows[index]>=control.fill_threshold:index-=1
+        return control.bar.y+trim+index+1
+
     def _detect_step(self,gray):
         g = gray720(gray)
         if visible(g,'beans') and visible(g,'cups'):
@@ -214,13 +322,14 @@ class CafeBot(core.CoffeeBot):
         self.retry_cursor=retry_cursor
 
     def _run_hold_step(self,step,frame):
-        if self.retry_cursor is not None and step.fire_control:
+        if step.fire_control:
             control=step.fire_control
             fill=self.analyzer.detect_fire_fill_top(control.bar.crop(frame),control)
-            if fill is not None:
-                # An existing fill has a brighter edge than the stationary target.
-                # Never interpret that edge as a fresh target or issue a second hold.
-                core.log.info('制作复核 · 布粉已经开始，等待本次火候判定结束')
+            target=self.analyzer.detect_fire_target_y(frame,control)
+            if fill is not None and target is not None and fill<=target+control.release_lead_pixels:
+                # Only skip the hold when the bar is already at the target;
+                # a partially filled resume still needs the normal hold loop.
+                core.log.info('制作复核 · 火候条已达到精确火候线，等待本次火候判定结束')
                 return True
         return super()._run_hold_step(step,frame)
 
