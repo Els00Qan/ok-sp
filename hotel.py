@@ -4,7 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from vision import Seen
-from hotel_route import Route
+from hotel_route import Route, CARD_ROUNDS
 
 with np.load(Path(__file__).with_name('hotel_hud.npz'),allow_pickle=False) as data:
     T={k:data[k] for k in data}
@@ -27,6 +27,28 @@ def score(g,key):
     if q>.5 and roi[v:v+h,u:u+w].std()<.55*t.std():
         return 0.
     return q
+
+
+# Any page whose top-left title contains 选择 is a three-way choice (催化剂选择,
+# 礼宾卡选择, 纪念品选择, ...). Read the title instead of matching templates: a
+# template only covers the pages it was cut from, and the leftover margin is a
+# few hundredths. No word is excluded -- any 选择 page is handled the same way.
+SELECT_ROI=(0,0,760,150)
+SELECT_THRESHOLD=.85
+
+
+def selecting(v,img):
+    """Return the top-left title when it contains 选择, else None.
+
+    None means "not a 选择 page", which is also the signal that the run has
+    left the card area and the next page deserves a fresh cycle.
+    """
+    if v is None or img is None:return None
+    h,w=img.shape[:2]
+    x,y,r,b=SELECT_ROI
+    for text,_,_ in v.words(img,x,y,min(r,w),min(b,h),SELECT_THRESHOLD,1.):
+        if '选择' in text:return text
+    return None
 
 
 def room(g):
@@ -241,11 +263,17 @@ class Hotel:
         self.last_valid=-100.
         self.route=Route()
         self.entry=Entry()
+        self.selecting=False
+        self.select_armed=True # armed again once a frame outside the card area is seen
         self.interrupt()
 
     def interrupt(self):
         self.route.interrupt()
         self.entry.interrupt()
+        # self.selecting is deliberately NOT cleared here: interrupt() fires on
+        # every capture gap wider than 0.52 s, and the card cycle must survive
+        # those gaps (OCR/click work makes them common). The latch is dropped
+        # in observe() once the cycle is exhausted or a non-card stage appears.
         self.hits=self.start_hits=self.result_hits=0
         self.path.last=None
         self.last_frame=self.read_at=-100.
@@ -262,6 +290,40 @@ class Hotel:
         if battle:self.result_hits=0
         if not battle:
             stage=room(g)
+            # The title, not a template, decides whether this is a 选择 page.
+            # Once seen, the run is latched: for the whole CARD_ROUNDS cycle we
+            # stay in the card stage and never read OCR again, whatever the
+            # intermediate frames look like (detail pages, upgrade steps).
+            if stage not in ('result','doors','buy','start','approach'):
+                if self.selecting:
+                    if self.route.card_rounds<CARD_ROUNDS:
+                        stage='cards'
+                    else:
+                        # The cycle is spent. Drop the latch; the page may still
+                        # be on screen (room() keeps returning cards), so wait
+                        # for a frame that is not a 选择 page before arming
+                        # again -- otherwise the same screen gets seven more.
+                        self.selecting=False
+                else:
+                    title=selecting(v,img)
+                    if title:
+                        if self.select_armed:
+                            # First 选择 page after leaving the card area: a
+                            # full cycle. Same page type twice is normal, so
+                            # this is not decided by the title.
+                            self.route.card_rounds=0
+                            self.route.card_action=''
+                        self.selecting=True
+                        self.select_armed=False
+                        stage='cards'
+                    else:
+                        # Not a 选择 page: the run left the card pages (room,
+                        # doors, lobby, anything unrecognised). Arm so the next
+                        # 选择 page gets a fresh cycle.
+                        self.select_armed=True
+            else:
+                self.selecting=False
+                self.select_armed=True
             self.result_hits=self.result_hits+1 if stage=='result' else 0
             self.hits=0
             self.current=None
