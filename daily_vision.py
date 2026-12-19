@@ -364,10 +364,15 @@ def number(text):
     return re.sub(r'\s+','',text).replace('×','x').replace('X','x').replace('：',':')
 
 def energy(v,img,area):
-    rect={'claim':(1125,20,1220,55),'detail':(1056,26,1185,56),'training':(1005,24,1154,56)}[area]
-    for s,_,_ in v.words(img,*rect,.76,3):
-        m=re.fullmatch(r'(\d{1,3})/240\+?',number(s))
-        if m and int(m[1])<=240:return int(m[1])
+    rects={'claim':((1125,20,1220,55),),'detail':((1056,26,1185,56),),
+           'training':((1005,24,1154,56),(950,10,1210,82))}[area]
+    for rect in rects:
+        try: rows=v.words(img,*rect,.76,3)
+        except Exception: rows=()
+        for s,_,_ in rows:
+            text=number(s).replace('／','/').replace('＋','+')
+            m=re.search(r'(?<!\d)(\d{1,3})/240\+?',text)
+            if m and int(m[1])<=240:return int(m[1])
 
 def cost(v,img,result=False):
     rect=(722,604,948,655) if result else (1030,595,1190,650)
@@ -425,9 +430,47 @@ def training_tab(v,img):
 
 def category(v,img,group):
     if scene(img)!='training':return None
-    names=v.words(img,158,178,360,596,.73,3)
-    matches=[(x,y) for s,x,y in names if s==group]
-    return matches[0] if len(matches)==1 and len({s for s,_,_ in names if s in GROUPS})>=2 else None
+    # The sidebar moved slightly in the new Agenda layout and can be scrolled
+    # or partially covered. Try the calibrated crop first, then a wider left
+    # column; one exact match there is enough (we do not require a second group
+    # to be readable at the same time).
+    for box,threshold,scale in (((158,178,360,596),.73,3),
+                                ((100,150,420,650),.70,2.5),
+                                ((80,130,450,690),.64,2)):
+        try: names=v.words(img,*box,threshold,scale)
+        except Exception: continue
+        matches=[(x,y) for s,x,y in names if s.replace(' ','')==group and x<420]
+        if len(matches)==1:return matches[0]
+    return None
+
+
+def training_diagnostics(v,img):
+    """Compact evidence for a failed training-list OCR read (never clicks)."""
+    try:
+        e=v.words(img,950,10,1210,82,.70,3)
+        c=v.words(img,80,130,450,690,.62,2.5)
+        return (f'场景={scene(img)!r}；体力={"|".join(s for s,_,_ in e)}；'
+                f'分类={"|".join(s for s,_,_ in c)}')
+    except Exception as exc:
+        return f'诊断读取失败：{exc!r}'
+
+
+def training_choice(v,img,group,name,unit):
+    """Read the selected category + Vitality; or use an already visible target.
+
+    The new Agenda can sit on the Training Target view, where the category
+    sidebar is hidden but the wanted dungeon's 前往 link is already on screen.
+    An empty category point means "do not click a category first".
+    """
+    if scene(img)!='training':return None
+    funds=energy(v,img,'training')
+    if funds is None:return None
+    if funds<unit:return (),funds
+    loc=category(v,img,group)
+    if loc:return loc,funds
+    if destination(v,img,name):return (),funds
+    return None
+
 
 def destination(v,img,name):
     if scene(img)!='training':return None

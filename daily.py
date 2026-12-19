@@ -574,20 +574,23 @@ class Route:
             self.page('world')
         self.todo('training')
         def read_list(img):
-            if dv.scene(img)!='training':return None
-            funds=dv.energy(self.reader,img,'training')
-            if funds is None:return None
-            if funds<plan.unit:return (),funds
-            loc=dv.category(self.reader,img,plan.group)
-            if loc:return loc,funds
-        pt,available=self.stable(read_list,'分类或当前体力无法核对')
+            return dv.training_choice(self.reader,img,plan.group,plan.name,plan.unit)
+        try:
+            pt,available=self.stable(read_list,'分类或当前体力无法核对')
+        except RuntimeError:
+            try:
+                self.note('历练 · 未核对分类/体力：'+
+                          dv.training_diagnostics(self.reader,self.frame()))
+            except Exception:
+                pass
+            raise
         self.book.cap_to_balance(available)
         if not self.book.left:
             self.note('体力不足一份，跳过历练')
             self.home()
             return False
         self.note(f'历练 · 当前 {available} 点，本次计划消耗 {self.book.limit} 点')
-        self.click(*pt)
+        if pt:self.click(*pt)
         for index in range(6):
             def read_card(img):
                 if dv.scene(img)=='training':return dv.destination(self.reader,img,plan.name) or ()
