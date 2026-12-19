@@ -171,10 +171,26 @@ class _SettlementVisible(Exception):
 class CafeAnalyzer(core.Analyzer):
     """Secondary two-label check for scaled or compressed order panels."""
     FIRE_TRIM=.12          # ignore the bright cap below the real fire bar
-    CUP_MIN=12             # low-res cup icons are much weaker than bean icons
-    CUP_MARGIN=3
+    # The 1571px capture was calibrated at 12/3. Wider windows give SIFT more
+    # detail, so tighten the fallback there instead of using one fixed gate.
+    CUP_MIN_LOW,CUP_MIN_HIGH=12,17
+    CUP_MARGIN_LOW,CUP_MARGIN_HIGH=3,5
+    source_width_reader=None
     SYRUP_SIM=.85
     SYRUP_MARGIN=.25
+
+    def _cup_thresholds(self):
+        reader=getattr(self,'source_width_reader',None)
+        try:
+            width=reader() if callable(reader) else reader
+            width=float(width) if width else None
+        except Exception:
+            width=None
+        if not width:return self.CUP_MIN_LOW,self.CUP_MARGIN_LOW
+        scale=width/self.config.baseline[0]
+        t=max(0.,min(1.,(scale-.58)/.37))
+        return (round(self.CUP_MIN_LOW+(self.CUP_MIN_HIGH-self.CUP_MIN_LOW)*t),
+                round(self.CUP_MARGIN_LOW+(self.CUP_MARGIN_HIGH-self.CUP_MARGIN_LOW)*t))
 
     def analyze(self,frame,*,skip_actions_for_step=None):
         obs=super().analyze(frame,skip_actions_for_step=skip_actions_for_step)
@@ -192,9 +208,11 @@ class CafeAnalyzer(core.Analyzer):
         return replace(obs,target_matches=matches) if matches!=obs.target_matches else obs
 
     def _relaxed_cups(self,gray,step,candidate_descriptors,matches):
+        cup_min,cup_margin=self._cup_thresholds()
         slots=step.target_slots if step.target_slots is not None else self.config.target_slots
         used_slots={m.slot_index for m in matches}
         used_cups={m.candidate_index for m in matches if m.candidate.category=='cup'}
+        strict_cup=bool(used_cups)
         cup_indices=[i for i,c in enumerate(step.candidates) if c.category=='cup' and i not in used_cups]
         if len(cup_indices)<2:return matches
         additions=[]
@@ -206,11 +224,14 @@ class CafeAnalyzer(core.Analyzer):
                            for i in cup_indices),reverse=True)[:2]
             if len(scored)<2:continue
             (score,index),(runner,_)=scored
-            if score>=self.CUP_MIN and score-runner>=self.CUP_MARGIN:
+            if score>=cup_min and score-runner>=cup_margin:
                 additions.append(core.TargetMatch(slot_index,index,step.candidates[index],score,runner))
                 used_slots.add(slot_index); used_cups.add(index)
                 cup_indices=[i for i,c in enumerate(step.candidates)
                              if c.category=='cup' and i not in used_cups]
+                # A relaxed cup can be noisy. Allow a second cup only when the
+                # first was a strict match (the two-cup order P1 case).
+                if not strict_cup:break
                 if len(cup_indices)<2:break
         if not additions:return matches
         return tuple(sorted((*matches,*additions),key=lambda m:(m.slot_index,m.candidate_index)))
@@ -337,8 +358,20 @@ class CafeBot(core.CoffeeBot):
     def __init__(self,config,*,retry_cursor=None):
         self.config = config
         self.analyzer = CafeAnalyzer(config)
+        self.analyzer.source_width_reader=self._source_width
         self.screen = self.input = None
         self.retry_cursor=retry_cursor
+
+    def _source_width(self):
+        screen=getattr(self,'screen',None)
+        dims=getattr(screen,'dims',None)
+        width=getattr(dims,'width',None)
+        if width:return width
+        width=getattr(screen,'actual_width',None)
+        if width:return width
+        frame=getattr(screen,'last_frame',None)
+        try:return frame.shape[1] if frame is not None else None
+        except Exception:return None
 
     def _run_hold_step(self,step,frame):
         if step.fire_control:

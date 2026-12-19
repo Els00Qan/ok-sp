@@ -255,6 +255,59 @@ class CoffeeSelection(TestCase):
         self.assertLess(point[1],candidate.click[1])
         self.assertLess(point[1],candidate.rect.y+candidate.rect.h)
 
+    def test_cup_fallback_thresholds_scale_with_source_width(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        self.assertEqual(a._cup_thresholds(),(12,3))
+        for width,expected in {1280:(12,3),1571:(12,3),1920:(14,4),
+                               2560:(17,5),2730:(17,5)}.items():
+            with self.subTest(width=width):
+                a.source_width_reader=lambda w=width:w
+                self.assertEqual(a._cup_thresholds(),expected)
+
+    def test_one_relaxed_cup_does_not_add_second_noisy_cup(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        a.matcher=Mock()
+        step=self.cfg.steps[0]
+        descriptors=iter([('slot',i) for i in range(len(self.cfg.target_slots))])
+        a.matcher.descriptors.side_effect=lambda crop,upscale=None:next(descriptors)
+        scores={('slot',1):{5:16,4:5,3:1,0:0,1:0,2:0},
+                ('slot',2):{3:16,4:5,5:1,0:0,1:0,2:0}}
+        a.matcher.good_matches.side_effect=lambda td,cd:scores.get(td,{}).get(cd,0)
+        got=a._relaxed_cups(np.zeros((1536,2730),np.uint8),step,
+                            tuple(range(len(step.candidates))),())
+        self.assertEqual([(m.slot_index,m.candidate.name) for m in got],[(1,'大杯')])
+
+    def test_high_resolution_uses_stricter_cup_threshold(self):
+        a=CafeAnalyzer.__new__(CafeAnalyzer)
+        a.config=self.cfg
+        a.matcher=Mock()
+        step=self.cfg.steps[0]
+        descriptors=iter([('slot',i) for i in range(len(self.cfg.target_slots))])
+        a.matcher.descriptors.side_effect=lambda crop,upscale=None:next(descriptors)
+        # 14 points / 5-point margin: accepted at 1571px, rejected at 2560px.
+        scores={('slot',1):{5:14,4:9,0:3,1:2,2:1,3:0},
+                ('slot',2):{3:11,4:10,5:2,0:0,1:0,2:0}}
+        a.matcher.good_matches.side_effect=lambda td,cd:scores.get(td,{}).get(cd,0)
+        cand=tuple(range(len(step.candidates)))
+        gray=np.zeros((1536,2730),np.uint8)
+        a.source_width_reader=lambda:2560
+        self.assertEqual(a._relaxed_cups(gray,step,cand,()),())
+        descriptors=iter([('slot',i) for i in range(len(self.cfg.target_slots))])
+        a.source_width_reader=lambda:1571
+        got=a._relaxed_cups(gray,step,cand,())
+        self.assertEqual([(m.slot_index,m.candidate.name) for m in got],[(1,'大杯')])
+
+    def test_cafebot_reads_source_width_from_capture(self):
+        bot=CafeBot(self.cfg)
+        class Dims:
+            width=1571
+        bot.screen=Mock(dims=Dims(),actual_width=None,last_frame=None)
+        self.assertEqual(bot.analyzer.source_width_reader(),1571)
+        bot.screen=Mock(dims=None,actual_width=1920)
+        self.assertEqual(bot.analyzer.source_width_reader(),1920)
+
     def test_color_syrup_fallback_finds_fuzzy_hazelnut(self):
         a=CafeAnalyzer.__new__(CafeAnalyzer)
         a.config=self.cfg
