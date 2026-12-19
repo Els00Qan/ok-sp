@@ -809,3 +809,93 @@ class Budgets(unittest.TestCase):
         with patch('entry.Entry.loop',return_value='验证'),patch('daily.locate') as locate:
             self.assertEqual(d.loop('',None),'验证')
             locate.assert_not_called()
+
+
+class WeeklyClaim(unittest.TestCase):
+    def test_weekly_bill_accepts_single_60_tier_without_a_second_row(self):
+        import numpy as np
+        import daily_vision as dv
+        reader=Mock()
+        reader.words.return_value=[('消耗60获取奖励',540,320)]
+        img=np.zeros((720,1280,3),np.uint8)
+        def locate(g,key,box,q=.73):
+            if key=='radio' and 300<=box[1]<=340:return (872,314)
+        with patch('daily_vision.scene',return_value='claim'), \
+             patch('daily_vision.energy',return_value=124), \
+             patch('daily_vision.has',side_effect=lambda g,k,q=.77,box=None:False), \
+             patch('daily_vision.locate',side_effect=locate):
+            bill=dv.bill(reader,img)
+        self.assertEqual(bill,Bill(124,60,1,1))
+        self.assertEqual(Ledger(Plan(group='重案回顾',name='永恒与瞬息',budget=120)).choice(bill),1)
+
+    def test_weekly_receipt_reads_the_single_confirm_button(self):
+        import numpy as np
+        import daily_vision as dv
+        reader=Mock(); reader.words.return_value=[('确认',640,580)]
+        img=np.zeros((720,1280,3),np.uint8)
+        with patch('daily_vision.scene',return_value=''):
+            self.assertEqual(dv.weekly_receipt(reader,img),(640,580))
+        reader.words.return_value=[]
+        with patch('daily_vision.scene',return_value=''):
+            self.assertIsNone(dv.weekly_receipt(reader,img))
+
+    def test_weekly_payout_uses_single_tier_button_then_confirms_to_detail(self):
+        from daily_vision import Bill
+        r=Route.__new__(Route)
+        r.reader=None
+        r.note=Mock()
+        r.plan=Plan(group='重案回顾',name='永恒与瞬息',budget=120)
+        r.book=Ledger(r.plan)
+        r.click=Mock()
+        r.leave_detail=Mock()
+        r.stable=Mock(side_effect=[Bill(124,60,1,1),(643,650),'detail'])
+        self.assertTrue(r.payout())
+        self.assertEqual(r.click.call_args_list,[call(754,502),call(643,650)])
+        self.assertEqual((r.book.confirmed,r.book.pending,r.book.remaining),(60,0,64))
+        r.leave_detail.assert_not_called()
+        # A second claim is still possible; it starts and ends on the detail page.
+        r.stable=Mock(side_effect=[Bill(64,60,1,1),(643,650),'detail'])
+        self.assertFalse(r.payout())
+        self.assertEqual(r.click.call_args_list[-2:],[call(754,502),call(643,650)])
+        self.assertEqual((r.book.confirmed,r.book.pending),(120,0))
+        r.leave_detail.assert_called_once()
+
+    def test_weekly_marker_falls_back_to_large_bright_loop(self):
+        import cv2
+        import numpy as np
+        import daily_vision as dv
+        img=np.zeros((720,1280,3),np.uint8)
+        cv2.ellipse(img,(400,210),(180,95),0,0,360,(255,255,255),-1)
+        point=dv.weekly_marker(img)
+        self.assertIsNotNone(point)
+        self.assertAlmostEqual(point[0],400,delta=12)
+        self.assertAlmostEqual(point[1],210,delta=12)
+        tiny=np.zeros((720,1280,3),np.uint8)
+        cv2.circle(tiny,(400,200),10,(255,255,255),-1)
+        self.assertIsNone(dv.weekly_marker(tiny))
+
+    def test_weekly_execute_reenters_detail_between_budgeted_claims(self):
+        r=Route.__new__(Route)
+        r.plan=Plan(group='重案回顾',name='永恒与瞬息',budget=120)
+        r.book=Ledger(r.plan); r.free=0; r.reader=None
+        for name in ('note','page','home','send','click','stable','attack','cam','battle',
+                     'select','setup','enter','estate','gifts','battle_pass','stages','payout'):
+            setattr(r,name,Mock())
+        r.page.return_value='world'
+        r.select.return_value=True
+        r.payout.side_effect=[True,False]
+        order=Mock()
+        for name in ('enter','battle','payout'):
+            order.attach_mock(getattr(r,name),name)
+        r.execute()
+        calls=[c[0] for c in order.method_calls]
+        self.assertEqual(calls,['enter','battle','payout','enter','battle','payout'])
+
+    def test_leave_detail_backs_out_to_world(self):
+        r=Route.__new__(Route)
+        r.frame=Mock(return_value=None); r.send=Mock(); r.wait=Mock(); r.home=Mock()
+        r.page=Mock(return_value='world')
+        with patch('daily.dv.navigation',side_effect=['detail','training','world']):
+            r.leave_detail()
+        self.assertEqual(r.send.call_args_list,[call('menu'),call('menu')])
+        r.home.assert_not_called()

@@ -300,6 +300,19 @@ class Route:
             self.send('menu')
             self.page('world')
 
+    def leave_detail(self):
+        """Back out of the weekly detail page after its Confirm screen."""
+        for _ in range(4):
+            state=dv.navigation(self.frame())
+            if state=='world':return
+            if state=='menu':
+                self.send('menu')
+                self.page('world')
+                return
+            self.send('menu')
+            self.wait(.45)
+        self.home()
+
     def menu(self,key):
         if self.page('world','menu')=='world':
             self.send('menu')
@@ -803,7 +816,7 @@ class Route:
         raise RuntimeError('历练战斗超时')
 
     def payout(self,resumed=False):
-        b=self.stable(lambda a:dv.bill(self.reader,a),'未识别到两档奖励和体力余额')
+        b=self.stable(lambda a:dv.bill(self.reader,a),'未识别到奖励档位和体力余额')
         n=self.book.choice(b)
         if resumed:self.book.cap_to_balance(b.available)
         if not n:raise RuntimeError('剩余预算或体力不足一份，未领取')
@@ -813,7 +826,24 @@ class Route:
         if b.selected!=n:raise RuntimeError('领取倍率没有切换成功，未领取')
         self.book.reserve(b)
         self.note(f'历练 · {n} 倍 · 本次 {self.book.pending} 点 · 原有 {b.available} 点')
-        self.click(754,510)
+        # 重案回顾's single ×60 dialog has one fewer row, so its Claim Rewards
+        # button sits slightly higher than the two-tier page's button.
+        single=b.maximum==1
+        self.click(754,502 if single else 510)
+        if single:
+            point=self.stable(lambda a:dv.weekly_receipt(self.reader,a),
+                              '未确认周本结算页，停止重复领取',18)
+            self.click(*point)
+            def landed(a):
+                if dv.navigation(a)=='world':return 'world'
+                info=dv.detail(self.reader,a)
+                if info and info[0]==self.plan.name:return 'detail'
+            state=self.stable(landed,'未确认周本结算返回',20)
+            result=(self.plan.unit,self.book.pending//self.plan.unit)
+            again=self.book.settle(result) and not resumed
+            self.note('历练 · '+self.book.summary())
+            if not again and state=='detail':self.leave_detail()
+            return again
         result=self.stable(lambda a:dv.receipt(self.reader,a),'未见历练结算，停止重复领取',18)
         # The x2 badge is close to reward-count digits and can false-match on
         # a single-reward result. The printed cost is authoritative: once it
@@ -900,6 +930,7 @@ class Route:
                     while True:
                         self.battle()
                         if not self.payout():break
+                        if self.plan.group=='重案回顾':self.enter()
                     self.page('world',timeout=60)
                 # select() also returns to the world when funds are insufficient.
                 initial='world'

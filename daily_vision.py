@@ -320,9 +320,10 @@ def weekly_complete(img):
 def weekly_marker(img):
     # The floating white loop grows with distance travelled. Search a pyramid
     # and compare the light trails without the surrounding arena brightness.
-    roi=gray(img)[:592]
+    g=gray(img)[:592]
+    roi=g
     best=None
-    score=.51
+    score=.44
     for scale in (2,4,8):
         roi=cv2.resize(roi,None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA)
         detail=_trails(roi)
@@ -334,7 +335,28 @@ def weekly_marker(img):
             if roi[cy-2:cy+3,cx-2:cx+3].max()<200:continue
             best=(cx*scale,cy*scale)
             score=value
-    return best
+    return best or _weekly_blob(g)
+
+
+def _weekly_blob(g):
+    """Large bright ∞ fallback for close/overexposed frames.
+
+    When the loop fills the screen its thin trail shape no longer matches the
+    small templates (approach frames can score only ~0.40 while still being
+    clearly visible). A large, bright, upper-screen component is unambiguous in
+    the reward arena and is enough to turn toward it and resume template lock.
+    """
+    mask=(g>210).astype(np.uint8)
+    n,labels,stats,cent=cv2.connectedComponentsWithStats(mask,8)
+    best=None
+    for i in range(1,n):
+        x,y,w,h,area=map(int,stats[i])
+        if area<5000 or w<120 or h<60 or w>=1000 or h>=500:continue
+        if y+h<=70:continue  # the performance overlay strip is not the loop
+        cx,cy=cent[i]
+        if cy>430:continue
+        if best is None or area>best[0]:best=(area,int(round(cx)),int(round(cy)))
+    return best[1:] if best else None
 
 def _trails(g):
     return cv2.subtract(g,cv2.GaussianBlur(g,(0,0),2))
@@ -515,10 +537,22 @@ def bill(v,img):
             slot=2 if m[2] else 1
             if abs(y-(320 if slot==1 else 408))>10 or slot in charges:return None
             charges[slot]=int(m[1])
-    if charges.get(1) not in (30,60) or not has(g,'opt1',.76):return None
-    if not has(g,'opt2',.76) or charges.get(2)!=charges[1]*2:return None
+    if charges.get(1) not in (30,60):return None
     checked=[i for i,y in ((1,319),(2,408)) if locate(g,'radio',(856,y-18,898,y+19),.88)]
-    if len(checked)==1:return Bill(available,charges[1],checked[0],2)
+    opt1=has(g,'opt1',.76)
+    opt2=has(g,'opt2',.76)
+    if 2 in charges or opt2:
+        if not opt1 or not opt2 or charges.get(2)!=charges[1]*2:return None
+        if len(checked)==1:return Bill(available,charges[1],checked[0],2)
+        return None
+    # 重案回顾 only offers a single 60-stamina claim tier; there is no ×2 row
+    # or second radio. Requiring both tiers here made that reward unclaimable.
+    # The selected blue row can also dim its ×1 contrast below has()'s std
+    # check, so the OCR charge row and single tier are the authority here.
+    if charges[1]!=60:return None
+    if len(checked)==1 and checked[0]==1:return Bill(available,60,1,1)
+    if not checked:return Bill(available,60,1,1)
+    return None
 
 
 def travel(v,img,plan):
@@ -657,3 +691,20 @@ def receipt(v,img):
     count=2 if has(gray(img),'x2',.72,(300,256,972,504)) else 1
     charge=cost(v,img,True)
     if charge:return charge,count
+
+
+def weekly_receipt(v,img):
+    """Single-tier 重案回顾 completion page (after the one ×60 claim).
+
+    Unlike a normal gauntlet result it has no 再来一次/退出 buttons, only a
+    centred Confirm button under the obtained rewards. OCR just that button;
+    callers only use this after their own weekly claim.
+    """
+    if scene(img)=='result':return None
+    for box,scale in (((440,560,840,710),2.5),((400,540,880,715),1.8)):
+        try: words=v.words(img,*box,.68,scale)
+        except Exception: words=[]
+        hits=[(x,y) for t,x,y in words
+              if t in ('确认','确定','完成','确认领取','确认奖励','确认完成','继续')
+              or ('确认' in t and len(t)<=6)]
+        if len(hits)==1:return hits[0]
