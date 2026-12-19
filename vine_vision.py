@@ -25,6 +25,21 @@ def match(g,key,q=.80,region=None):
     return strength>q and area[v:v+h,u:u+w].std()>.65*t.std()
 
 
+def find(g,key,q=.80,region=None):
+    """Like match(), but return the matched template's centre for a shifted button."""
+    t=BANK[key]
+    h,w=t.shape
+    x,y=BANK['xy_'+key]
+    x1,y1,x2,y2=region or (x-4,y-4,x+w+4,y+h+4)
+    area=g[y1:y2,x1:x2]
+    if area.shape[0]<h or area.shape[1]<w:return None
+    _,strength,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(area,t,cv2.TM_CCOEFF_NORMED))
+    if strength<=q:return None
+    patch=area[v:v+h,u:u+w]
+    if patch.std()<=.65*t.std():return None
+    return x1+u+w//2,y1+v+h//2
+
+
 def positions(n=8):
     if n==10:
         return [round(348+58.9*j) for j in range(10)]

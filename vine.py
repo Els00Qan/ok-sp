@@ -13,7 +13,7 @@ from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,overview,start_next
-from vine_vision import (counters,hand_size,informants,levels,lifted,match,positions,preview,
+from vine_vision import (counters,find,hand_size,informants,levels,lifted,match,positions,preview,
                          read_hand,quill_marks,shop_funds,shop_slot_empty,shop_refresh,store_offers,stamps,table,
                          stamp_symbol,stamp_caption,stamp_cards,unraised_cards)
 
@@ -201,7 +201,10 @@ def stage(g,reader=None):
         if loss_receipt(g):return 'loss_receipt'
         return ''
     if match(g,'success'):
-        if match(g,'claim') and match(g,'chest'):return 'claim'
+        # The rewritten three-button victory page shifts 领取奖励 right by
+        # ~56 px while 跳过并退出 / 重新挑战 take the old spots.  Locate the
+        # button in the bottom band instead of requiring its old fixed xy.
+        if match(g,'chest') and find(g,'claim',.78,(730,625,1000,700)):return 'claim'
         if retry_page(g):return 'receipt' if match(g,'received') else 'skipped'
         if match(g,'win_info') and match(g,'loss_continue') and not any(
                 match(g,k) for k in ('claim','chest','retry','leave','skip')):return 'victory'
@@ -375,18 +378,28 @@ def bill(v,img,failed=False):
     # Loss has three buttons, placing the fee and claim 64 px farther right.
     dx=64 if failed else 0
     if stage(g)!=('lost_options' if failed else 'claim'):return None
-    if not match(g,'fee',.75,(760+dx,610,836+dx,642)):return None
+    # New reward page shifts the cost label right; old layout still matches.
+    if not match(g,'fee',.75,(730+dx,600,980+dx,650)):return None
     pair=fraction(digits(v,img,(585,388,692,415)))
     money=balance(v,img)
     if not pair or money is None:return None
     n,limit=pair
-    if not 1<=n<=limit<=6:return None
+    # The updated page allows up to 15 reward shares (old pages capped at 6).
+    if not 1<=n<=limit<=30:return None
     if digits(v,img,(590,481,689,505))!=str(n*5000):return None
     # The single digit 5 often disappears from the OCR detector.
     from vine_vision import BANK,corr
     scores=sorted(((corr(g[612:638,793+dx:856+dx],BANK['cost'+str(k)]),k) for k in range(1,7)),reverse=True)
-    if scores[0][1]!=n or scores[0][0]<.86 or scores[0][0]-scores[1][0]<.018:return None
-    if n>1 and digits(v,img,(830+dx,612,868+dx,640))!=str(n*5):return None
+    old_ok=(scores[0][1]==n and scores[0][0]>=.86 and scores[0][0]-scores[1][0]>=.018
+            and (n<=1 or digits(v,img,(830+dx,612,868+dx,640))==str(n*5)))
+    # New page: 消耗：<cost> at x≈865..940, cost is always n×5 (75 for 15).
+    new_ok=False
+    try:
+        fee=digits(v,img,(865,608,940,642))
+        new_ok=bool(re.fullmatch(r'\d{1,3}',fee)) and int(fee)==n*5
+    except Exception:
+        pass
+    if not (old_ok or new_ok):return None
     return n,limit,money
 
 
@@ -693,10 +706,16 @@ class Vine:
         opt=self.opt
         require(not failed or opt.auto_shares,'未开启自动领奖，不领取失败奖励')
         if not opt.claim:
+            point=None
             def skip(a,g):
-                return stage(g)=='claim' and match(g,'skip')
-            self.wait(skip,'未确认跳过按钮，未领取')
-            self.click(468,659,.35)
+                nonlocal point
+                if stage(g)!='claim':return None
+                point=find(g,'skip',.78,(300,625,1000,700))
+                return point
+            point,_=self.wait(skip,'未确认跳过按钮，未领取')
+            # New page's 跳过并退出 sits left of the old slot; keep the old
+            # click for the old layout and use the located centre for the new.
+            self.click(*(point if point[0]<430 else (468,659)),.35)
             self.report('已选择跳过体力奖励')
             return
         old=None
@@ -732,7 +751,12 @@ class Vine:
         # The cursor may wait for the user to finish moving. If delayed, check
         # the entire bill again in the bridge, not just the button graphic.
         self.b.payment_check=lambda frame:read(frame)==current
-        try:self.click(872 if failed else 808,659,.4)
+        try:
+            claim_point=(872 if failed else 808,659)
+            if not failed:
+                found=find(gray(self.sample()),'claim',.78,(730,625,1000,700))
+                if found and found[0]>840:claim_point=found
+            self.click(*claim_point,.4)
         finally:self.b.payment_check=None
         def paid(a,g):
             return ((loss_receipt(g) if failed else stage(g)=='receipt') and balance(self.v,a)==money-n*5 and

@@ -1037,6 +1037,50 @@ class Takeover(TestCase):
         paste(a,BANK['edge'][:,:,None],30,level_y(active)+4)
         return a
 
+    def reward_page(self):
+        """The current three-button 竞秘成功 page: shifted buttons and up to 15 shares."""
+        a=screen('success','chest')
+        for key,(x,y) in {
+            'claim':(825,642),'skip':(371,645),'leave':(413,645),'retry':(605,646),
+            'fee':(820,614),'more':(735,333),'less':(512,333),
+        }.items():
+            paste(a,BANK[key][:,:,None],x,y)
+        return a
+
+    def test_new_reward_page_is_recognized_and_skipped_at_shifted_button(self):
+        a=self.reward_page()
+        self.assertEqual(stage(gray(a)),'claim')
+        b=Run(a,screen())
+        b.settlement()
+        self.assertEqual(len(b.clicks),1)
+        x,y=b.clicks[0]
+        self.assertTrue(370<=x<=415 and 645<=y<=675)
+        self.assertIn('已选择跳过体力奖励',b.log[-1])
+
+    def test_new_reward_page_reads_15_shares_75_cost_and_196_free_time(self):
+        from vine import bill
+        from unittest.mock import Mock
+        a=self.reward_page()
+        reader=Mock()
+        def words(img,x,y,r,b,*args,**kw):
+            rows={
+                (585,388):[('15/15',639,401)],
+                (1150,26):[('196/300',1194,41)],
+                (590,481):[('75000',642,491)],
+                (865,608):[('75',895,625)],
+            }
+            return rows.get((x,y),[])
+        reader.words.side_effect=words
+        self.assertEqual(bill(reader,a),(15,15,196))
+
+    def test_new_reward_skip_then_enters_default_level(self):
+        b=Run(self.reward_page(),self.choice_page(active=5,cleared=5),
+              screen('begin','foe'),self.loss,rounds=2)
+        b.run()
+        self.assertEqual((b.started,b.done,b.spent),(2,1,0))
+        self.assertEqual(b.clicks[0],(392,660))
+        self.assertEqual(b.clicks[1:],[(1118,660),(640,646)])
+
     def test_final_choice_direct_return_respects_last_start_and_balance(self):
         a=self.choice_page()
         for options,message in [({},'已达到开局次数'),(dict(rounds=0,claim=True),'不足 5 点')]:
