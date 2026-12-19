@@ -51,6 +51,25 @@ class UpdatesTest(unittest.TestCase):
         self.assertEqual(ui.notes_text(entry), "- 新增功能\n- 修复问题")
         self.assertEqual(ui.notes_text({"version": "v0.2.4"}), "")
 
+    def test_update_text_strips_markdown_and_caps_long_notes(self):
+        entry = {"version": "v0.2.6", "update_note": [
+            "## 标题",
+            "- **重要** 更新 `resilience.py`",
+            "---",
+            "**GitHub 下载困难？** 前往 [Mirror酱下载页](https://mirrorchyan.com/zh/projects?rid=ok-sp)。",
+        ]}
+        text = ui.notes_text(entry)
+        self.assertNotIn('**', text)
+        self.assertNotIn('`', text)
+        self.assertNotIn('](', text)
+        self.assertIn('重要 更新 resilience.py', text)
+        self.assertIn('Mirror酱下载页（https://mirrorchyan.com/zh/projects?rid=ok-sp）', text)
+        self.assertNotIn('---', text)
+        long = {"update_note": ["- 第%d条 "%i+("内容"*80) for i in range(60)]}
+        capped = ui.notes_text(long)
+        self.assertLessEqual(len(capped), ui.NOTES_LIMIT+100)
+        self.assertIn('完整更新记录请前往发布页或关于页查看', capped)
+
     def test_stalled_startup_check_is_skipped(self):
         cancelled = threading.Event()
 

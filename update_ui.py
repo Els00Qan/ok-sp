@@ -7,6 +7,7 @@ idle and in front, then OK-SP restarts. A source checkout only reports releases.
 """
 import logging
 import os
+import re
 import threading
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
@@ -21,6 +22,7 @@ VERSION = pyappify.app_version or "开发版"
 CHECK_MS = 6000      # the startup check gives up after this
 CHECK_TIMEOUT = 6    # seconds without an answer from a source
 STALL_TIMEOUT = 15   # seconds without data before a download is cancelled
+NOTES_LIMIT = 2200   # keep the update dialog compact if a release note grows long
 
 
 def newest(entries):
@@ -37,7 +39,20 @@ def newest(entries):
 
 def notes_text(entry):
     """The update dialog shows only the release changelog, without boilerplate."""
-    return "\n".join(pyappify.entry_notes(entry, "zh_CN") or []).strip()
+    raw="\n".join(pyappify.entry_notes(entry, "zh_CN") or []).strip()
+    if not raw:return ''
+    # QMessageBox uses plain text: strip Markdown markers instead of showing
+    # literal ** / ` / [text](url) in the dialog.
+    text=re.sub(r'\[([^\]]+)\]\(([^)]+)\)',r'\1（\2）',raw)
+    text=re.sub(r'(?m)^\s*#{1,6}\s*','',text)
+    text=re.sub(r'(?m)^\s*---+\s*$','',text)
+    text=text.replace('**','').replace('__','').replace('`','')
+    text=re.sub(r'\n{3,}','\n\n',text).strip()
+    if len(text)>NOTES_LIMIT:
+        cut=text.rfind('\n',0,NOTES_LIMIT)
+        if cut<NOTES_LIMIT//2:cut=NOTES_LIMIT
+        text=text[:cut].rstrip()+'\n\n……完整更新记录请前往发布页或关于页查看。'
+    return text
 
 
 def start_install(job_path):
