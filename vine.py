@@ -12,7 +12,7 @@ from vine_rules import DEFAULT_STRATEGY,STRATEGIES,Rules,mark_key,plan
 from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
-from vine_route import actor,character_page,cleared,locked,overview,start_next
+from vine_route import actor,character_page,cleared,locked,start_next
 from vine_vision import (counters,find,hand_size,informants,levels,lifted,match,positions,preview,
                          read_hand,quill_marks,shop_funds,shop_slot_empty,shop_refresh,store_offers,stamps,table,
                          stamp_symbol,stamp_caption,stamp_cards,unraised_cards)
@@ -658,50 +658,6 @@ class Vine:
         self.wait(lambda a,g:here(a,g)==(who,self.difficulty),'未能恢复本局难度，未开局')
         self.click(1118,660,.5)
 
-    def enter_default(self,state):
-        """Enter the current role's game-default level, without restoring an old pick."""
-        require(state in ('start','hero'),'未返回角色或关卡选择页，不能进入默认关卡')
-        if state=='start' and match(gray(self.sample()),'level_back'):
-            # A post-result level list can keep the old row selected. Go back
-            # to the role page and let its 挑战 button choose the fresh default.
-            self.click(1230,40,.5)
-            self.wait(lambda a,g: stage(g)=='hero','未返回角色选择页',10)
-            state='hero'
-        if state=='hero':
-            raw=self.sample(); g=gray(raw)
-            require(character_page(g),'未确认角色页，不能进入默认关卡')
-            info=overview(self.v,raw,g)
-            if info:
-                who,count,total=info
-                if self.current_level and who and who!=self.current_level[0]:
-                    raise core.BotError('当前角色已变化，未进入默认关卡')
-                self.current_level=(who,count)
-            self.click(1107,632,.5)
-            self.wait(lambda a,g:'start' if self.is_start(a,g) else None,
-                      '未确认开始竞秘页面',10)
-        self.wait(lambda a,g:'start' if self.is_start(a,g) else None,
-                  '未识别当前角色默认关卡')
-        raw=self.sample(); g=gray(raw)
-        level=selected_difficulty(g)
-        who=actor(self.v,raw,g,False)
-        if self.current_level and who and who!=self.current_level[0]:
-            raise core.BotError('当前角色已变化，未进入默认关卡')
-        if level is not None:self.difficulty=level
-        if who:self.current_level=(who,level if level is not None else
-                                   (self.current_level[1] if self.current_level else 0))
-        if who and level is not None:
-            self.report(f'当前角色默认关卡 · 角色 {who:02d} · 第 {level+1} 关')
-        elif who:self.report(f'当前角色默认关卡 · 角色 {who:02d}')
-        else:self.report('进入当前角色默认关卡')
-        self.click(1118,660,.5)
-
-    def is_start(self,a,g):
-        """Recognise both the legacy 8-level list and the 3-difficulty start page."""
-        if stage(g)=='start' or match(g,'start'):return True
-        try: words=self.v.words(a,950,600,1250,700,.78,1.5)
-        except Exception:return False
-        return any('开始竞秘' in t.replace(' ','') for t,_,_ in words)
-
     def settlement(self,failed=False):
         opt=self.opt
         require(not failed or opt.auto_shares,'未开启自动领奖，不领取失败奖励')
@@ -1151,8 +1107,8 @@ class Vine:
             self.rhythm_runs+=1
 
     def after_result(self,again,*,settled=False):
-        # Both modes now return to selection for the next run: advance follows
-        # the next difficulty, while repeat follows the role's current default.
+        # Advancing requires a verified return to selection. Repeating can
+        # use the result screen's retry button, which preserves the difficulty.
         advance=again and self.opt.advance
         if not self.opt.claim and not settled:
             def after_skip(a,g):
@@ -1174,7 +1130,8 @@ class Vine:
                 if not again and state in ('start','hero'):return
                 if again and state=='begin':return
                 if again and state in ('start','hero'):
-                    return self.enter_default(state)
+                    self.same_difficulty(state)
+                    return
                 raise core.BotError('当前难度的重新挑战按钮未出现，已停止')
         g=gray(self.sample())
         require(retry_page(g),'结算页已变化，未重试')
@@ -1184,11 +1141,8 @@ class Vine:
                                '未返回角色或关卡选择页',15)
             return start_next(self,screen,stage,selected_difficulty)
         if again:
-            self.report('结算完成 · 进入当前角色默认关卡')
-            self.click(467,659,.55)
-            screen,_=self.wait(lambda a,g:stage(g) if stage(g) in ('hero','start') else None,
-                               '未返回角色或关卡选择页',15)
-            return self.enter_default(screen)
+            self.report('重新挑战 · 沿用本局难度')
+            self.click(810,659,.5)
         else:self.click(467,659,.35)
 
     def defeat_options(self,state):
@@ -1320,12 +1274,9 @@ class Vine:
                     require(money is not None,'未核实空闲行程余额，未开局')
                     reason=self.budget_stop(money)
                     if reason:return self.summary(reason)
-                if entry and not self.opt.advice and s in ('start','hero'):
-                    if self.opt.advance:
-                        if not start_next(self,s,stage,selected_difficulty):
-                            return self.summary('没有后续已解锁角色')
-                    else:
-                        self.enter_default(s)
+                if self.opt.advance and entry and s in ('start','hero'):
+                    if not start_next(self,s,stage,selected_difficulty):
+                        return self.summary('没有后续已解锁角色')
                     entry=False
                     last='start'
                     continue
@@ -1365,15 +1316,14 @@ class Vine:
                         self.report(f'第 {self.started} 局 · 剩余体力预算 {self.opt.budget-self.spent} 点')
                     else:self.report(f'开局 {self.started}/{limit} · 已通关 {self.done} 次')
                 if last=='retry' and s in ('start','hero'):
-                    if self.opt.advance:self.same_difficulty(s)
-                    else:self.enter_default(s)
+                    self.same_difficulty(s)
                     last='start'
                     continue
                 if returned:
                     if self.opt.advance:
                         if not start_next(self,s,stage,selected_difficulty):
                             return self.summary('没有后续已解锁角色')
-                    else:self.enter_default(s)
+                    else:self.same_difficulty(s)
                 elif s in nav:
                     require(entry,'已离开当前挑战，不会切换难度')
                     self.report({'hero':'当前角色 · 打开关卡选择','start':'开始当前选中难度'}[s])
