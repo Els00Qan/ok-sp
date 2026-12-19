@@ -975,6 +975,15 @@ class Vine:
             g=gray(img)
         require(nums,'未能核对回合、弃牌次数或双方分数')
         current,ours,target,discards,plays,total=nums
+        if plays<=0 or ours>=target:
+            # The last play/target can leave the table visible while scores
+            # animate, or wait on the final-choice panel. Do not select cards
+            # again; let the run loop handle the next page.
+            reason=('出牌次数已用尽，未确认回合结算' if plays<=0
+                    else '已达成回合目标，未确认回合结算')
+            self.wait(lambda a,g:stage(g) if stage(g) not in ('table','','rules') else None,
+                      reason,12)
+            return
         if current!=self.round:
             self.skipped_seals.clear()
             self.seen.clear()

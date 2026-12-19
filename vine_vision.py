@@ -272,16 +272,41 @@ def informants(g):
 
 def counters(v,img):
     import re
-    def line(rect):
+    trans=str.maketrans('（）：０１２３４５６７８９','():0123456789')
+    def normal(rect):
         words=v.words(img,*rect,.78,3) or v.words(img,*rect,.78,4) or v.words(img,*rect,.78,2)
-        return ''.join(w[0] for w in words).replace(' ','').translate(str.maketrans('（）：','():'))
-    score=re.fullmatch(r'我方:([0-9]{1,8})对方:([0-9]{1,8})',line((1009,89,1253,124)))
-    discard=re.fullmatch(r'弃牌\(([0-9])\)',line((410,440,536,482)))
-    play=re.fullmatch(r'出牌\(([1-9])\)',line((755,440,887,482)))
-    step=re.fullmatch(r'回合([1-9][0-9]?)/([1-9][0-9]?)',line((1075,39,1181,75)))
-    if (score and discard and play and step and int(score[2])>int(score[1])
+        return ''.join(w[0] for w in sorted(words,key=lambda w:w[1])).replace(' ','').translate(trans)
+    def enhanced(rect):
+        # Disabled grey buttons lose contrast at 720p. Retry just this ROI with
+        # a local contrast stretch before giving up.
+        try:
+            x1,y1,x2,y2=rect
+            patch=img[y1:y2,x1:x2]
+            gray=cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY) if patch.ndim==3 else patch
+            boost=cv2.createCLAHE(clipLimit=2.0,tileGridSize=(4,4)).apply(gray)
+            copy=img.copy(); copy[y1:y2,x1:x2]=cv2.cvtColor(boost,cv2.COLOR_GRAY2BGR)
+            words=(v.words(copy,*rect,.68,3) or v.words(copy,*rect,.68,4)
+                   or v.words(copy,*rect,.68,2))
+            return ''.join(w[0] for w in sorted(words,key=lambda w:w[1])).replace(' ','').translate(trans)
+        except Exception:
+            return ''
+    def read(rect,pattern):
+        for candidate in (normal,enhanced):
+            match=re.search(pattern,candidate(rect))
+            if match:return match
+        return None
+    score=read((1009,89,1253,124),r'我方[^0-9]*([0-9]{1,8})[^0-9]*对方[^0-9]*([0-9]{1,8})')
+    discard=read((410,440,536,482),r'弃牌[^0-9]*([0-9])')
+    play=read((755,440,887,482),r'出牌[^0-9]*([0-9])')
+    step=read((1075,39,1181,75),r'回合[^0-9]*([1-9][0-9]?)[^0-9]+([1-9][0-9]?)')
+    if not score:return None
+    ours,target=int(score[1]),int(score[2])
+    # A winning play can make ours > target while the table is still visible
+    # during its end animation; that is a valid state, not an OCR error.
+    if not (discard and play and step and ours>=0 and target>0
             and int(step[1])<=int(step[2])):
-        return tuple(map(int,(step[1],score[1],score[2],discard[1],play[1],step[2])))
+        return None
+    return (int(step[1]),ours,target,int(discard[1]),int(play[1]),int(step[2]))
 
 
 def preview(v,img):

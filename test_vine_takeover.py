@@ -495,6 +495,22 @@ class RecognitionRecovery(TestCase):
         b.play(self.a)
         self.assertFalse(b.clicks)
 
+    def test_exhausted_plays_wait_for_round_end(self):
+        b=self.table()
+        b.pause=Mock()
+        b.sample=Mock(side_effect=[self.a,screen('shop','next'),screen('shop','next')])
+        with patch('vine.counters',return_value=(5,0,1650,0,0,14)):
+            b.play(self.a)
+        self.assertFalse(b.clicks)
+
+    def test_winning_score_waits_for_round_end(self):
+        b=self.table()
+        b.pause=Mock()
+        b.sample=Mock(side_effect=[self.a,screen('shop','next'),screen('shop','next')])
+        with patch('vine.counters',return_value=(3,963,300,3,2,12)):
+            b.play(self.a)
+        self.assertFalse(b.clicks)
+
     def test_f8_during_wait_never_restarts(self):
         b=self.table()
         def stop(t):
