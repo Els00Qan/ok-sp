@@ -40,7 +40,9 @@ CONFIRM_RETRIES=2
 # raise CARD_ROUNDS or replace card_rounds_open() with a real page check.
 CARD_ROUNDS=7
 CARD_POINT=(640,360)   # 1280-space client centre -> propose() doubles it -> client_point()
-CARD_DELAY=2.0         # wait after every card action (click and F) before the next one
+# One round is: click centre -> CARD_PICK_DELAY -> F -> CARD_F_DELAY -> next click.
+CARD_PICK_DELAY=0.5    # short settle so the selection registers before F
+CARD_F_DELAY=3.0       # longer wait after F for the page/upgrade animation
 
 
 def card_rounds_open(rounds):
@@ -264,10 +266,12 @@ class Route:
                 return self.propose('recast','确认当前催化剂重塑',(1146,660))
             return self.wait('等待重塑结束或手动选择催化剂')
         if stage in ('gift','cards'):
-            # Fixed-cycle card selection: click centre then press F, repeated.
-            # No OCR / brightness / "is a card selected" test -- see the module
-            # comment for why. card_rounds spans both card pages and is reset
-            # only when stage leaves the card pages (see observe() above).
+            # Fixed-cycle card selection: click the centre then press F, once
+            # per round, CARD_ROUNDS rounds. Nothing about the card, the
+            # confirm button or a later page is read in between -- the game
+            # already tells us whether F was accepted (a detail page or an
+            # upgrade step simply swallows one round). Only the entry decision
+            # ("is this a 选择 page") is OCR, done in hotel.selecting().
             if not card_rounds_open(self.card_rounds):
                 return Seen(PREFIX+f'选卡已尝试 {self.card_rounds} 次 · 请手动处理')
             if self.card_action=='confirm':
@@ -310,10 +314,12 @@ class Route:
                     if point[1]<168:self.cross_until=now+.85
         self.last=self.pending=None
         self.waiting=''
-        if name in ('card_pick','card_f'):
-            # Card cycle: wait CARD_DELAY after each action (click and F) so the
-            # next one lands on a settled screen (point -> F -> point ...).
-            self.until=now+CARD_DELAY
+        if name=='card_pick':
+            # Click -> short settle, then F.
+            self.until=now+CARD_PICK_DELAY
+        elif name=='card_f':
+            # F -> long wait for the page to finish before the next click.
+            self.until=now+CARD_F_DELAY
         else:
             self.until=now+(max(40,min(400,self.click_ms))/1000 if move in ('click','hotel_card') else .10)
         return True
