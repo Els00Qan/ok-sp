@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from spcoffee import coffee_bot as core
+from order_lookup import LookupObservation,OrderLookup
 from vision import ANCHORS,locate,named_target
 from combat import active
 from viewport import task_frame
@@ -179,6 +180,29 @@ class CafeAnalyzer(core.Analyzer):
     SYRUP_SIM=.85
     SYRUP_MARGIN=.25
 
+    def __init__(self,config):
+        super().__init__(config)
+        self.lookup=OrderLookup(config)
+        self.frame=None
+
+    def _get_candidate_descriptors(self,gray,step):
+        return (None,)*len(step.candidates)
+
+    def _match_targets(self,gray,step,candidate_descriptors):
+        return self.lookup.match(gray,self.frame,step)
+
+    def _match_recorded_targets(self,step,candidate_descriptors):
+        return ()
+
+    def record_order_row(self,frame,source_step,target_slots):
+        # The lookup keeps its own record of the row; only the engine's log needs a count.
+        items=(self.lookup.order or {}).get('items',{})
+        return sum(1 for item in items.values() if item)
+
+    def match_next_row_targets(self,frame,step):
+        # A row still sliding into place is not named early; it is scanned once it settles.
+        return ()
+
     def _cup_thresholds(self):
         reader=getattr(self,'source_width_reader',None)
         try:
@@ -193,19 +217,28 @@ class CafeAnalyzer(core.Analyzer):
                 round(self.CUP_MARGIN_LOW+(self.CUP_MARGIN_HIGH-self.CUP_MARGIN_LOW)*t))
 
     def analyze(self,frame,*,skip_actions_for_step=None):
-        obs=super().analyze(frame,skip_actions_for_step=skip_actions_for_step)
+        # The lookup needs colour, which the grayscale matcher never sees.
+        self.frame=frame
+        try:
+            obs=super().analyze(frame,skip_actions_for_step=skip_actions_for_step)
+        finally:
+            self.frame=None
         step=obs.step
         if not step or step.action!='match_and_advance':
+            self.lookup.idle()
             return obs
+        matches=self.lookup.match(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),self.frame,step)
+        # The shipped fallbacks still run on whatever the lookup left unnamed, so a
+        # page whose artwork drifted is not lost outright.
         if step.name=='step1':
             gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
             cand=self._get_candidate_descriptors(gray,step)
-            matches=self._relaxed_cups(gray,step,cand,obs.target_matches)
+            matches=self._relaxed_cups(gray,step,cand,matches)
         elif step.name=='step2':
-            matches=self._color_syrups(frame,step,obs.target_matches)
-        else:
-            return obs
-        return replace(obs,target_matches=matches) if matches!=obs.target_matches else obs
+            matches=self._color_syrups(frame,step,matches)
+        return LookupObservation(step=obs.step,step_scores=obs.step_scores,end_score=obs.end_score,
+                                 is_end=obs.is_end,target_matches=matches,
+                                 marker_states=obs.marker_states,pending=self.lookup.pending)
 
     def _relaxed_cups(self,gray,step,candidate_descriptors,matches):
         cup_min,cup_margin=self._cup_thresholds()
