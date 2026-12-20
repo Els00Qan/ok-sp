@@ -315,12 +315,14 @@ class Capture:
         self.prev=None
         self.changed=0
         self.retry_after=0
+        self.waiting_for_frame=False
 
     def close(self):
         if self.cam:
             self.cam.close()
             self.health.closed()
         self.cam = self.sig = self.prev = None
+        self.waiting_for_frame=False
         self.method=''
 
     def _fail_backend(self,name):
@@ -352,7 +354,15 @@ class Capture:
                 frame=self.cam.get_frame_for_probe(1.5)
                 if frame is None:
                     self.health.reject('no_frame')
+                    # A slow background frame can outlive one probe. Let the
+                    # caller release held input before waiting on the same
+                    # healthy session once more. Never replay a cached frame.
+                    if (name.startswith('WGC') and self.prev is not None
+                            and not self.waiting_for_frame):
+                        self.waiting_for_frame=True
+                        raise StaleFrame('等待窗口返回新帧')
                     raise ValueError("窗口未返回有效帧")
+                self.waiting_for_frame=False
                 if frame.shape[:2]!=(height,width):
                     self.health.reject('invalid_size')
                     raise ValueError("窗口未返回有效尺寸")
@@ -394,7 +404,11 @@ class Capture:
             self.sig = sig
             self.method=name
             self.health.opened(name)
-            self.retry_after=time.monotonic()+45
+            # A one-off WGC drop during a loading screen can leave the
+            # fallback HDR image too dim for the next menu. Retry the
+            # preferred capture early, backing off on repeated failures.
+            tries=self.failures.get(self.requested,0)
+            self.retry_after=time.monotonic()+(min(45,4*2**min(tries-1,4)) if tries else 45)
 
 if __name__ == "__main__":
     cam = Capture()

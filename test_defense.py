@@ -24,6 +24,22 @@ def hud(icon='',caption='',stage=1):
 
 
 class CombatPrompts(unittest.TestCase):
+    def test_shifted_airborne_prompt_keeps_caption_and_latch_across_focus_switch(self):
+        for move in ('guard','dodge'):
+            img=hud()
+            paste(img,ANCHORS['key_'+move][1,:,:,None],654,482)
+            paste(img,ANCHORS['text_'+move][1,:,:,None],654,501)
+            guard=Guard()
+            with patch('combat.hud_scores',return_value=(.35,.52,.42,.42,.91,.33)):
+                self.assertEqual(guard.observe(img,10,prompts_only=True)[2],move)
+                guard.switch_focus()
+                self.assertFalse(guard.observe(img,10.47,prompts_only=True)[2])
+                guard.switch_focus()
+                self.assertEqual(guard.observe(img,11.5,prompts_only=True)[2],move)
+                guard.unsent_prompt(move)
+                guard.switch_focus()
+                self.assertEqual(guard.observe(img,11.55,prompts_only=True)[2],move)
+
     def test_legend_and_color_alone_do_not_trigger_auto(self):
         img=hud()
         self.assertEqual(defense_keys(img),{'guard':'鼠标右键','dodge':'Shift'})
@@ -40,6 +56,28 @@ class CombatPrompts(unittest.TestCase):
         a[325:480,1110:]=0
         self.assertIsNone(Guard().observe(a,1,prompts_only=True))
 
+    def test_faded_boss_hud_requires_matching_prompt_hp_legend_and_skill(self):
+        # Airborne harpy, 19 s. The normal battle gate fails throughout the QTE.
+        faded=(.35,.52,.42,.42,.91,.33)
+        for move in ('guard','dodge'):
+            g=Guard()
+            img=hud(move,move)
+            with patch('combat.hud_scores',return_value=faded):
+                self.assertIsNone(g.observe(hud(),18.6,prompts_only=True))
+                self.assertIsNone(g.observe(hud(move,''),18.65,prompts_only=True))
+                self.assertEqual(g.observe(img,18.71,prompts_only=True)[2],move)
+                with patch('combat.hud_scores',return_value=(.29,.28,.48,.45,.91,.41)):
+                    for t in (18.8,19.,19.2):
+                        self.assertIsNone(g.observe(img,t,prompts_only=True))
+                for t in np.arange(19.4,23.7,.1):
+                    self.assertEqual(g.observe(img,t,prompts_only=True)[2],'')
+                self.assertEqual(g.observe(img,24.27,prompts_only=True)[2],move)
+            for missing in ((0,1),(2,3),(4,)):
+                scores=list(faded)
+                for index in missing:scores[index]=0
+                with patch('combat.hud_scores',return_value=scores):
+                    self.assertIsNone(g.observe(img,25,prompts_only=True))
+
     def test_prompt_fires_immediately_once_then_rearms(self):
         guard=Guard()
         def react(move,now,stage=1):
@@ -53,6 +91,15 @@ class CombatPrompts(unittest.TestCase):
             self.assertEqual(react(move,.39),'')
             self.assertEqual(react('',.61),'')
             self.assertEqual(react(move,.75),move)
+
+    def test_dropped_prompt_requires_fresh_visual_confirmation(self):
+        g=Guard()
+        img=hud('guard','guard')
+        self.assertEqual(g.observe(img,1,prompts_only=True)[2],'guard')
+        g.unsent_prompt('guard')
+        self.assertFalse(g.observe(hud(),1.06,prompts_only=True)[2])
+        self.assertEqual(g.observe(img,1.1,prompts_only=True)[2],'guard')
+        self.assertFalse(g.observe(img,1.16,prompts_only=True)[2])
 
     def test_new_prompt_overrides_delayed_flash(self):
         g=Guard()

@@ -37,27 +37,34 @@ def defense_prompt(img):
     """The transient key and caption are stacked below the player at 720p.
     The legend on the right is always present and cannot trigger an action.
     """
-    center=img[449:508,604:676]
+    # Tolerate small offsets in the short-lived pair during aerial attacks.
+    # Keep both elements tied together, well clear of the permanent legend.
+    left,top=598,440
+    center=img[top:514,left:682]
     g=cv2.cvtColor(center,cv2.COLOR_BGR2GRAY) if center.ndim==3 else center
     matches=[]
     for move in ('guard','dodge'):
         # Match the growing keycap and its caption at the same animation scale.
         for icon,text in zip(ANCHORS['key_'+move],ANCHORS['text_'+move]):
             h,w=icon.shape
-            _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(g[:34],icon,cv2.TM_CCOEFF_NORMED))
+            _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(g[:54],icon,cv2.TM_CCOEFF_NORMED))
             if score<.72 or g[y:y+h,x:x+w].std()<18:continue
             cx=x+w//2
-            if abs(cx-36)>12:continue
+            if abs(left+cx-640)>16:continue
             label=g[y+20:y+37,cx-13:cx+13]
             if cv2.matchTemplate(label,text,cv2.TM_CCOEFF_NORMED).max()>=.53:
-                matches.append((move,(604+cx,449+y+h//2)))
+                matches.append((move,(left+cx,top+y+h//2)))
                 break
     return matches[0] if len(matches)==1 else ('',())
 
 
-def active(img,*,allow_hotel=False):
+def active(img,*,allow_hotel=False,confirmed_prompt=False):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
     guard,dash,e,q,hp,task=hud_scores(gray)
+    # Slow-motion effects can wash out both right-hand labels. Only the
+    # paired transient key + caption permits weaker legend and skill scores.
+    if confirmed_prompt and hp>.80 and max(guard,dash)>.40 and max(e,q)>.40:
+        return True
     # The simplified HUD dims skills while the preset combo is playing.
     if hp>.70 and max(guard,dash)>.49:
         label=cv2.matchTemplate(gray[310:388,1110:1260],SIMPLE_HUD,cv2.TM_CCOEFF_NORMED).max()
@@ -148,6 +155,20 @@ class Guard:
         self.last_seen=0
         self.prompt=''
         self.prompt_seen=0
+        self.handoff_until=0
+
+    def switch_focus(self):
+        """Discard timed actions across Alt+Tab, retaining only a recent QTE latch."""
+        prompt,seen=self.prompt,self.prompt_seen
+        self.reset()
+        if prompt:
+            self.prompt,self.prompt_seen=prompt,seen
+            self.handoff_until=seen+.75
+
+    def unsent_prompt(self,move):
+        """A stale frame was dropped before dispatch. Require a fresh QTE."""
+        if move and self.prompt==move:
+            self.prompt=''
 
     def is_red(self,f):
         return bool(f[3]>.21 and f[4]>.52 and predict(f,self.red_model)>=.53)
@@ -168,15 +189,19 @@ class Guard:
 
     def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False):
         """Return status, point and a one-shot action. Never sleep on a pending dodge."""
-        if not active(img,allow_hotel=allow_hotel):
-            # A single obscured HUD frame must not re-arm a held prompt.
+        move,xy=defense_prompt(img)
+        if not active(img,allow_hotel=allow_hotel,confirmed_prompt=bool(move)):
+            # Keep tracking an already handled key+caption even if a flare
+            # hides the side HUD. Never arm or fire a new action here.
+            if move and move==self.prompt and (now-self.prompt_seen<=.30 or now<=self.handoff_until):
+                self.prompt_seen=now
             self.pending=None
             self.previous=None
             self.latched=''
             return None
-        move,xy=defense_prompt(img)
         if move:
-            fire=move!=self.prompt or now-self.prompt_seen>.30
+            fire=move!=self.prompt or (now-self.prompt_seen>.30 and now>self.handoff_until)
+            self.handoff_until=0
             self.prompt=move
             self.prompt_seen=now
             self.pending=None

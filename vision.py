@@ -1,6 +1,7 @@
 """Pixel-only Silver Palace tasks. All locations refer to a 2560 x 1440 canvas."""
 from dataclasses import dataclass
 import re
+import unicodedata
 from pathlib import Path
 import cv2
 from viewport import game_frame
@@ -9,6 +10,35 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent
 ANCHORS = dict(np.load(ROOT / 'anchors.npz'))
 cv2.setNumThreads(2)
+
+
+def interaction_label():
+    """Use the live binding, including after switching profiles or resetting keys."""
+    from actions import VIRTUAL
+    vk=VIRTUAL['F']
+    if 48<=vk<=57 or 65<=vk<=90:return chr(vk)
+    if 112<=vk<=123:return f'F{vk-111}'
+    return {16:'Shift',32:'Space'}.get(vk,'')
+
+
+def keycap_text(s):
+    """Normalize a single OCR token without guessing visually similar keys."""
+    text=unicodedata.normalize('NFKC',s).strip().upper()
+    if (text[:1],text[-1:]) in (('[',']'),('【','】'),('(',')')):
+        text=text[1:-1].strip()
+    return {'空格':'SPACE','空格键':'SPACE','左SHIFT':'SHIFT'}.get(text,text)
+
+
+def interaction_badge(img,reader,rows=()):
+    """Verify only the keycap beside the interaction row on a 720p frame."""
+    key=interaction_label().upper()
+    if not key:return False
+    def badges(words):
+        return [keycap_text(s) for s,x,y in words if abs(x-632)<10 and abs(y-375)<9]
+    found=badges(rows)
+    if not found and reader is not None:
+        found=badges(reader.words(img,590,352,671,399,.82,4))
+    return found==[key]
 
 @dataclass(frozen=True)
 class Seen:

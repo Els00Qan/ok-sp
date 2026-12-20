@@ -1,5 +1,6 @@
 """Window-only navigation for 城中动向 / 万能事务. All coordinates below are 720p."""
 from pathlib import Path
+from contextlib import contextmanager
 import time
 import re
 from dataclasses import dataclass,replace
@@ -8,7 +9,7 @@ import numpy as np
 
 from spcoffee import coffee_bot as core
 from order_lookup import LookupObservation,OrderLookup
-from vision import ANCHORS,locate,named_target
+from vision import ANCHORS,locate,named_target,interaction_badge,interaction_label
 from combat import active
 from viewport import task_frame
 
@@ -70,7 +71,8 @@ _F_KEYS = tuple(cv2.resize(ANCHORS['f'],(size,size),interpolation=cv2.INTER_AREA
                 for size in (37,33,35,31,39))
 
 
-def interaction_key(g):
+def interaction_key(g,reader=None):
+    if interaction_label()!='F':return interaction_badge(g,reader)
     row=cv2.resize(g[353:400,600:661],(122,94))
     for t in _F_KEYS:
         _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(row,t,cv2.TM_CCOEFF_NORMED))
@@ -81,7 +83,7 @@ def interaction_key(g):
     return False
 
 
-def service_screen(g):
+def service_screen(g,reader=None):
     if visible(g,'cafe'):
         if visible(g,'start') and (visible(g,'daily') or visible(g,'last_row')):
             return 'daily'
@@ -105,7 +107,7 @@ def service_screen(g):
         return 'settling'
     if visible(g,'complete',dimmed=True) and visible(g,'claim',dimmed=True):
         return 'settling'
-    if visible(g,'counter',.78) and interaction_key(g) and not active(g):
+    if visible(g,'counter',.78) and interaction_key(g,reader) and not active(g):
         return 'counter'
     return ''
 
@@ -529,6 +531,37 @@ def click720(bridge,x,y,**options):
 
 
 
+class LeisureLedgerError(RuntimeError):
+    """Never retry a debit or resume on a failed journal write."""
+    final=True
+
+
+@contextmanager
+def leisure_charge(ledger,amount,*,exact_ten=False):
+    """The body must return normally only after verifying the actual receipt."""
+    if ledger is None and not exact_ten:
+        yield
+        return
+    if ledger is not None:
+        try:
+            ledger.reserve('leisure',amount)
+        except Exception as exc:
+            raise LeisureLedgerError(f'空闲行程预扣失败，队列已停止 · {exc}') from exc
+    try:
+        yield
+        if ledger is not None:ledger.commit('leisure',amount)
+    except Exception as exc:
+        raise LeisureLedgerError(f'空闲行程账单待核对，禁止重复领取 · {exc}') from exc
+
+
+def round_checkpoint(ledger,number):
+    if ledger is None:return
+    try:
+        ledger.checkpoint(f'完成第{number}局')
+    except Exception as exc:
+        raise LeisureLedgerError(f'队列局数记录失败，已停止 · {exc}') from exc
+
+
 @dataclass(frozen=True)
 class Plan:
     mode: str
@@ -652,7 +685,7 @@ class Affairs:
                 continue
             g = gray720(frame)
             name,point = cafe_entry(g,self.v)
-            if not name:name = service_screen(g)
+            if not name:name = service_screen(g,self.v)
             if name=='settling' and 'skip_pending' in allowed:
                 point=coffee_skip_prompt(frame,g,self.v)
                 if point:name='skip_pending'
@@ -739,7 +772,7 @@ class Affairs:
             return True
         if source=='game_menu':return menu_target(g,self.v)
         if source=='city':return affairs_target(g,self.v)
-        if source=='counter':return service_screen(g)=='counter'
+        if source=='counter':return service_screen(g,self.v)=='counter'
         name,point=cafe_entry(g,self.v)
         if name==source:return point
 
@@ -793,10 +826,14 @@ class Affairs:
         stage,frame=self.wait(allowed,30 if self.manual else 8,
                               '未确认咖啡工坊进度，请检查游戏画面或弹窗',True)
         if self.manual:
+            # A settlement already present on entry may predate this queue or a crash.
+            # Only the handoff that just completed a game may abandon its last reward.
+            if getattr(self,'ledger',None) is not None and stage in ('score','claim','skip_pending'):
+                raise LeisureLedgerError('咖啡入口已有未核对的结算，请处理后继续队列，未领取或跳过')
             self.report('中途接手 · '+{
                 'world':'大世界','game_menu':'游戏菜单','city':'城中动向','affairs':'万能事务',
                 'map':'工坊地图','approach':'前往柜台','counter':'柜台','daily':'日常营业',
-                'peak':'峰值营业','playing':'继续当前订单，本局计入计划','claim':'待领奖结算',
+                'peak':'峰值营业','menu':'营业菜单','playing':'继续当前订单，本局计入计划','claim':'待领奖结算',
                 'receipt':'已领奖结算','failed':'营业失败','skip_pending':'跳过奖励确认','score':'营业评分',
             }[stage])
         if stage=='world':
@@ -920,7 +957,7 @@ class Affairs:
             stage,frame=self.skip_and_exit(stage)
         if stage=='counter':
             self.report('入口复核 · 已确认 F 咖啡工坊，按 F 进入')
-            activate_entry('F 咖啡工坊',True,lambda:self.entry_target('counter'),
+            activate_entry(f'{interaction_label()} 咖啡工坊',True,lambda:self.entry_target('counter'),
                            lambda _:self.bridge.interact(),self.pause,self.report)
             stage,frame = self.wait({'daily','peak'},12,'未打开咖啡工坊菜单')
             self.report('入口复核 · 已打开咖啡工坊营业菜单')
@@ -1004,6 +1041,18 @@ class Affairs:
         if self.plan.exact_ten and (charge.count,charge.cost,charge.coins)!=(5,10,10000):
             raise core.BotError('未确认 5 份、10 点空闲行程，未确认领取')
         self.report(f'领取 {charge.count} 份 · 消耗 {charge.cost} 空闲行程')
+        ledger=getattr(self,'ledger',None)
+        with leisure_charge(ledger,charge.cost,exact_ten=self.plan.exact_ten):
+            after=self.pay_and_verify(charge)
+        self.done += 1
+        self.spent += charge.cost
+        self.coins += charge.coins
+        if self.manual:round_checkpoint(ledger,self.done)
+        self.report(f'已核对 {charge.coins} 银币 · 空闲行程剩余 {after}')
+        click720(self.bridge,469,660)
+        return after
+
+    def pay_and_verify(self,charge):
         click720(self.bridge,864,660)
         # Never retry a debit. Require the receipt, actual reward and new balance.
         expires = time.monotonic()+9
@@ -1013,11 +1062,6 @@ class Affairs:
                 coins = digits(self.v,img,(592,384,685,421))
                 after = balance(self.v,img)
                 if coins==str(charge.coins) and after==charge.balance-charge.cost:
-                    self.done += 1
-                    self.spent += charge.cost
-                    self.coins += charge.coins
-                    self.report(f'已核对 {coins} 银币 · 空闲行程剩余 {after}')
-                    click720(self.bridge,469,660)
                     return after
             self.bridge.stop.wait(.16)
         raise core.BotError('领取已点击一次，未确认到账，请手动查看，未重试')
@@ -1066,6 +1110,7 @@ class Affairs:
         if state=='failed':
             self.done+=1
             self.failures+=1
+            if self.manual:round_checkpoint(getattr(self,'ledger',None),self.done)
             self.report(f'制作复核 · 第 {self.done} 局营业失败，未领取奖励')
             if self.plan.exact_ten:
                 raise core.BotError('峰值营业失败，已保留结算页，未领取奖励')
@@ -1090,7 +1135,8 @@ class Affairs:
         entry=self.enter()
         if entry in ('claim','receipt'):
             return '未确认「跳过并退出」，保留当前奖励，未开局'
-        for number in range(1,self.plan.rounds+1):
+        first=self.done+1 if getattr(self,'ledger',None) is not None else 1
+        for number in range(first,self.plan.rounds+1):
             self.bridge.deadline = time.monotonic()+720
             self.report(f'第 {number}/{self.plan.rounds} 局 · 不领取奖励')
             state,frame=self.finish_session()
@@ -1098,9 +1144,10 @@ class Affairs:
                 return '已在领取后的页面，未重复操作'
             if state=='claim':
                 self.done+=1
+                round_checkpoint(getattr(self,'ledger',None),self.done)
                 if number<self.plan.rounds:
                     # A session taken over mid-order may not be the configured mode.
-                    if number==1 and entry=='playing':
+                    if number==first and entry=='playing':
                         if not can_skip_exit(gray720(frame)):
                             raise core.BotError('未找到「跳过并退出」，已保留结算页')
                         self.open_service(state,frame)
@@ -1109,6 +1156,7 @@ class Affairs:
             elif number<self.plan.rounds:
                 self.open_service(state,frame)
         result=f'已结束 {self.done} 局，其中营业失败 {self.failures} 局' if self.failures else f'已完成 {self.done} 局'
+        if self.spent:return result+f' · 续跑未领取奖励，累计消耗 {self.spent} 点空闲行程'
         return result+' · 未领取奖励，消耗 0 点空闲行程'
 
     def run(self):
@@ -1117,6 +1165,12 @@ class Affairs:
             if self.enter() not in ('claim','receipt'):
                 self.bot._run_session()
             return '已到结算页 · 未领取奖励'
+        ledger=getattr(self,'ledger',None)
+        if self.manual and ledger is not None:
+            self.done=ledger.rounds
+            self.spent=ledger.spent('leisure')
+            if self.done>=self.plan.rounds:
+                return f'已完成 {self.done} 局 · 队列已记录，未重复开局'
         if self.plan.budget==0:
             return self.run_unpaid()
         while self.done<self.plan.rounds and self.plan.budget-self.spent>=self.minimum:

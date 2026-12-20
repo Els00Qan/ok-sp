@@ -75,8 +75,8 @@ TABLE_TEXT=cv2.resize(UI['venue_far'],None,fx=.77,fy=.77,interpolation=cv2.INTER
 TABLE_ICON=cv2.resize(UI['front_icon'],None,fx=.51,fy=.51,interpolation=cv2.INTER_AREA)
 
 
-def marker(g):
-    if interaction_key(g):
+def marker(g,reader=None):
+    if interaction_key(g,reader):
         if (locate(g,TABLE_TEXT,(698,360,775,392),.78)
                 and locate(g,TABLE_ICON,(667,360,703,392),.76)
                 and not active(g) and any(has(g,k,.70) for k in ('mini_h','mini_tab','mini_alt'))):
@@ -144,7 +144,7 @@ def activate_entry(label,point,read_target,send,pause,report,*,retry=None):
 def entrance(g,reader=None):
     if menu_target(g,reader):return 'game_menu'
     if affairs_target(g,reader):return 'city'
-    if marker(g):return 'venue'
+    if marker(g,reader):return 'venue'
     if world(g):return 'world'
     return ''
 

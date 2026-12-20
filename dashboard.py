@@ -173,8 +173,8 @@ def trigger_pages(p,cfg):
         p.hotel_drops.setCurrentIndex(1+list(DROP_PAIRS).index(cfg['hotel_drops']))
     p.hotel_go=control(Icon.PLAY_SOLID,'运行任务',p.toggle_hotel,True)
     p.hotel_status=add('hotel','指定关卡可从旅馆大厅启动。入住前核对层级、难度和推荐队伍，房间内接手则继续当前局。商店和事件由你操作，F8 停止。',[
-        ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次 F。'),
-        ('hotel_route','自动选卡和过门（测试）','需开启上方开战选项。后台默认按 2 选中间卡，确认按钮亮起后按交互键。优先普通战斗门。'),
+        ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次交互键。'),
+        ('hotel_route','自动选卡和过门（测试）','需开启自动开战。按阵容、增益和等级选卡，识别不全时选中间卡。后台自定义选卡键优先。选普通或困难战斗，跳过随机事件和无限战斗。必经补给房只通过，终点打首领。'),
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
@@ -183,7 +183,7 @@ def trigger_pages(p,cfg):
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
         ('hotel_double','优先双倍领取','预算和余额都够 120 点时领双倍，否则只领一份。'),
-        ('hotel_click_ms','点击延迟','点击进入旅馆、选卡和选门后最少等待的时间。仍会核对两帧画面，漏点时可调高。')],p.hotel_delay,p.hotel_go)
+        ('hotel_click_ms','点击延迟','登记入住和续订松键后至少等待 50 ms，再按设置归还空闲鼠标。也用于普通过门点击，漏点时可调高。')],p.hotel_delay,p.hotel_go)
 
 
 def daily_page(p,cfg):
@@ -237,21 +237,24 @@ def daily_page(p,cfg):
     targets=surface('inset')
     content.addWidget(targets)
     box=layout(targets)
+    manual=surface('inset')
+    box.addWidget(manual)
+    manual_box=layout(manual)
     last=cfg.get('daily_name',DEFAULT_NAME)
     idx=next((i for i,names in enumerate(GROUPS.values()) if last in names),0)
     p.daily_group=combo(GROUPS,idx)
     p.daily_group.setFixedWidth(204)
-    field(box,'刷什么','选择历练分类。',p.daily_group)
+    field(manual_box,'刷什么','选择历练分类。',p.daily_group)
     p.daily_name=ComboBox()
     p.daily_name.setFixedWidth(204)
-    field(box,'目标副本','勾选「按预算清体力」后才会刷本。',p.daily_name,
+    field(manual_box,'目标副本','勾选「按预算清体力」后才会刷本。',p.daily_name,
           warning='首次请手动跑到副本入口，解锁传送点后才能快速移动。')
     p.daily_coffee=toggle(cfg['daily_coffee'],'峰值营业补活跃')
     field(box,'用咖啡工坊补活跃','活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，消耗 10 点空闲行程。',p.daily_coffee)
     p.daily_food=toggle(cfg['daily_food'],'使用绿色消耗品')
     field(box,'使用绿色消耗品补活跃','活跃不足 100、精力消耗不足 150 且任务为 0/1 时，使用库存最多的绿色消耗品 1 个。',p.daily_food)
     p.daily_exit=toggle(False,'完成后退出')
-    field(box,'完成后退出','任务完成后退出游戏和助手。',p.daily_exit)
+    field(box,'完成后退出','本次任务完成后关闭游戏、白银之城启动器及相关进程，再退出助手。',p.daily_exit)
     area=card(content)
     area.addWidget(label('历练副本',16,True))
     p.daily_auto_combat=toggle(cfg['daily_auto_combat'],'历练自动战斗')
@@ -267,13 +270,18 @@ def daily_page(p,cfg):
     p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.daily_coffee,p.daily_food,
                      p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat,p.daily_exit)
 
-    def summary(*_):
+    def summary(*_,persist=True):
         group=p.daily_group.currentText()
         name=p.daily_name.currentText()
         unit=training_unit(group)
         budget=p.daily_limit()
         if p.daily_spend.isChecked():
-            text=f'{group}  /  {name}  /  {p.daily_tier.currentText()}    ·    每份 {unit} 点，按余额最多刷 {budget} 点'
+            goals=getattr(getattr(p,'suite',None),'run_goals',None)
+            if goals and (goals.enabled or goals.needs_recheck):
+                text=goals.preview(budget)+' · '+p.daily_tier.currentText()
+                unit=30
+            else:
+                text=f'{group}  /  {name}  /  {p.daily_tier.currentText()}    ·    每份 {unit} 点，按余额最多刷 {budget} 点'
             text+='  ·  '+('自动战斗' if p.daily_auto_combat.isChecked() else '手动战斗')
             if budget%unit:text+=f'，请输入 {unit} 的倍数'
         else:text='未勾选清体力，跳过历练'
@@ -281,10 +289,10 @@ def daily_page(p,cfg):
         if rewards and p.daily_coffee.isChecked():text+='  ·  空闲行程最多 10 点'
         if rewards and p.daily_food.isChecked():text+='  ·  绿色消耗品最多 1 个'
         for switch in (p.daily_coffee,p.daily_food):switch.setEnabled(rewards and not p.entering)
-        if p.daily_exit.isChecked():text+='  ·  完成后退出游戏和助手'
+        if p.daily_exit.isChecked():text+='  ·  完成后退出游戏、启动器和助手'
         area.parentWidget().setVisible(p.daily_spend.isChecked())
         p.daily_fee.setText(text)
-        if hasattr(p,'theme_selector'):
+        if persist and hasattr(p,'theme_selector'):
             tasks.refresh()
             p.save_config()
 
@@ -296,14 +304,21 @@ def daily_page(p,cfg):
             for name in names:
                 p.daily_name.addItem(target_label(name),userData=name)
             p.daily_name.setCurrentIndex(names.index(last) if initial and last in names else 0)
-        unit=training_unit(group)
+        training_preview(persist=True)
+
+    def training_preview(persist=False):
+        group=p.daily_group.currentText()
+        goals=getattr(getattr(p,'suite',None),'run_goals',None)
+        mixed=bool(goals and goals.enabled)
+        manual.setVisible(not mixed)
+        unit=30 if mixed else training_unit(group)
         # A 60-point dungeon can use only 180 of a 210-point cap. Switching
         # categories must not turn that rounding into a user preference.
         with QSignalBlocker(p.daily_budget):
-            p.daily_budget.setRange(unit,budget_limit(group))
+            p.daily_budget.setRange(unit,MAX_BUDGET if mixed else budget_limit(group))
             p.daily_budget.setSingleStep(unit)
             p.daily_budget.setValue(max(unit,p.daily_budget_preference//unit*unit))
-        summary()
+        summary(persist=persist)
     def edit_budget(value):
         p.daily_budget_preference=value
         summary()
@@ -315,6 +330,7 @@ def daily_page(p,cfg):
         option.toggled.connect(summary)
     for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_double,p.daily_exit):
         option.checkedChanged.connect(summary)
+    p.training_preview=training_preview
     change_group(initial=True)
 
     content.addWidget(caption('可从小月卡、历练、派遣或奖励页接手。接手当前历练时，单份费用相符才按预算领取，下一局刷所选副本。只开「启动并进入游戏」时，回到大世界后结束。'))
@@ -336,7 +352,7 @@ def manual_pages(p,cfg):
     content=tasks.detail_page('vine',p.vine_go,reset_vine)
     box=tasks.forms['vine']
     p.vine_enter=toggle(cfg['vine_auto_enter'],'自动进入牌桌')
-    field(box,'自动进入牌桌','从大世界打开城中动向，经万能事务传送，走近牌桌后按 F。',p.vine_enter)
+    field(box,'自动进入牌桌','从大世界打开城中动向，经万能事务传送，走近牌桌后按交互键。',p.vine_enter)
     p.vine_enter.checkedChanged.connect(p.save_config)
     p.vine_mode=ComboBox()
     p.vine_mode.addItem('重复当前关卡',userData='repeat')
@@ -349,7 +365,7 @@ def manual_pages(p,cfg):
     if cfg['vine_strategy'] in STRATEGIES:
         p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(cfg['vine_strategy']))
     p.vine_strategy.setFixedWidth(204)
-    field(box,'打牌策略','默认同色优先会留三、四张同色牌追同族；综合速通兼顾同色和高分牌型；也可切回原版估分。',p.vine_strategy)
+    field(box,'打牌策略','默认同色优先。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。',p.vine_strategy)
     p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
     field(box,'开局次数',f'不领奖时，0 表示最多 {VinePlan.MAX_ROUNDS} 局。开启领奖后，0 表示忽略体力预算。',p.vine_rounds)
@@ -489,5 +505,6 @@ def setup(p,cfg):
     settings(p,cfg)
     from automation_ui import Suite
     p.suite=Suite(p)
+    p.training_preview()
     p.build_navigation(p.suite.links)
     p.recolor()

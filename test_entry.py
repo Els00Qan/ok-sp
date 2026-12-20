@@ -243,6 +243,7 @@ class TestEntry(unittest.TestCase):
             stub('recognize',side_effect=detect)
             stub('click',side_effect=dispatch)
             stub('retry_monthly',side_effect=retry)
+            stub('retry_title',side_effect=retry)
             stack.enter_context(patch.object(task.stop,'wait',side_effect=advance))
             result=task.loop('Launcher.exe',folder)
             if background:focus.assert_not_called()
@@ -473,6 +474,29 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(win.PostMessage.call_count,4)
             physical.assert_not_called()
             move.assert_not_called()
+
+    def test_title_retry_scopes_app_state_to_verified_click(self):
+        cue=Cue('enter',(640,509))
+        with (patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),
+              patch('entry.is_game',return_value=True),patch('entry.read_only',return_value=False),
+              patch('entry.win32process.GetWindowThreadProcessId',return_value=(55,11)),
+              patch('entry._attack_app_state',return_value=True) as state,
+              patch('entry.click',return_value=True) as click):
+            win.GetForegroundWindow.return_value=9
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1920,1080)
+            stop=Mock(is_set=lambda:False,wait=lambda _:False)
+            def retry(ok):
+                return entry.retry_title((1,11),cue,entry.Viewport(1080,1920),stop,lambda:ok,cursor_sync=False)
+            self.assertEqual(retry(False),'changed')
+            state.assert_not_called()
+            self.assertEqual(retry(True),'sent')
+            click.assert_called_once()
+            self.assertEqual([c.args[2] for c in state.call_args_list],[True,False])
+            click.side_effect=OSError
+            with self.assertRaises(OSError):retry(True)
+            self.assertFalse(state.call_args.args[2])
+            win.SetForegroundWindow.assert_not_called()
 
     def test_monthly_retry_rechecks_then_restores_cursor(self):
         card=Cue('monthly',(640,566),'28')

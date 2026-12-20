@@ -72,10 +72,11 @@ def marker(v,img):
 
 def chest_prompt(v,img):
     from daily_vision import prompt
-    if prompt(img,'take'):return True
+    from vision import interaction_badge
+    if prompt(img,'take',v):return True
     rows=v.words(img,594,344,873,408,.80,2)
-    return (any(t=='F' and abs(x-632)<10 and abs(y-375)<9 for t,x,y in rows)
-            and any(t in ('住宿激励','领取奖励') and 657<x<780 and abs(y-375)<9 for t,x,y in rows))
+    return (any(t in ('住宿激励','领取奖励') and 657<x<780 and abs(y-375)<9 for t,x,y in rows)
+            and interaction_badge(img,v,rows))
 
 
 PREFIX='希尔伯特旅馆 · 住宿激励 · '
@@ -125,6 +126,27 @@ class Chest:
             return Seen(PREFIX+'核对'+text)
         self.pending=(name,fee)
         return Seen(PREFIX+text,move,tuple(2*n for n in point))
+
+    def payment(self,seen):
+        """Only a verified single/double click can start a debit."""
+        if not self.pending or self.pending[0]!='pay':return 0
+        fee=self.pending[1]
+        if (self.phase!='open' or not self.floor or self.floor in self.done
+                or seen.action!='click' or fee not in (60,120)
+                or seen.point!=(1808 if fee==120 else 1340,1012)):
+            raise RuntimeError('住宿激励费用或房间已变化，未领取')
+        return fee
+
+    def payment_visible(self,v,img,fee):
+        if self.phase!='open' or self.pending!=('pay',fee) or not panel(v,img):return False
+        balance=price_page(v,img)
+        return balance is not None and balance>=fee
+
+    def receipt(self,seen):
+        # Only confirm() on two consecutive got + dismiss observations
+        # proposes this action. A return to the room is not a receipt.
+        return (self.phase=='pay' and self.pending==('dismiss',0)
+                and seen.action=='click' and seen.point==(1280,1320))
 
     def record(self,now):
         name,fee=self.pending

@@ -88,19 +88,30 @@ VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('2')
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 COFFEE_SETTLE=.100
 COFFEE_PRESS=.096
+STAY_PRESS=.096
 CURSOR_STILL=.100
 CURSOR_WAIT=10.
 BACKGROUND_REFRESH_LIMIT=3
 BACKGROUND_REFRESH_INTERVAL=.35
 log=logging.getLogger('coffee_bot')
 
+def stay_delay(cfg):
+    if not cfg.get('stay_click'):return 0.
+    return max(50,min(400,cfg.get('hotel_click_ms',100)))/1000
+
+
 def duration(move,cfg,default):
+    if move=='click' and cfg.get('stay_click'):return STAY_PRESS
     if move=='hotel_card':return .12
     if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
     return cfg['hold']/1000 if move=='hold' else DURATION.get(move,default)
+def extended_key(vk):
+    return vk in (wc.VK_UP,wc.VK_DOWN,wc.VK_LEFT,wc.VK_RIGHT)
+
 def send(key,up):
     if key in SCANS:
-        inp=Input(1,Event(key=Key(0,SCANS[key],8 | (2 if up else 0),0,0)))
+        flags=8 | (2 if up else 0) | int(extended_key(VIRTUAL[key]))
+        inp=Input(1,Event(key=Key(0,SCANS[key],flags,0,0)))
     elif key=='lock_on':
         inp=Input(0,Event(mouse=Mouse(0,0,0,wc.MOUSEEVENTF_MIDDLEUP if up else wc.MOUSEEVENTF_MIDDLEDOWN,0,0)))
     elif key=='guard':
@@ -130,7 +141,10 @@ def _attack_app_state(h,owner,active):
     # system focus or send WM_ACTIVATE. Real foreground activation takes over.
     fg=w.GetForegroundWindow()
     if fg==h or not same_target(h,owner):return False
-    tid=win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+    # An Alt+Tab popup can disappear between reading the foreground handle
+    # and looking up its thread. Wait for a new frame, never guess the target.
+    try:tid=win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+    except (OSError,win32api.error):return False
     if w.GetForegroundWindow()!=fg or not same_target(h,owner):return False
     w.PostMessage(h,wc.WM_ACTIVATEAPP,int(active),tid)
     return True
@@ -146,6 +160,7 @@ class BasicAttack:
         self.last=self.last_combat=0.
         self.locked=None
         self.last_route=None
+        self.resume_target=None
         self.refreshes=0
         self.refresh_at=0.
 
@@ -173,6 +188,7 @@ class BasicAttack:
 
     def release(self):
         with self.lock:
+            self.resume_target=None
             self.hits=0
             self.refreshes=0
             self.refresh_at=0.
@@ -194,7 +210,7 @@ class BasicAttack:
         # The independent UI timer keeps polling even if the next WGC frame stalls.
         with self.lock:
             if not (self.held or self.posted):return
-            if down(wc.VK_F8) or time.monotonic()-self.last>.32:
+            if down(wc.VK_F8):
                 self.release()
             elif self.held and self.held[0]!=w.GetForegroundWindow():
                 self.release()
@@ -202,6 +218,12 @@ class BasicAttack:
                 h,owner,_=self.posted
                 if not same_target(h,owner) or (w.GetForegroundWindow()==h)!=self.posted_covered or w.IsIconic(h):
                     self.release()
+            if time.monotonic()-self.last>.32 and (self.posted or self.held):
+                # A slow background capture must still lift the button. Retain
+                # only the identity, never a press or a stale frame.
+                target=self.posted if not self.posted_covered else None
+                self.release()
+                self.resume_target=target
 
     def sustain(self,h,bg,allowed,shape,cfg):
         """Bridge skill animations only for an existing hold on a live frame."""
@@ -217,12 +239,31 @@ class BasicAttack:
             if ok:self.last=now
             return ok
 
-    def update(self,h,bg,allowed,shape,cfg=None):
+    def refresh_after_reaction(self):
+        """Allow one refresh on a fresh battle frame after a guard or dodge."""
+        with self.lock:
+            if self.posted and not self.posted_covered:
+                self.refreshes=min(self.refreshes,BACKGROUND_REFRESH_LIMIT-1)
+                self.refresh_at=time.monotonic()
+
+    def update(self,h,bg,allowed,shape,cfg=None,*,retry=False):
         with self.lock:
             now=time.monotonic()
+            if retry and bg and self.posted and not self.posted_covered:
+                # Preserve only the validated target. The ordinary resume
+                # checks below still require the same HWND, owner and size.
+                target=self.posted
+                self.release()
+                self.resume_target=target
             covered=(not bg and background_combat(cfg) and w.GetForegroundWindow()==h
                      and w.WindowFromPoint(w.GetCursorPos())!=h)
             route=(bg,covered)
+            resume,self.resume_target=self.resume_target,None
+            if (resume and bg and background_combat(cfg) and now-self.last_combat<.75
+                    and resume[:2]==self.locked and resume[0]==h and same_target(*self.locked)):
+                height,width=physical_shape(shape)
+                center=((height//2)<<16)|(width//2)
+                if resume[2]==center:self.hits=1
             # watch() or the worker may already have lifted the old button.
             # Only hand off on a newly confirmed combat frame for the same game.
             if self.last_route is not None and route!=self.last_route:
@@ -360,7 +401,7 @@ def post_wheel(h,move,x,y,safe):
     w.PostMessage(h,wc.WM_MOUSEWHEEL,(WHEEL[move]&0xffff)<<16,((sy&0xffff)<<16)|(sx&0xffff))
     return True
 
-def post_turn(h,move,seen,shape,cfg,safe):
+def post_turn(h,move,seen,shape,cfg,safe,*,owner=None):
     if not seen.point:return False
     height,width=physical_shape(shape)
     x,_=client_point(shape,seen.point)
@@ -371,11 +412,24 @@ def post_turn(h,move,seen,shape,cfg,safe):
     if cfg.get('hotel'):percent,gain=(29,1.8) if cfg.get('hotel_route') else (4,.11)
     limit=width*percent//100
     dx=max(-limit,min(limit,round((x-cx)*gain)))
-    if not safe():return False
-    w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
-    if not safe():return False
-    w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
-    return True
+    if not dx or not safe():return False
+    # Keep the two samples in different game ticks. A pair of back-to-back
+    # moves can collapse into the same endpoint on every scan. As for held
+    # attacks, only notify the background client, never activate its window.
+    scoped=owner is not None and (cfg.get('hotel') or cfg.get('daily_nav'))
+    if scoped and not _attack_app_state(h,owner,True):return False
+    try:
+        if scoped and not safe():return False
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
+        if scoped:time.sleep(.035)
+        if not safe():return False
+        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
+        if scoped:
+            time.sleep(.035)
+            if not safe():return False
+        return True
+    finally:
+        if scoped:_attack_app_state(h,owner,False)
 
 def confined_camera(h,width,height):
     # Unreal's foreground camera pins the pointer to the centre and confines
@@ -408,16 +462,16 @@ def perform(h, move, seen, cfg, allowed, shape):
                 and w.GetClientRect(h)==(0,0,width,height)
                 and not any(down(k) for k in (17,18,91,92)))
     blocked=(2,VIRTUAL['dodge']) if move in ('guard','dodge') else (1,2,VIRTUAL['F'],VIRTUAL['Space'])
-    if move in SETTINGS_KEYS:blocked+=(16,69,81)
+    if move in SETTINGS_KEYS:blocked+=(16,VIRTUAL['settings_next'],VIRTUAL['settings_prev'])
     if cfg.get('hotel') and move in ('walk','near','turn_left','turn_right','F') and not cfg.get('hotel_start'):
         return False
     if move=='hotel_card':
         if seen.action!=move or not all(cfg.get(k) for k in ('hotel','hotel_start','hotel_route')):return False
-        blocked+=(49,50,51,52,16)
+        blocked+=(49,50,51,52,16,VIRTUAL['hotel_card'])
     if cfg.get('hotel') and move=='attack':
         blocked+=(16,49,50,51,52,69,81)
     if move in DURATION or move in ('turn_left','turn_right','attack'):
-        blocked+=(87,65,83,68,16)
+        blocked+=tuple(VIRTUAL[k] for k in ('walk','left','back','right'))+(16,)
     if not safe() or not is_game(h) or any(down(k) for k in blocked):
         return False
     if move in ('turn_left','turn_right'):
@@ -468,9 +522,10 @@ def perform(h, move, seen, cfg, allowed, shape):
             def present():return same_target(h,owner)
             def ready():return safe() and present() and not w.IsIconic(h) and not any(down(k) for k in blocked)
             if move in WHEEL:return post_wheel(h,move,x,y,ready)
-            if cfg.get('cursor_sync') and cfg.get('refresh'):
-                return cursor_message(h,x,y,(y<<16)|x,ready,present,cfg['refresh'],
-                                      cfg.get('card_retry',False),attempt,coffee_retry=cfg.get('coffee_retry',False))
+            if cfg.get('cursor_sync') and (cfg.get('refresh') or cfg.get('stay_click')):
+                return cursor_message(h,x,y,(y<<16)|x,ready,present,cfg.get('refresh'),
+                                      cfg.get('card_retry',False),attempt,coffee_retry=cfg.get('coffee_retry',False),
+                                      stay_wait=stay_delay(cfg))
             return bool(cfg.get('cursor_sync')) and cursor_click(h,x,y,(y<<16)|x,ready,present,attempt)
         if not safe() or w.WindowFromPoint(pos)!=h:
             return False
@@ -501,11 +556,13 @@ def perform(h, move, seen, cfg, allowed, shape):
             time.sleep(.012)
     finally:
         send(move,True)
+    if cfg.get('stay_click'):time.sleep(stay_delay(cfg))
     return True
 
-def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt=None,coffee_retry=False):
+
+def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt=None,coffee_retry=False,*,stay_wait=0.):
     """Keep the short card gesture separate from the slower coffee menu retry."""
-    settle=COFFEE_SETTLE if coffee_retry else .065 if card_retry else .025
+    settle=COFFEE_SETTLE if coffee_retry else .065 if card_retry or stay_wait else .025
     idle=lambda: not any(down(k) for k in (1,2,4,5,6,17,18,91,92))
     # Guarded coffee retries return to the bridge for a bounded wait and
     # fresh button checks. Never continue moving a cursor the user took over.
@@ -515,6 +572,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
         if not moved and idle():return True
         if guarded:attempt.cursor_busy='鼠标移动' if moved else '按键占用'
         return False
+    alignments=0
     quiet=.100 if coffee_retry else .030
     waiting=False
     wait_ticks=0
@@ -563,25 +621,31 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             time.sleep(settle)
             if not idle_at(goal):
                 if coffee_retry:return False
+                if stay_wait:
+                    # No down was sent. Recheck the button after idle before
+                    # trying to align again, even when the queue is checkpointed.
+                    alignments+=1
+                    if alignments>=3:
+                        if attempt is not None:attempt.cursor_busy='鼠标连续三次偏离按钮'
+                        return False
                 waiting=True
                 continue
             if not safe():return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
                 if attempt is not None:attempt.pressed=True
-                time.sleep(COFFEE_PRESS if coffee_retry else settle)
+                time.sleep(STAY_PRESS if stay_wait else COFFEE_PRESS if coffee_retry else settle)
             finally:
                 if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
-            # PostMessage is asynchronous. Let the game consume mouse-up at the
-            # verified position before returning the cursor on a coffee retry.
-            time.sleep(COFFEE_SETTLE if coffee_retry else .020)
+            # Keep the verified pointer in place while Unreal consumes mouse-up.
+            time.sleep(stay_wait or (COFFEE_SETTLE if coffee_retry else .020))
             return safe()
         finally:
             # Never pull the cursor back out from under the user. A game that
             # grabbed it is handled by the still-cursor monitor, not by a wait here.
             if w.GetCursorPos()==goal and idle():
                 win32api.SetCursorPos(old)
-                if attempt is not None and card_retry:
+                if attempt is not None and (card_retry or stay_wait):
                     attempt.cursor_restored=w.GetCursorPos()==old
     return False
 
@@ -661,11 +725,17 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
         return post_wheel(h,move,x,y,safe)
     quest_turn=cfg.get('quest') and cfg.get('navigate') and seen.action==move
     if (daily or hotel or quest_turn) and move in ('turn_left','turn_right'):
-        # A scoped mouse move only. Raw-input clients may ignore it.
-        return post_turn(h,move,seen,shape,cfg,safe)
+        return post_turn(h,move,seen,shape,cfg,safe,owner=owner)
     if move in VIRTUAL:
         vk=VIRTUAL[move]
-        flags=(win32api.MapVirtualKey(vk,0)<<16)|1
+        if move=='hotel_card' and vk==ord('2') and seen.point:
+            # Only the known left/right title columns can change the default key.
+            # A user-configured card shortcut always wins.
+            from silver_match import CENTRES
+            for left,_,right in CENTRES.values():
+                if seen.point==(2*left,444):vk=ord('1')
+                elif seen.point==(2*right,444):vk=ord('3')
+        flags=(win32api.MapVirtualKey(vk,0)<<16)|1|(int(extended_key(vk))<<24)
         press=(wc.WM_KEYDOWN,vk,flags)
         release=(wc.WM_KEYUP,vk,flags|0xC0000000)
     elif move=='guard':
@@ -685,6 +755,21 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
         if move=='click':
             # Even a posted WA_ACTIVE can cause this client to take focus.
             if not safe():return False
+            if (cfg.get('cursor_sync',True) and
+                    ((daily and (cfg.get('hotel_button') or cfg.get('daily_button')) and cfg.get('refresh')) or
+                     (hotel and cfg.get('hotel_route') and not cfg.get('hotel_claim')))):
+                # The same client that filters mouse attacks also drops the
+                # daily and hotel menu presses while its app state is inactive.
+                if not _attack_app_state(h,owner,True):return False
+                try:
+                    time.sleep(.18)
+                    if not safe():return False
+                    return cursor_message(h,x,y,pos,safe,target_exists,cfg.get('refresh'),
+                                          True,attempt,stay_wait=stay_delay(cfg))
+                finally:
+                    _attack_app_state(h,owner,False)
+            if daily and cfg.get('hotel_button') and not cfg.get('cursor_sync',True):
+                if not cfg.get('refresh') or not cfg['refresh']() or not safe():return False
             if daily and cfg.get('weekly_nav') and cfg.get('weekly_confirm'):
                 # Recheck the weekly trial menu after the cursor settles.
                 check=cfg['weekly_confirm']
@@ -708,10 +793,10 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
             # click misses cards, buttons and menus. Verified retries keep the
             # guarded path that re-reads the screen before pressing.
             if cfg.get('cursor_sync',True):
-                if cfg.get('refresh') or cfg.get('card_retry') or cfg.get('coffee_retry'):
+                if cfg.get('refresh') or cfg.get('card_retry') or cfg.get('coffee_retry') or cfg.get('stay_click'):
                     return cursor_message(h,x,y,pos,safe,target_exists,cfg.get('refresh'),
                                           cfg.get('card_retry',False),attempt,
-                                          coffee_retry=cfg.get('coffee_retry',False))
+                                          coffee_retry=cfg.get('coffee_retry',False),stay_wait=stay_delay(cfg))
                 return cursor_click(h,x,y,pos,safe,target_exists,attempt)
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
             time.sleep(COFFEE_SETTLE if cfg.get('coffee_click') else .065 if cfg.get('card_retry') else .035)
@@ -726,21 +811,43 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
         delay=duration(move,cfg,.085)
         if daily and move in ('left','right') and seen.point:
             delay=min(delay,max(.065,abs(seen.point[0]-1280)/2800))
+        if (hotel and move=='walk' and seen.point
+                and seen.label.startswith('希尔伯特旅馆 · 走向') and seen.label.endswith('门')):
+            if seen.point[1]>=410:delay=.92
+            elif seen.point[1]>=300:delay=.68
+            elif seen.point[1]<180 and 880<=seen.point[0]<=1220:delay=1.20
+            elif seen.point[1]<180 and 800<=seen.point[0]<890:delay=.76
+        if hotel and move=='walk' and cfg.get('hotel_route') and cfg.get('hotel_cross'):
+            # A normal approach pulse stops short of the transition plane.
+            delay=1.08
         diagonal=(hotel and move=='walk' and cfg.get('hotel_route') and cfg.get('hotel_diagonal')
                   and seen.point and 190<seen.point[0]<782)
-        if diagonal:
+        right_entry=(hotel and move=='walk' and cfg.get('hotel_route') and seen.point
+                     and seen.label=='希尔伯特旅馆 · 向右斜穿金色门槛'
+                     and 1220<=seen.point[0]<=1520 and seen.point[1]==160)
+        if diagonal or right_entry:
             if not safe():return False
-            vk=VIRTUAL['left']
-            flags=(win32api.MapVirtualKey(vk,0)<<16)|1
+            vk=VIRTUAL['right' if right_entry else 'left']
+            flags=(win32api.MapVirtualKey(vk,0)<<16)|1|(int(extended_key(vk))<<24)
             w.PostMessage(h,wc.WM_KEYDOWN,vk,flags)
             side_release=(wc.WM_KEYUP,vk,flags|0xC0000000)
-            side_until=time.monotonic()+min(delay,max(.13,(1000-seen.point[0])/1450))
+            if right_entry:
+                delay=1.05
+                side_until=time.monotonic()+(seen.point[0]-1010)/2750
+            else:
+                side_until=time.monotonic()+min(delay,max(.13,(1000-seen.point[0])/1450))
         if hotel and move in ('left','right') and seen.point:
             # Signed alignment error on the 2560 canvas. A full strafe close
             # to the threshold overshoots the opening and hits the door leaf.
             error=abs(seen.point[0]-1280)
             if error and seen.label.startswith('希尔伯特旅馆 · 侧移对准'):
                 delay=min(delay,max(.055,error/2300))
+                if seen.point[1]<270:
+                    delay=min(.10,max(.025,error/6100))
+                    if seen.point[1]<200:
+                        delay=min(.052,max(.016,error/12500))
+                if seen.point[1]>=410 and error>=230 and seen.label.endswith('门'):
+                    delay=min(.41,error/1230)
         until=time.monotonic()+delay
         while time.monotonic()<until:
             if not safe():
@@ -755,4 +862,5 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 if side_release:w.PostMessage(h,*side_release)
             finally:
                 w.PostMessage(h,*release)
+    if cfg.get('stay_click'):time.sleep(stay_delay(cfg))
     return True

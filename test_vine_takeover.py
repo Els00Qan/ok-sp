@@ -458,6 +458,19 @@ class RecognitionRecovery(TestCase):
         self.assertNotIn('quill',plan.call_args.args[-1])
         self.assertFalse(b.clicks)
 
+    def test_lauren_excludes_faces_from_forecast_but_keeps_real_observations(self):
+        from vine_rules import FACE_CARDS
+        self.hand.return_value=tuple('AY 9Y 6Y 2Y 8R 3G 7G TB'.split())
+        for hero,already_seen,excluded in ((3,set(),True),(3,{'JR'},False),(5,set(),False)):
+            b=self.table()
+            b.current_level=(hero,1)
+            b.seen.update(already_seen)
+            with patch('vine.plan',side_effect=core.AbortRequested('F8')) as plan:
+                with self.assertRaises(core.AbortRequested):b.play(self.a)
+            self.assertEqual(b.seen,set(self.hand.return_value)|already_seen)
+            self.assertEqual(plan.call_args.kwargs['seen'],b.seen|FACE_CARDS if excluded else b.seen)
+            self.assertFalse(b.clicks)
+
     def test_changed_hand_after_stamp_is_not_authorized(self):
         b=self.table()
         self.hand.return_value=('KG',)+self.cards[1:]

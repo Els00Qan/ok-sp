@@ -15,7 +15,7 @@ from win32com.shell import shell, shellcon
 from PySide6.QtCore import QObject, Signal
 from screen import (Capture, cv2, is_game, locate, psutil,
                     read_only, w, win32api, win32process)
-from actions import down, send, wc
+from actions import down, send, wc, _attack_app_state
 from simple_combat import page
 from vision import Vision
 from viewport import Viewport, client_point, game_frame, physical_shape, task_frame
@@ -474,8 +474,17 @@ def click(identity,point,shape,stop,valid,background=False,*,idle_cursor=None):
 
 def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True):
     """Retry a verified monthly page once without activating the game."""
-    h=identity[0]
     if cue.kind not in CARDS or not cue.monthly_days:return 'changed'
+    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync)
+
+
+def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True):
+    if cue.kind!='enter' or not cue.point:return 'changed'
+    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,title=True)
+
+
+def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,title=False):
+    h=identity[0]
     def ready():
         return (not stop.is_set() and is_game(h) and owner(h)==identity and not read_only(h)
                 and w.GetForegroundWindow()!=h and not w.IsIconic(h) and w.IsWindowEnabled(h)
@@ -489,7 +498,19 @@ def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True):
             return 'busy'
     if not ready() or not refresh() or not ready():return 'changed'
     if cursor_sync and (old!=w.GetCursorPos() or last!=win32api.GetLastInputInfo()):return 'changed'
-    sent=click(identity,cue.point,layout,stop,is_game,True,idle_cursor=old)
+    if title:
+        # A background title screen may ignore both ordinary and aligned clicks.
+        # Send the app notification only on this verified retry. Never take focus.
+        target=win32process.GetWindowThreadProcessId(h)
+        if target[1]!=identity[1] or not _attack_app_state(h,target,True):return 'changed'
+        try:
+            if stop.wait(.12) or not ready():return 'changed'
+            sent=click(identity,cue.point,layout,stop,is_game,True,idle_cursor=old)
+            if sent:stop.wait(.15)
+        finally:
+            _attack_app_state(h,target,False)
+    else:
+        sent=click(identity,cue.point,layout,stop,is_game,True,idle_cursor=old)
     return 'sent' if sent else 'changed'
 
 
@@ -582,13 +603,14 @@ class Entry(QObject):
 
     def loop(self,path,folder):
         background=getattr(getattr(self,'plan',None),'background',False)
+        self.game_launcher_path=path
         valid_path=None
         valid_launcher=lambda h:is_launcher(h,valid_path)
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
         pending_card=None
         card_retried=set()
-        allow_start=getattr(getattr(self,'plan',None),'launch',True)
+        allow_start=getattr(getattr(self,'plan',None),'launch',True) and not getattr(self,'account_locked',False)
         previous_layout=None
         last=''
         def show(text):
@@ -681,7 +703,9 @@ class Entry(QObject):
                     if valid_path is None:
                         show('游戏未启动 · 正在检查官方启动器')
                         valid_path=path if official(path) else discover()
-                        if valid_path:valid_path=launcher_entry(valid_path)
+                        if valid_path:
+                            valid_path=launcher_entry(valid_path)
+                            self.game_launcher_path=valid_path
                         # Recheck the game after potentially slow shortcut discovery.
                         if game_pids() or locate():continue
                     if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe 或 SilverPalaceLauncherCN.exe'
@@ -748,6 +772,8 @@ class Entry(QObject):
                 if pending_card and (not bg or pending_card[:2]!=(identity,layout)
                                      or not pending_card[2].matches(cue)):
                     pending_card=None
+                if getattr(self,'account_locked',False) and cue.kind in (*LOGIN_HINTS,'enter','confirm'):
+                    return '轮换期间登录状态改变，请重新核对账号'
                 auto_login=(cue.kind=='saved_login' and not launcher and allow_start and
                             cue.point and cue.account_key is not None and self.login_sent is None)
                 if cue.kind in LOGIN_HINTS and not auto_login:
@@ -840,7 +866,19 @@ class Entry(QObject):
                 if now-captured>1.3 or (not bg and pressed()):continue
                 if cue.kind=='confirm':save('confirm',img)
                 retry=cue.kind=='enter' and flow.pending_enter is not None
-                if not click(identity,cue.point,layout,self.stop,valid,bg):
+                if retry and bg and not launcher:
+                    def refresh_title():
+                        try:raw=cams[0].grab(h)
+                        except RuntimeError:return False
+                        return (Viewport.detect(raw)==layout and
+                                cue.matches(self.detect(layout.frame(raw),False,reader)))
+                    attempt=retry_title(identity,cue,layout,self.stop,refresh_title,
+                                        cursor_sync=getattr(self.plan,'cursor_sync',True))
+                    if attempt!='sent':
+                        flow.previous=None
+                        if attempt=='busy':show('游戏入口 · 等待鼠标空闲后复核标题页')
+                        continue
+                elif not click(identity,cue.point,layout,self.stop,valid,bg):
                     flow.previous=None
                     show('窗口状态变化，重新识别' if background else '请保持目标窗口在前台，等待鼠标空闲')
                     continue

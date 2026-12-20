@@ -8,6 +8,25 @@ from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
 
 class DailyTakeover(unittest.TestCase):
+    def test_background_fight_uses_first_fresh_cue_and_retries_only_unpressed(self):
+        from test_defense import hud
+        for pressed in (False,True):
+            r=Mock(plan=Plan(background=True,auto_combat=True),h=1,stamp=1,epoch=0,job=None)
+            frame=hud('dodge','dodge')
+            r.frame.side_effect=[frame,frame,frame,RuntimeError('end of clip')]
+            def back(h,move,seen,cfg,allowed,shape):
+                cfg['attempt'].pressed=pressed
+                return False
+            with (patch('daily.clock',return_value=1),patch('daily.w.GetForegroundWindow',return_value=2),
+                  patch('daily.background_input',side_effect=back) as sent,patch('daily.perform') as front):
+                with self.assertRaisesRegex(RuntimeError,'end of clip'):
+                    Route.battle(r)
+            self.assertEqual(r.attack.update.call_count,3)
+            self.assertTrue(all(c.args[1] for c in r.attack.update.call_args_list))
+            self.assertEqual(sent.call_count,1 if pressed else 3)
+            self.assertTrue(all(c.args[1]=='dodge' for c in sent.call_args_list))
+            front.assert_not_called()
+
     def setUp(self):
         self.session=patch('daily.verified_this_run',return_value=False)
         self.session.start()
@@ -481,7 +500,7 @@ class Budgets(unittest.TestCase):
         plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60)
         r=Mock(plan=plan,book=Ledger(plan),at_detail=False)
         info=(plan.name,2,60,72)
-        r.stable.side_effect=[False,((233,542),72),(448,558),('detail',info),info]
+        r.stable.side_effect=[False,((233,542),72),(448,558),('detail',info),(*info,1)]
         self.assertTrue(Route.select(r))
         self.assertTrue(r.at_detail)
         check=r.stable.call_args.args[0]
@@ -1035,6 +1054,114 @@ class Budgets(unittest.TestCase):
              patch('daily.dv.marker',side_effect=[(900,150),None,(690,160)]):
             for t in (1,1.2,1.4):finder.step(r,None,t)
         r.send.assert_called_once_with('walk',delay=.17)
+
+
+class RewardSearchFeedback(unittest.TestCase):
+    def setUp(self):
+        import numpy as np
+        self.img=np.zeros((720,1280,3),np.uint8)
+        self.img.reshape(720,32,40,3)[:,::2]=90
+        self.route=Mock()
+        self.finder=RewardApproach(weekly=True)
+        for name,value in [('navigation',''),('weekly_complete',True),('prompt',False),
+                           ('weekly_marker',None),('marker',None)]:
+            p=patch('daily.dv.'+name,return_value=value)
+            setattr(self,name,p.start())
+            self.addCleanup(p.stop)
+
+    def moves(self):
+        return [c.args[0] for c in self.route.send.call_args_list]
+
+    def test_static_arena_ignores_avatar_and_fire_then_stops_without_retry(self):
+        from daily import RewardSearchStopped
+        from resilience import should_retry
+        for t in range(3,11):
+            self.img[:,320:750]=self.img[340:]=255*(t%2)
+            self.finder.step(self.route,self.img,t)
+        self.assertEqual(self.moves(),['turn_right']*2+['turn_left']*2+['back','left'])
+        self.assertIn('手动对准',self.route.note.call_args.args[0])
+        self.finder.step(self.route,255-self.img,19)
+        with self.assertRaises(RewardSearchStopped) as stopped:
+            self.finder.step(self.route,self.img,20)
+        self.assertFalse(should_retry(stopped.exception))
+        self.assertEqual(len(self.moves()),6)
+
+    def test_visible_marker_resumes_from_manual_wait_and_prompt_needs_two_frames(self):
+        for t in range(3,11):self.finder.step(self.route,self.img,t)
+        self.weekly_marker.return_value=(640,196)
+        for t in (11,12):self.finder.step(self.route,self.img,t)
+        self.assertEqual(self.moves()[-1],'walk')
+        self.prompt.return_value=True
+        self.assertFalse(self.finder.step(self.route,self.img,13))
+        self.assertNotIn('F',self.moves())
+        self.assertTrue(self.finder.step(self.route,self.img,14))
+        self.assertEqual(self.moves().count('F'),1)
+
+    def test_weekly_alt_tab_during_capture_does_not_restart_manual_search(self):
+        from daily import RewardSearchStopped
+        r=self.route
+        r.plan=Plan(group='重案回顾',name='告别与焚毁',budget=60)
+        r.book=Ledger(r.plan)
+        r.epoch=0
+        r.h=1
+        now=0
+        def frame(permit):
+            nonlocal now
+            now+=1
+            if now in (11,14):r.epoch+=1
+            return self.img
+        r.frame=frame
+        with (patch('daily.clock',side_effect=lambda:now),
+              patch('daily.w.GetForegroundWindow',side_effect=lambda:1 if 11<=now<14 else 2),
+              patch('daily.Guard') as guard,patch('daily.dv.scene',return_value='')):
+            guard.return_value.observe.return_value=None
+            with self.assertRaises(RewardSearchStopped):
+                Route.battle(r,resume='weekly_loot')
+        self.assertEqual(now,20)
+        self.assertEqual(self.moves(),['turn_right']*2+['turn_left']*2+['back','left'])
+        self.assertEqual(sum('手动对准' in c.args[0] for c in r.note.call_args_list),1)
+
+    def test_late_manual_alignment_allows_both_prompt_frames(self):
+        for t in range(57,65):self.finder.step(self.route,self.img,t)
+        self.assertEqual(self.finder.manual_since,64)
+        self.prompt.return_value=True
+        self.assertFalse(self.finder.step(self.route,self.img,73))
+        self.assertTrue(self.finder.step(self.route,self.img,73.2))
+        self.assertEqual(self.moves().count('F'),1)
+
+    def test_panning_camera_keeps_searching_until_budget(self):
+        from daily import RewardSearchStopped
+        for t in range(3,48):
+            self.finder.step(self.route,self.img if t%2 else 255-self.img,t)
+        self.assertEqual(self.moves(),['turn_right']*42)
+        with self.assertRaises(RewardSearchStopped):
+            self.finder.step(self.route,self.img,56)
+
+    def test_failed_input_does_not_count_as_camera_failure(self):
+        from daily import MovementBlocked
+        self.route.send.side_effect=MovementBlocked()
+        for t in range(3,11):self.finder.step(self.route,self.img,t)
+        self.assertEqual(self.finder.scans,0)
+        self.assertEqual(self.finder.still_scans,0)
+        self.assertEqual(set(self.moves()),{'turn_right'})
+
+    def test_no_blind_steps_on_dark_transition_or_normal_map(self):
+        for weekly in (True,False):
+            finder=RewardApproach(weekly)
+            self.route.reset_mock()
+            img=self.img*0 if weekly else self.img
+            for t in range(3,13):finder.step(self.route,img,t)
+            self.assertEqual(self.moves(),['turn_right']*2+['turn_left']*2)
+
+    def test_completion_must_still_be_visible_before_backing_up(self):
+        for t in range(3,8):self.finder.step(self.route,self.img,t)
+        self.weekly_complete.return_value=False
+        self.finder.step(self.route,self.img,8)
+        self.weekly_complete.return_value=True
+        self.navigation.return_value='menu'
+        self.finder.step(self.route,self.img,9)
+        self.assertEqual(len(self.moves()),4)
+        self.assertEqual(self.finder.still_scans,0)
 
 
 class WeeklyClaim(unittest.TestCase):

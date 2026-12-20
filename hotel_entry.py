@@ -5,6 +5,7 @@ from daily import Daily, F2, PASS, Route
 import daily_vision as dv
 from screen import locate, read_only
 from affairs import interaction_key
+from vision import interaction_badge,interaction_label
 
 
 def hotel_tab(img, reader):
@@ -33,9 +34,9 @@ def interaction(img, reader):
     if dv.navigation(img) != 'world':
         return None
     words = reader.words(img, 603, 356, 820, 398, .80, 2)
-    key = any(t == 'F' and abs(x-632) < 10 and abs(y-375) < 9 for t, x, y in words)
+    key = interaction_badge(img,None if interaction_label()=='F' else reader,words)
     name = any(t == '希尔伯特旅馆' and 690 < x < 788 and abs(y-375) < 9 for t, x, y in words)
-    if not key and not interaction_key(dv.gray(img)):
+    if not key and (interaction_label()!='F' or not interaction_key(dv.gray(img))):
         return None
     if not name:
         name=any(t=='希尔伯特旅馆' and abs(x-748)<16 and abs(y-375)<9
@@ -58,8 +59,8 @@ def travel(route):
         state = 'world'
     if state != 'world' or not interaction(route.frame(), route.reader):
         open_tile(route, state)
-    route.stable(lambda a: interaction(a, route.reader), '请靠近显示 F 希尔伯特旅馆的入口', timeout=30)
-    route.note('已核对 F 希尔伯特旅馆，进入大厅')
+    route.stable(lambda a: interaction(a, route.reader), f'请靠近显示 {interaction_label()} 希尔伯特旅馆的入口', timeout=30)
+    route.note(f'已核对 {interaction_label()} 希尔伯特旅馆，进入大厅')
     route.send('F', delay=1.4)
     route.stable(lambda a: at_desk(a, route.reader), '未确认旅馆大厅，未重复交互', timeout=12)
     route.note('已进入希尔伯特旅馆大厅')
@@ -79,10 +80,10 @@ def open_tile(route, state):
     point = route.stable(check, '未确认顶部希尔伯特旅馆标签')
     if point:
         route.note('已核对旅馆标签，切换到旅馆')
-        route.send('click', point, 1.2)
+        route.send('click', point, 1.2,hotel_button=check)
     tile = route.stable(lambda a: hotel_tile(a, route.reader), '未确认旅馆入口卡片')
     route.note('打开旅馆入口卡片')
-    route.send('click', tile, 1.4)
+    route.send('click', tile, 1.4,hotel_button=lambda a:hotel_tile(a,route.reader))
     if dv.navigation(route.frame()) in F2:
         raise RuntimeError('待办事项仍在，未重复点击')
     route.note('已离开待办事项，等待传送到旅馆入口')
@@ -144,12 +145,12 @@ def inspect_chest(note):
             prompt=chest_prompt(route.reader,img)
             hits=hits+1 if prompt else 0
             if hits>=2 and walks:
-                note('两次确认住宿激励，仅按一次 F 查看')
+                note('两次确认住宿激励，仅按一次交互键查看')
                 route.send('F')
                 return
             if prompt:route.wait(.25);continue
             words=route.reader.words(img,594,344,873,408,.72,2)
-            if any('结算' in t or '退房' in t or t=='F' for t,x,y in words):
+            if any('结算' in t or '退房' in t or t==interaction_label() for t,x,y in words):
                 note('出现交互提示，停止 '+str(words));return
             p=marker(route.reader,img)
             note('定位住宿激励 '+str(p))

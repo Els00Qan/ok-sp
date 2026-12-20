@@ -57,6 +57,33 @@ class AttackSwitchTests(unittest.TestCase):
     def messages(self, msg):
         return [c for c in self.w.PostMessage.call_args_list if c.args[1] == msg]
 
+    def test_retry_reposts_on_same_fresh_frame_without_toggling_lock(self):
+        attack=actions.BasicAttack()
+        self.start_background_hold(attack)
+        self.now[0]+=.1
+        self.assertTrue(attack.update(self.H,True,self.allowed,self.shape,self.cfg,retry=True))
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONUP)),1)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),2)
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONDOWN)),1)
+        self.assertFalse(attack.update(self.H,True,lambda:False,self.shape,self.cfg,retry=True))
+        self.assertIsNone(attack.posted)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),2)
+        actions.send.assert_not_called()
+
+    def test_reaction_allows_one_refresh_on_fresh_combat_only(self):
+        attack=actions.BasicAttack()
+        self.start_background_hold(attack)
+        attack.refreshes=actions.BACKGROUND_REFRESH_LIMIT
+        attack.refresh_after_reaction()
+        self.update(attack)
+        self.now[0]+=.4
+        attack.sustain(self.H,True,self.allowed,self.shape,self.cfg)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),1)
+        self.update(attack)
+        self.now[0]+=.4
+        self.update(attack)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),2)
+
     def test_background_switch_uses_window_messages_only(self):
         attack = actions.BasicAttack()
         self.start_background_hold(attack)
@@ -69,6 +96,34 @@ class AttackSwitchTests(unittest.TestCase):
         actions.u.SendInput.assert_not_called()
         self.w.SetForegroundWindow.assert_not_called()
         self.w.SetFocus.assert_not_called()
+
+    def test_watchdog_lifts_then_reacquires_only_from_fresh_same_game_frame(self):
+        attack=actions.BasicAttack()
+        self.start_background_hold(attack)
+        self.now[0]+=.40
+        attack.watch()
+        self.assertIsNone(attack.posted)
+        self.assertFalse(attack.sustain(self.H,True,self.allowed,self.shape,self.cfg))
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),1)
+        self.assertTrue(self.update(attack))
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),2)
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONDOWN)),1)
+        self.now[0]+=1
+        attack.watch()
+        self.assertFalse(self.update(attack))
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),2)
+        actions.send.assert_not_called()
+
+    def test_disappearing_alt_tab_popup_never_targets_desktop(self):
+        attack=actions.BasicAttack()
+        def lookup(h):
+            if h==self.H:return self.OWNER
+            raise OSError('popup closed')
+        actions.win32process.GetWindowThreadProcessId.side_effect=lookup
+        self.assertFalse(self.update(attack))
+        self.assertFalse(self.update(attack))
+        self.w.PostMessage.assert_not_called()
+        actions.send.assert_not_called()
 
     def test_refresh_only_fresh_background_frames_and_is_bounded(self):
         attack = actions.BasicAttack()

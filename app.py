@@ -3,7 +3,12 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 # PyAppify stores the Standard checkout and its ignored user files here.
 PACKAGED=(ROOT.name=='working' and ROOT.parent.name=='ok-sp' and ROOT.parent.parent.name=='apps')
+SCHEDULE_WAKE=next((s.partition('=')[2] for s in sys.argv[1:] if s.startswith('--schedule-wake=')),'')
+if SCHEDULE_WAKE and PACKAGED:
+    os.environ.update(PYAPPIFY_APP_JSON_PATH=str(ROOT.parent/'app.json'),PYAPPIFY_APP_PROFILE='Standard',
+                      PYAPPIFY_UPGRADEABLE='0')
 HOME=CONFIG=ROOT
+COMMAND_OUTPUT=sys.stdout
 LOGS=RUNTIME=ROOT/'runtime'
 os.chdir(HOME)
 for directory in (CONFIG,LOGS,RUNTIME):
@@ -15,7 +20,7 @@ from actions import down, DEFAULTS, normalize_story_settings
 from worker import Worker
 from coffee import Coffee
 from daily import Daily
-from daily_vision import Plan as DailyPlan, DEFAULT_NAME, DEFAULT_BUDGET
+from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT_BUDGET
 from entry import AUTH,STOP
 import launcher_ui
 from vine import VinePlan
@@ -79,6 +84,7 @@ class Panel(Shell):
         self.coffee=Coffee()
         self.brewing=False
         self.advice_only=False
+        self.vine_active=False
         self.running=False
         self.hotel_active=False
         self.buttons={}
@@ -144,6 +150,7 @@ class Panel(Shell):
         from window_panel import WindowPanel,configure
         configure(self,cfg)
         self.window_panel=WindowPanel(self,LOGS)
+        self.enable_background.clicked.connect(self.resume_background)
         self.worker.ocr_text.connect(self.display_ocr)
         self.updates=Updates(self,PACKAGED)
         self.preview_updates.toggled.connect(self.updates.clear_preview)
@@ -152,7 +159,8 @@ class Panel(Shell):
         self.daily.finished.connect(self.entry_done)
         self.worker.objective.connect(self.goal.setText)
         self.worker.objective.connect(self.task_state.setText)
-        self.note("后台向目标窗口发送消息。游戏可能忽略输入，请勿最小化。")
+        self.note("后台运行已开启，游戏可能忽略输入，请勿最小化。" if cfg['background'] else
+                  "仅前台运行，切出游戏会暂停。可在「窗口采集」开启后台运行。")
         if self.config_warning:
             self.note(self.config_warning)
             self.status.setText(self.config_warning)
@@ -193,6 +201,15 @@ class Panel(Shell):
     def open_window_panel(self):
         self.window_panel.open_panel()
 
+    def resume_background(self):
+        if not self.running or self.entering or self.brewing or self.worker.preparing:return
+        switch=self.buttons['background']
+        if not switch.isEnabled() or switch.isChecked():return
+        switch.setChecked(True)
+        self.status.setText('已开启后台运行 · 正在重新核对游戏画面')
+        self.note('已切换至 PostMessage，游戏保持后台即可，请勿最小化。')
+        self.refresh_power()
+
     def display_ocr(self,text):
         self.ocr_result.setText(text)
         self.ocr_result.show()
@@ -204,10 +221,12 @@ class Panel(Shell):
             state,color='未连接','#888b97'
         elif read_only(h):
             state,color='仅识别','#dc9c39'
+        elif w.IsIconic(h):
+            state,color='已最小化','#dc9c39'
         elif w.GetForegroundWindow()==h:
-            state,color='前台','#2ac88a'
+            state,color='游戏前台','#2ac88a'
         else:
-            state,color='后台','#4299ed'
+            state,color='游戏后台','#4299ed'
         if self.connection.text()!=state:
             self.connection.setText(state)
             self.dot.setStyleSheet('QLabel[ink]{color:'+color+'}')
@@ -216,7 +235,10 @@ class Panel(Shell):
         self.refresh_power()
 
     def refresh_power(self):
-        stop=self.brewing or self.entering or self.hotel_active or self.suite.running or self.suite.patrol.active
+        self.enable_background.setVisible(bool(self.running and self.connection.text()=='游戏后台'
+            and not (self.entering or self.brewing or self.worker.preparing or self.worker.cfg['background'])
+            and self.buttons['background'].isEnabled()))
+        stop=self.brewing or self.entering or self.hotel_active or self.suite.running or self.suite.patrol.active or self.worker.inventory_scanning
         title='停止任务' if stop else '停止检查' if self.worker.preparing else '暂停助手' if self.running else '启动助手'
         stop=stop or self.worker.preparing
         if self.power_text.text()!=title:
@@ -230,7 +252,7 @@ class Panel(Shell):
         if self.suite.patrol.active:
             self.suite.patrol.stop()
             return
-        if self.suite.running and not self.suite.j.active:
+        if self.suite.running and (self.suite.awaiting or not self.suite.j.active):
             self.suite.interrupt()
             return
         if self.entering:
@@ -282,6 +304,9 @@ class Panel(Shell):
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
         if self.hotel_active and self.suite.running:
+            cfg['managed_task']=getattr(self,'managed_task',False)
+            ledger=self.suite.ledger
+            cfg['queue_resume_stay']=bool(self.suite.recovering and ledger and ledger.stay_started)
             limit=self.suite.limit('hotel',cfg['hotel_budget'] if cfg['hotel_claim'] else 0)
             cfg.update(hotel_claim=bool(limit),hotel_budget=limit,hotel_double=cfg['hotel_double'] and limit>=120)
         if cfg['hotel']:
@@ -304,14 +329,16 @@ class Panel(Shell):
         if prepare:
             self.note('检查简化模式 · 辅助化解开 · 四项进攻辅助开 · F8 中止')
             self.status.setText('正在核对战斗设置 · 请停在大世界或战斗设置页')
-        self.input_mode.setText('PostMessage' if cfg['background'] else 'SendInput')
+        self.input_mode.setText('PostMessage' if cfg['background'] else '仅前台 · SendInput')
+        self.capture_link.setToolTip('已允许后台运行，点击修改窗口设置' if cfg['background'] else
+                                     '后台运行已关闭，切出游戏会暂停。点击选择 PostMessage。')
         self.tasks.refresh()
         self.refresh_power()
         self.save_config()
 
     def save_config(self,*_):
         if '--self-test' in sys.argv:return
-        if self.config_write_blocked:return
+        if self.config_write_blocked or getattr(getattr(self,'suite',None),'temporary_plan',False):return
         cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
                  close_launcher_after_start=self.close_launcher_after_start.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
@@ -330,6 +357,8 @@ class Panel(Shell):
                  daily_budget=self.daily_budget_preference)
         cfg.pop('combat_background',None)
         cfg.pop('hotel',None)
+        cfg.pop('managed_task',None)
+        cfg.pop('queue_resume_stay',None)
         cfg.pop('vine_switch_at',None)
         if self.hotel_active:
             cfg.update(hotel_claim=self.buttons['hotel_claim'].isChecked(),hotel_budget=self.hotel_budget.value(),
@@ -351,12 +380,19 @@ class Panel(Shell):
         if self.hotel_active:
             if self.suite.running and self.suite.j.active:self.suite.interrupt()
             self.hotel_active=self.running=False
+            timer=self.worker.room_timer
+            self.worker.room_timer=None
+            if timer is not None:self.suite.plans.record(rooms=timer.finish())
+            self.worker.ledger=None
             for widget in self.hotel_locked:widget.setEnabled(True)
             self.hotel_locked=[]
             text='希尔伯特旅馆已停止 · 点击运行任务可再次接手'
         else:
             self.worker.cancel_setup()
+            self.worker.ledger=self.suite.ledger if self.suite.launching else None
             self.hotel_active=self.running=True
+            from run_details import RoomTimer
+            self.worker.room_timer=RoomTimer()
             self.hotel_locked=[w for w in (self.brew,self.cafe_claim,
                                self.daily_go,self.vine_go,self.vine_tip,
                                *(self.buttons[k] for k in self.tasks.spec if k in self.buttons))
@@ -373,7 +409,11 @@ class Panel(Shell):
         self.note(text)
 
     def toggle(self):
-        if self.suite.patrol.active or (self.suite.running and not self.suite.j.active):return
+        if getattr(self.worker,'inventory_scanning',False):
+            self.worker.cancel_setup()
+            self.status.setText('正在停止背包扫描')
+            return
+        if self.suite.patrol.active or self.suite.awaiting or (self.suite.running and not self.suite.j.active):return
         if self.hotel_active:
             self.toggle_hotel()
             return
@@ -406,21 +446,32 @@ class Panel(Shell):
             return
         if self.brewing:return
         try:
-            items=not self.suite.running or self.suite.spending
-            plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=self.daily_estate.isChecked(),
+            def allowed(resource,amount):
+                if not self.suite.running:return True
+                return (self.suite.spending and 'daily' not in self.suite.j.extra
+                        and self.suite.budgets.get('daily',{}).get(resource,0)>=amount)
+            # A mixed batch can spend 210 even if the manual target was a weekly.
+            goals=self.suite.run_goals
+            mixed=goals.enabled and self.daily_spend.isChecked()
+            cli=self.suite.cli if self.suite.running else None
+            dispatch=bool(cli and cli.dispatch)
+            exit_after=bool(cli and cli.close_game) if self.suite.running else self.daily_exit.isChecked()
+            plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=dispatch or self.daily_estate.isChecked(),
                            rewards=self.daily_rewards.isChecked(),
-                           coffee=items and self.daily_coffee.isChecked(),consumable=items and self.daily_food.isChecked(),
-                           exit_after=not self.suite.running and self.daily_exit.isChecked(),monthly_prompt=self.monthly_prompt.isChecked(),
-                           group=self.daily_group.currentText(),name=self.daily_name.currentData(),
+                           coffee=allowed('leisure',10) and self.daily_coffee.isChecked(),
+                           consumable=allowed('item',1) and self.daily_food.isChecked(),
+                           exit_after=exit_after,monthly_prompt=self.monthly_prompt.isChecked(),
+                           group=DEFAULT_GROUP if mixed else self.daily_group.currentText(),
+                           name=DEFAULT_NAME if mixed else self.daily_name.currentData(),
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
                            budget=self.suite.limit('daily',self.daily_limit()),
                            auto_combat=self.daily_auto_combat.isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync)
-            if plan.budget and self.suite.goals.enabled:
-                plan=self.suite.goals.apply(plan)
-                self.note('培养目标 · '+(f'{plan.name} · 上限 {plan.budget} 点' if plan.budget else '请核对库存、剩余次数和预算，已跳过历练'))
+            if plan.budget and (goals.enabled or goals.needs_recheck):
+                plan=goals.apply(plan)
+                self.note('培养目标 · '+(f'首个副本 {plan.name} · 合计上限 {plan.total_budget} 点' if plan.budget else '请核对库存、剩余次数和预算，已跳过历练'))
         except ValueError as exc:
             self.entry_note(str(exc))
             return
@@ -436,12 +487,20 @@ class Panel(Shell):
         self.refresh_power()
         self.tasks.refresh()
         self.entry_note(' → '.join(name for enabled,name in (
-            (plan.launch,'检查游戏并登录'),(plan.budget,f'历练上限 {plan.budget} 点'),
+            (plan.launch,'检查游戏并登录'),(plan.budget,f'历练合计上限 {plan.total_budget} 点' if plan.training else f'历练上限 {plan.budget} 点'),
             (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
-        self.goal_active=bool(plan.budget and self.suite.goals.enabled)
+        self.goal_active=bool(plan.budget and goals.enabled)
+        self.daily_goals=goals
+        self.daily.account_locked=self.suite.account_mode
         self.suite.goals.page.setEnabled(False)
-        if self.daily.begin(plan,self.launcher_path,folder) is False:
+        self.daily.ledger=self.suite.ledger if self.suite.launching else None
+        self.record_daily=self.daily.begin(plan,self.launcher_path,folder) is not False
+        if not self.record_daily:
+            if self.goal_active:
+                # No new ledger was started. Never reuse the previous one.
+                try:self.daily_goals.finish(0)
+                except OSError as exc:self.note('培养目标需核对 · '+str(exc))
             self.goal_active=False
             self.entry_done('上一轮日常正在结束，请稍后再点「运行任务」')
 
@@ -473,17 +532,19 @@ class Panel(Shell):
             QApplication.alert(self,15000)
 
     def entry_done(self,text):
+        self.daily.ledger=None
         was_running=self.entering
         self.entering=False
+        if was_running and getattr(self,'record_daily',False):
+            self.record_daily=False
+            self.suite.plans.record(book=self.daily.book)
         if was_running and getattr(self,'goal_active',False):
             self.goal_active=False
             try:
-                goals=self.suite.goals
-                goals.finish(self.daily.book.confirmed)
-                if self.daily.book.pending:
-                    goals.needs_recheck=True
-                    goals.save()
-                    goals._refresh()
+                goals=self.daily_goals
+                book=self.daily.book
+                goals.finish(book.confirmed,pending=book.pending,weekly_trial=book.weekly_trial,
+                             progress=book.training)
             except (OSError,ValueError,RuntimeError) as exc:
                 goals.needs_recheck=True
                 self.note('培养目标需核对 · '+str(exc))
@@ -495,7 +556,7 @@ class Panel(Shell):
         self.entry_note(text)
         if resilience.is_retry_exhausted_message(text):
             self.notify_paused(text)
-        if self.daily.close_assistant and not self.daily.stop.is_set():
+        if self.daily.close_assistant and not self.daily.stop.is_set() and not getattr(self,'managed_task',False):
             self.close()
             return
         if was_running:
@@ -541,17 +602,20 @@ class Panel(Shell):
         paid=self.vine_claim.isChecked() and not advice
         rounds=1 if advice else self.vine_rounds.value()
         budget=self.vine_budget.value() if paid and rounds else 0
+        mode=self.vine_mode.currentData()
         if self.suite.launching:
             budget=self.suite.limit('vine',budget)
             paid=bool(budget)
-            if not rounds:rounds=1
+            settings=self.suite.ledger.settings
+            rounds,mode=settings['rounds'],settings['mode']
         if budget%5:
             self.vine_status.setText('体力预算必须为 5 的倍数，尚未启动')
             return
+        skip_shop=self.suite.launching and getattr(self.suite.cli,'no_shop',False)
         job=VinePlan(rounds=rounds,strategy=self.vine_strategy.currentData(),
-                     shop=not advice,claim=paid,advice=advice,
+                     shop=not (advice or skip_shop),claim=paid,advice=advice,
                      cursor_sync=self.cursor_sync and not advice,
-                     advance=self.vine_mode.currentData()=='advance' and not advice,
+                     advance=mode=='advance' and not advice,
                      retry_loss=self.vine_retry.isChecked(),
                      auto_enter=self.vine_enter.isChecked() and not advice,
                      budget=budget)
@@ -598,11 +662,13 @@ class Panel(Shell):
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
         else:
             budget=self.suite.limit('coffee',self.budget.value() if self.cafe_claim.isChecked() else 0)
-            cli=self.suite.cli if self.suite.launching else None
-            plan=Plan((cli and cli.coffee_mode) or self.cafe_mode.currentData(),(cli and cli.coffee_rounds) or self.rounds.value(),budget,
+            settings=self.suite.ledger.settings if self.suite.launching else {}
+            plan=Plan(settings.get('mode',self.cafe_mode.currentData()),settings.get('rounds',self.rounds.value()),budget,
                       retry_cursor=self.cafe_entry_restore.isChecked())
             fee=f'体力上限 {budget} 点' if budget else '不领取奖励'
-            self.note(f'{self.cafe_mode.currentText()} · 最多 {plan.rounds} 局 · {fee}')
+            title=self.cafe_mode.itemText(self.cafe_mode.findData(plan.mode))
+            self.note(f'{title} · 最多 {plan.rounds} 局 · {fee}')
+        self.coffee.ledger=self.suite.ledger if self.suite.launching else None
         self.coffee.start(self.buttons["background"].isChecked(),plan,self.cursor_sync)
 
     def coffee_note(self,text):
@@ -701,11 +767,11 @@ class Panel(Shell):
             edge=now and not self.prev.get(vk,False)
             self.prev[vk]=now
             if not edge:continue
-            if vk==0x77 and (self.suite.patrol.active or self.suite.running or self.entering or self.worker.preparing or self.brewing or self.running or self.isActiveWindow() or is_game(w.GetForegroundWindow())):
+            if vk==0x77 and (self.suite.patrol.active or self.suite.running or self.entering or self.worker.preparing or self.worker.inventory_scanning or self.brewing or self.running or self.isActiveWindow() or is_game(w.GetForegroundWindow())):
                 self.power()
 
     def probe(self):
-        self.worker.probe=True
+        if not self.worker.inventory_scanning:self.worker.probe=True
 
     def closeEvent(self,event):
         if self.updates.installing:
@@ -718,6 +784,12 @@ class Panel(Shell):
         self.daily.stop.set()
         self.daily.attack.release()
         if self.daily.thread:self.daily.thread.join(2)
+        if getattr(self,'record_daily',False) and self.daily.thread and not self.daily.thread.is_alive():
+            self.record_daily=False
+            self.suite.plans.record(book=self.daily.book)
+        if self.worker.room_timer is not None:
+            self.suite.plans.record(rooms=self.worker.room_timer.finish())
+            self.worker.room_timer=None
         self.worker.live=False
         self.worker.cancel_setup()
         self.worker.attack.release()
@@ -757,22 +829,111 @@ def check_portable(app,win):
     print("OK-SP 自检通过",win.windowTitle(),words[0][0],flush=True)
 
 
+def command_log(text):
+    print('OK-SP ·',text,flush=True)
+    if COMMAND_OUTPUT is not None and COMMAND_OUTPUT is not sys.stdout:
+        try:print('OK-SP ·',text,file=COMMAND_OUTPUT,flush=True)
+        except (OSError,UnicodeError):pass
+
+
+def run_managed(app,win,request):
+    # A manager run owns exactly one dispatch. No launcher setup, scheduled
+    # jobs or update dialogs may hold the process open after the task ends.
+    win.managed_task=True
+    win.daily.progress.connect(command_log)
+    win.daily.finished.connect(command_log)
+    win.worker.objective.connect(command_log)
+    win.worker.event.connect(command_log)
+    win.worker.halted.connect(command_log)
+    if not request.headless:win.show()
+    code=1
+    def check_result():
+        nonlocal code
+        suite=win.suite
+        if suite.running:return
+        timer.stop()
+        if suite.command_result=='' and not suite.j.pending and not suite.j.blocked:
+            if request.close_game and not win.daily.close_assistant:
+                command_log('日常已完成，游戏退出未完成 · '+win.daily_status.text())
+            else:
+                code=0
+                command_log(request.task+' 已完成')
+        else:
+            command_log(request.task+' 未完成 · '+(suite.command_result or '队列保存失败或已中断'))
+        win.close()
+        app.exit(code)
+
+    timer=QTimer(win)
+    timer.timeout.connect(check_result)
+    previous_hook=sys.excepthook
+    def task_exception(kind,error,tb):
+        # Qt reports unhandled slot errors through sys.excepthook and would
+        # otherwise leave a headless job running until the manager kills it.
+        nonlocal code
+        sys.excepthook=previous_hook
+        code=1
+        timer.stop()
+        traceback.print_exception(kind,error,tb)
+        command_log('任务异常退出，请检查 runtime/assistant.log')
+        QTimer.singleShot(0,win.close)
+        QTimer.singleShot(0,lambda:app.exit(1))
+
+    def start():
+        command_log('启动 '+request.task+' · 预算 '+str(request.budget))
+        if request.resolution:command_log('管家分辨率提示 '+request.resolution+' · 按游戏实际窗口识别')
+        try:
+            handle=locate()
+            if handle and read_only(handle):
+                win.suite.command_result='游戏权限较高，仅能识别。请以与游戏相同的权限运行 OK-SP'
+            else:win.suite.command(request)
+        except Exception:
+            traceback.print_exc()
+            command_log('启动任务失败，请检查 runtime/assistant.log')
+            win.close()
+            app.exit(1)
+            return
+        timer.start(200)
+    sys.excepthook=task_exception
+    try:
+        QTimer.singleShot(0,start)
+        app.exec()
+    finally:
+        sys.excepthook=previous_hook
+    return code
+
+
 if __name__=='__main__':
     from task_plan import command
     try:request=command(sys.argv[1:])
     except ValueError as exc:
-        print('参数错误 ·',exc,file=sys.stderr)
+        command_log('参数错误 · '+str(exc))
         sys.exit(2)
     if PACKAGED:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('OKSP.Standard')
     app=QApplication(sys.argv)
     lock=QLockFile(str(RUNTIME/'app.lock'))
     if not lock.tryLock(50):
+        if request:
+            command_log('已有 OK-SP 实例正在运行，任务未启动')
+            sys.exit(2)
+        if SCHEDULE_WAKE:sys.exit(0)
         if '--self-test' in sys.argv:sys.exit(2)
         QMessageBox.information(None,"OK-SP","白银之城助手已运行。请在任务栏切换窗口。\n"
                                 "如果当前显示「仅识别」，请先退出旧实例，再以管理员身份重新启动 ok-sp.exe。")
         sys.exit(0)
+    if SCHEDULE_WAKE:
+        from task_plan import Journal, due
+        from windows_schedule import token
+        from datetime import datetime
+        saved=Journal(RUNTIME/'automation')
+        if (saved.blocked or saved.pending or token(saved.mode,saved.anchor)!=SCHEDULE_WAKE
+                or not due(saved.mode,saved.anchor,datetime.now(),saved.last)):
+            lock.unlock()
+            sys.exit(0)
     win=Panel()
+    if request and request.exit:
+        try:sys.exit(run_managed(app,win,request))
+        finally:lock.unlock()
     if '--self-test' in sys.argv:
         try:
             check_portable(app,win)
@@ -800,7 +961,7 @@ if __name__=='__main__':
             win.pending_command=False
             win.suite.command(request)
         QTimer.singleShot(2500,launch_request)
-    if '--test' not in sys.argv:
+    if '--test' not in sys.argv and not SCHEDULE_WAKE and os.environ.get('OK_DISABLE_PYAPPIFY')!='1':
         # Allow PyAppify to finish its startup check and shortcut updates first.
         if PACKAGED and not win.config_warning:
             def finish_startup():

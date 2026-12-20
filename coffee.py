@@ -51,6 +51,7 @@ class Bridge:
         self.payment_check=None
         self.unpaid_vine=False
         self.vine_report=None
+        self.vine_reader=None
         self.bg_clicked=False
         self.coffee_click=False
         self.coffee_panel=False
@@ -255,7 +256,7 @@ class Bridge:
                     issue,retry=delayed_click_check(a,b,pixel)
                 else:
                     g=cv2.cvtColor(b,cv2.COLOR_BGR2GRAY)
-                    ok=world(g) if move=='menu' else marker(g)==('close' if move=='F' else 'near')
+                    ok=world(g) if move=='menu' else marker(g,self.vine_reader)==('close' if move=='F' else 'near')
                     issue,retry=('' if ok else '牌桌入口状态变化'),True
                 if not issue:
                     if not (recovering or switched):return True
@@ -408,8 +409,10 @@ class Coffee(QObject):
     preview=Signal(object)
     def __init__(self):
         super().__init__()
+        self.name = '咖啡工坊'
         self.stop=threading.Event()
         self.thread=None
+        self.ledger=None
 
     def start(self,background,plan=None,cursor_sync=True):
         self.stop.clear()
@@ -428,6 +431,7 @@ class Coffee(QObject):
         core.log.setLevel(logging.INFO)
         message='事务已停止'
         try:
+            ledger=self.ledger
             vine_state={}
             def attempt():
                 h=locate()
@@ -446,7 +450,9 @@ class Coffee(QObject):
                 v=None
                 try:
                     if isinstance(plan,VinePlan):
-                        v=Vine(bridge,self.event.emit,plan,Vision())
+                        bridge.vine_reader=Vision()
+                        v=Vine(bridge,self.event.emit,plan,bridge.vine_reader)
+                        v.ledger=ledger
                         if vine_state:
                             for key,value in vine_state.items():setattr(v,key,value)
                             v.resume_keep=bool(vine_state.get('round'))
@@ -455,7 +461,9 @@ class Coffee(QObject):
                     bridge.coffee_click=True
                     bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.exact_ten else None)
                     bot.screen=bot.input=bridge
-                    return Affairs(bridge,bot,self.event.emit,plan,Vision()).run()
+                    task=Affairs(bridge,bot,self.event.emit,plan,Vision())
+                    task.ledger=ledger
+                    return task.run()
                 finally:
                     if v is not None:
                         try:
@@ -502,4 +510,5 @@ class Coffee(QObject):
                 core.log.setLevel(old)
             finally:
                 pythoncom.CoUninitialize()
+                self.ledger=None
                 self.finished.emit(message)
