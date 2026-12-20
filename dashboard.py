@@ -174,7 +174,7 @@ def trigger_pages(p,cfg):
     p.hotel_go=control(Icon.PLAY_SOLID,'运行任务',p.toggle_hotel,True)
     p.hotel_status=add('hotel','指定关卡可从旅馆大厅启动。入住前核对层级、难度和推荐队伍，房间内接手则继续当前局。商店和事件由你操作，F8 停止。',[
         ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次 F。'),
-        ('hotel_route','自动选卡和过门（测试）','需开启上方开战选项。默认点中间卡片，优先普通战斗门。'),
+        ('hotel_route','自动选卡和过门（测试）','需开启上方开战选项。后台默认按 2 选中间卡，确认按钮亮起后按交互键。优先普通战斗门。'),
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
@@ -475,7 +475,7 @@ def setup(p,cfg):
     setTheme(THEMES[cfg['theme']],save=False)
     setThemeColor('#0078d4',save=False)
     p.build_shell()
-    p.versions=label('标准版  '+VERSION,12,ink='chip')
+    p.versions=label(('标准版' if not p.session else p.session)+'  '+VERSION,12,ink='chip')
     p.titleBar.hBoxLayout.insertSpacing(5,8)
     p.titleBar.hBoxLayout.insertWidget(6,p.versions,0,Qt.AlignVCenter)
     p.tasks=Tasks(p,cfg)
@@ -487,5 +487,7 @@ def setup(p,cfg):
     capture(p,cfg)
     logs(p)
     settings(p,cfg)
-    p.build_navigation()
+    from automation_ui import Suite
+    p.suite=Suite(p)
+    p.build_navigation(p.suite.links)
     p.recolor()

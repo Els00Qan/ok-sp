@@ -65,11 +65,14 @@ def close_startup_launcher():
 
 class Panel(Shell):
 
-    def __init__(self):
+    def __init__(self,session=''):
         super().__init__()
+        self.session=session
+        self.session_root=ROOT if session else CONFIG
+        self.next_session=None
         icon_path=ROOT/'icons/ok-sp.ico'
         self.brand_icon=QIcon(str(icon_path)) if icon_path.is_file() else None
-        self.setWindowTitle("OK-SP  ·  白银之城助手  ·  "+"标准版")
+        self.setWindowTitle("OK-SP  ·  白银之城助手  ·  标准版"+(' · '+session if session else ''))
         self.worker=Worker()
         self.daily=Daily()
         self.entering=False
@@ -143,6 +146,7 @@ class Panel(Shell):
         self.window_panel=WindowPanel(self,LOGS)
         self.worker.ocr_text.connect(self.display_ocr)
         self.updates=Updates(self,PACKAGED)
+        self.preview_updates.toggled.connect(self.updates.clear_preview)
         self.daily.progress.connect(self.entry_note)
         self.daily.login_required.connect(self.prompt_login)
         self.daily.finished.connect(self.entry_done)
@@ -173,6 +177,7 @@ class Panel(Shell):
         self.sync()
         self.refresh_window()
         self.worker.thread.start()
+        self.suite.ready=not any(a in sys.argv for a in ('--test','--self-test'))
 
     def change_theme(self,*_):
         theme=self.theme_selector.currentData()
@@ -194,6 +199,7 @@ class Panel(Shell):
 
     def refresh_window(self):
         h=locate()
+        self.suite.tick(h)
         if not h:
             state,color='未连接','#888b97'
         elif read_only(h):
@@ -210,8 +216,9 @@ class Panel(Shell):
         self.refresh_power()
 
     def refresh_power(self):
-        stop=self.brewing or self.entering or self.worker.preparing or self.hotel_active
-        title='停止任务' if self.brewing or self.entering or self.hotel_active else '停止检查' if stop else '暂停助手' if self.running else '启动助手'
+        stop=self.brewing or self.entering or self.hotel_active or self.suite.running or self.suite.patrol.active
+        title='停止任务' if stop else '停止检查' if self.worker.preparing else '暂停助手' if self.running else '启动助手'
+        stop=stop or self.worker.preparing
         if self.power_text.text()!=title:
             self.power_text.setText(title)
             self.power_icon.symbol=FluentIcon.PAUSE_BOLD if self.running or stop else FluentIcon.POWER_BUTTON
@@ -220,6 +227,12 @@ class Panel(Shell):
         self.summary.setText(self.status.text())
 
     def power(self):
+        if self.suite.patrol.active:
+            self.suite.patrol.stop()
+            return
+        if self.suite.running and not self.suite.j.active:
+            self.suite.interrupt()
+            return
         if self.entering:
             self.daily.stop.set()
             return
@@ -268,6 +281,9 @@ class Panel(Shell):
         if cfg['auto_combat']:
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
+        if self.hotel_active and self.suite.running:
+            limit=self.suite.limit('hotel',cfg['hotel_budget'] if cfg['hotel_claim'] else 0)
+            cfg.update(hotel_claim=bool(limit),hotel_budget=limit,hotel_double=cfg['hotel_double'] and limit>=120)
         if cfg['hotel']:
             hint='请显示房间进度，选卡和选门由你操作。'
             if cfg['hotel_start'] and cfg['hotel_route']:
@@ -278,7 +294,8 @@ class Panel(Shell):
         else:
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else '可点击「仅识别一次」核对游戏画面。')
         self.task_state.setText(self.goal.text())
-        prepare=(cfg['auto_combat'] and self.sender() is self.buttons['auto_combat']
+        prepare=(not self.suite.patrol.active and not self.suite.running and
+                 cfg['auto_combat'] and self.sender() is self.buttons['auto_combat']
                  and not self.brewing and not cfg.get('assume_combat',False))
         if self.hotel_active:
             for key in self.tasks.spec:
@@ -315,6 +332,8 @@ class Panel(Shell):
         cfg.pop('hotel',None)
         cfg.pop('vine_switch_at',None)
         if self.hotel_active:
+            cfg.update(hotel_claim=self.buttons['hotel_claim'].isChecked(),hotel_budget=self.hotel_budget.value(),
+                       hotel_double=self.buttons['hotel_double'].isChecked())
             for key in self.tasks.spec:
                 if key in self.buttons:cfg[key]=self.buttons[key].isChecked()
         cfg['quest_fight']=self.buttons['quest_fight'].isChecked()
@@ -326,8 +345,11 @@ class Panel(Shell):
             self.note(self.config_warning)
 
     def toggle_hotel(self):
+        if not self.hotel_active and self.suite.unresolved('hotel'):return
+        if self.suite.patrol.active or (self.suite.running and not self.suite.launching and not self.hotel_active):return
         if self.entering or self.brewing:return
         if self.hotel_active:
+            if self.suite.running and self.suite.j.active:self.suite.interrupt()
             self.hotel_active=self.running=False
             for widget in self.hotel_locked:widget.setEnabled(True)
             self.hotel_locked=[]
@@ -351,6 +373,7 @@ class Panel(Shell):
         self.note(text)
 
     def toggle(self):
+        if self.suite.patrol.active or (self.suite.running and not self.suite.j.active):return
         if self.hotel_active:
             self.toggle_hotel()
             return
@@ -375,22 +398,29 @@ class Panel(Shell):
         return self.daily_budget.value()
 
     def start_daily(self):
+        if not self.entering and self.suite.unresolved('daily'):return
+        if self.suite.patrol.active or (self.suite.running and not self.suite.launching and not self.entering):return
         if self.hotel_active:return
         if self.entering:
             self.daily.stop.set()
             return
+        if self.brewing:return
         try:
+            items=not self.suite.running or self.suite.spending
             plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=self.daily_estate.isChecked(),
                            rewards=self.daily_rewards.isChecked(),
-                           coffee=self.daily_coffee.isChecked(),consumable=self.daily_food.isChecked(),
-                           exit_after=self.daily_exit.isChecked(),monthly_prompt=self.monthly_prompt.isChecked(),
+                           coffee=items and self.daily_coffee.isChecked(),consumable=items and self.daily_food.isChecked(),
+                           exit_after=not self.suite.running and self.daily_exit.isChecked(),monthly_prompt=self.monthly_prompt.isChecked(),
                            group=self.daily_group.currentText(),name=self.daily_name.currentData(),
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
-                           budget=self.daily_limit(),
+                           budget=self.suite.limit('daily',self.daily_limit()),
                            auto_combat=self.daily_auto_combat.isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync)
+            if plan.budget and self.suite.goals.enabled:
+                plan=self.suite.goals.apply(plan)
+                self.note('培养目标 · '+(f'{plan.name} · 上限 {plan.budget} 点' if plan.budget else '请核对库存、剩余次数和预算，已跳过历练'))
         except ValueError as exc:
             self.entry_note(str(exc))
             return
@@ -409,11 +439,15 @@ class Panel(Shell):
             (plan.launch,'检查游戏并登录'),(plan.budget,f'历练上限 {plan.budget} 点'),
             (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
+        self.goal_active=bool(plan.budget and self.suite.goals.enabled)
+        self.suite.goals.page.setEnabled(False)
         if self.daily.begin(plan,self.launcher_path,folder) is False:
+            self.goal_active=False
             self.entry_done('上一轮日常正在结束，请稍后再点「运行任务」')
 
     def prompt_login(self):
-        if self.entering and not self.daily.stop.is_set():
+        if (self.entering and not self.daily.stop.is_set() and
+                self.suite.notices.publish('manual','每日任务',AUTH)):
             QApplication.alert(self,15000)
             QApplication.beep()
 
@@ -424,18 +458,36 @@ class Panel(Shell):
         self.summary.setText(text)
         self.note('日常 · '+text)
 
-    def task_stopped(self,manual=False):
+    def task_stopped(self,manual=False,title='',text=''):
         # A worker can see F8 before the panel's next hotkey poll. Consume
         # that edge here so it cannot start the assistant all over again.
         if down(0x77):
             self.prev[0x77]=True
             return
-        if not manual and (self.isMinimized() or not self.isActiveWindow()):
+        if manual or resilience.is_retry_exhausted_message(text):return
+        if text:
+            kind=self.suite.notices.classify(text)
+            if kind and not self.suite.notices.publish(kind,title,text):return
+            if text==AUTH or kind=='manual':QApplication.beep()
+        if self.isMinimized() or not self.isActiveWindow():
             QApplication.alert(self,15000)
 
     def entry_done(self,text):
         was_running=self.entering
         self.entering=False
+        if was_running and getattr(self,'goal_active',False):
+            self.goal_active=False
+            try:
+                goals=self.suite.goals
+                goals.finish(self.daily.book.confirmed)
+                if self.daily.book.pending:
+                    goals.needs_recheck=True
+                    goals.save()
+                    goals._refresh()
+            except (OSError,ValueError,RuntimeError) as exc:
+                goals.needs_recheck=True
+                self.note('培养目标需核对 · '+str(exc))
+        if was_running:self.suite.finish('daily',text,self.daily.stop.is_set())
         for control in self.entry_controls:control.setEnabled(True)
         self.daily_go.setText('运行任务')
         self.daily_exit.setChecked(False)
@@ -447,9 +499,7 @@ class Panel(Shell):
             self.close()
             return
         if was_running:
-            self.task_stopped(self.daily.stop.is_set() or text==STOP)
-            if not self.daily.stop.is_set() and (text==AUTH or '需要手动' in text):
-                QApplication.beep()
+            self.task_stopped(self.daily.stop.is_set() or text==STOP,'每日任务',text)
 
     def cafe_hint(self,*_):
         claim=self.cafe_claim.isChecked()
@@ -491,6 +541,10 @@ class Panel(Shell):
         paid=self.vine_claim.isChecked() and not advice
         rounds=1 if advice else self.vine_rounds.value()
         budget=self.vine_budget.value() if paid and rounds else 0
+        if self.suite.launching:
+            budget=self.suite.limit('vine',budget)
+            paid=bool(budget)
+            if not rounds:rounds=1
         if budget%5:
             self.vine_status.setText('体力预算必须为 5 的倍数，尚未启动')
             return
@@ -508,6 +562,8 @@ class Panel(Shell):
         return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
+        if not self.brewing and self.suite.unresolved('vine' if vine else 'coffee'):return
+        if self.suite.patrol.active or (self.suite.running and not self.suite.launching and not self.brewing):return
         if self.entering or self.hotel_active:return
         if self.brewing:
             self.coffee.stop.set()
@@ -541,8 +597,9 @@ class Panel(Shell):
             self.note('仅分析当前手牌' if vine.advice else
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
         else:
-            budget=self.budget.value() if self.cafe_claim.isChecked() else 0
-            plan=Plan(self.cafe_mode.currentData(),self.rounds.value(),budget,
+            budget=self.suite.limit('coffee',self.budget.value() if self.cafe_claim.isChecked() else 0)
+            cli=self.suite.cli if self.suite.launching else None
+            plan=Plan((cli and cli.coffee_mode) or self.cafe_mode.currentData(),(cli and cli.coffee_rounds) or self.rounds.value(),budget,
                       retry_cursor=self.cafe_entry_restore.isChecked())
             fee=f'体力上限 {budget} 点' if budget else '不领取奖励'
             self.note(f'{self.cafe_mode.currentText()} · 最多 {plan.rounds} 局 · {fee}')
@@ -583,19 +640,24 @@ class Panel(Shell):
         self.coffee_note(text)
         if resilience.is_retry_exhausted_message(text):
             self.notify_paused(text)
+        if was_running:self.suite.finish('vine' if self.vine_active else 'coffee',text,self.coffee.stop.is_set())
+        if was_running:self.task_stopped(self.coffee.stop.is_set() or self.advice_only,
+                                         '红藤秘弈' if self.vine_active else '咖啡工坊',text)
         self.vine_active=False
-        if was_running:self.task_stopped(self.coffee.stop.is_set() or self.advice_only)
 
     def halt(self,msg):
         was_running=self.running
         hotel=self.hotel_active
-        if self.running:self.toggle()
-        if hotel:self.hotel_status.setText(msg)
+        if hotel:
+            self.suite.finish('hotel',msg)
+            self.toggle_hotel()
+            self.hotel_status.setText(msg)
+        elif self.running:self.toggle()
         self.status.setText(msg[:110])
         self.note(msg)
         if resilience.is_retry_exhausted_message(msg):
             self.notify_paused(msg)
-        if was_running:self.task_stopped()
+        if was_running:self.task_stopped(False,'希尔伯特旅馆' if hotel else '自动任务',msg)
 
     def bring_forward(self):
         self.showNormal()
@@ -605,6 +667,9 @@ class Panel(Shell):
     def notify_paused(self,msg):
         """Five consecutive failures: flash taskbar, beep and show a tray notice."""
         logging.error('任务重试后暂停：%s',msg)
+        if not self.suite.notices.publish('failure','任务暂停',msg):return
+        from notifications import redact
+        msg=redact(msg)
         try:
             QApplication.alert(self,30000)
             QApplication.beep()
@@ -636,7 +701,7 @@ class Panel(Shell):
             edge=now and not self.prev.get(vk,False)
             self.prev[vk]=now
             if not edge:continue
-            if vk==0x77 and (self.entering or self.worker.preparing or self.brewing or self.running or self.isActiveWindow() or is_game(w.GetForegroundWindow())):
+            if vk==0x77 and (self.suite.patrol.active or self.suite.running or self.entering or self.worker.preparing or self.brewing or self.running or self.isActiveWindow() or is_game(w.GetForegroundWindow())):
                 self.power()
 
     def probe(self):
@@ -646,6 +711,9 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
+        self.timer.stop()
+        self.window_monitor.stop()
+        self.suite.close()
         self.updates.shutdown()
         self.daily.stop.set()
         self.daily.attack.release()
@@ -690,6 +758,11 @@ def check_portable(app,win):
 
 
 if __name__=='__main__':
+    from task_plan import command
+    try:request=command(sys.argv[1:])
+    except ValueError as exc:
+        print('参数错误 ·',exc,file=sys.stderr)
+        sys.exit(2)
     if PACKAGED:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('OKSP.Standard')
     app=QApplication(sys.argv)
@@ -721,19 +794,12 @@ if __name__=='__main__':
             win.save_config()
         else:
             QMessageBox.warning(win,"配置读取异常",win.config_warning)
-    if '--daily' in sys.argv and '--test' not in sys.argv:
-        QTimer.singleShot(2500,win.start_daily)
-    for arg in sys.argv:
-        if arg.startswith('--coffee-rounds=') and '--test' not in sys.argv:
-            win.rounds.setValue(int(arg.split('=',1)[1]))
-        if arg.startswith('--coffee-budget=') and '--test' not in sys.argv:
-            win.budget.setValue(int(arg.split('=',1)[1]))
-        if arg.startswith('--coffee-mode=') and '--test' not in sys.argv:
-            win.cafe_mode.setCurrentIndex(win.cafe_mode.findData(arg.split('=',1)[1]))
-    if '--coffee-claim' in sys.argv and '--test' not in sys.argv:
-        win.cafe_claim.setChecked(True)
-    if '--coffee' in sys.argv and '--test' not in sys.argv:
-        QTimer.singleShot(2500,win.toggle_coffee)
+    if '--test' not in sys.argv and request:
+        win.pending_command=True
+        def launch_request():
+            win.pending_command=False
+            win.suite.command(request)
+        QTimer.singleShot(2500,launch_request)
     if '--test' not in sys.argv:
         # Allow PyAppify to finish its startup check and shortcut updates first.
         if PACKAGED and not win.config_warning:
@@ -750,5 +816,22 @@ if __name__=='__main__':
             win.close()
         win.probe()
         QTimer.singleShot(6200,finish)
-    app.exec()
+    while True:
+        app.exec()
+        if not win.next_session:break
+        threads=(win.worker.thread,win.daily.thread,win.coffee.thread,win.suite.patrol._thread)
+        if any(thread and thread.is_alive() for thread in threads):
+            QMessageBox.warning(None,'未切换会话','上一会话仍在结束，请稍后重新打开助手。')
+            break
+        from sessions import enter
+        name,identity=win.next_session
+        win.deleteLater()
+        try:CONFIG,LOGS=enter(ROOT,name,identity,PACKAGED)
+        except (ValueError,OSError) as exc:
+            QMessageBox.warning(None,'会话不可用',str(exc))
+            break
+        RUNTIME=LOGS
+        win=Panel(name)
+        win.show()
+        win.switchTo(win.pages['sessions'])
     lock.unlock()

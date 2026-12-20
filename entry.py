@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import resilience
+from screen import binding
 
 import numpy as np
 import pythoncom
@@ -438,9 +439,6 @@ def click(identity,point,shape,stop,valid,background=False,*,idle_cursor=None):
     if background:
         # Never send desktop input to an unrelated foreground application.
         pos=(y<<16)|x
-        if isinstance(shape,Viewport):
-            w.PostMessage(h,wc.WM_ACTIVATE,wc.WA_ACTIVE,0)
-            if not safe():return False
         goal=None
         try:
             if idle_cursor is not None:
@@ -635,6 +633,9 @@ class Entry(QObject):
                 if now>=deadline:return '等待进入游戏超时 · 已停止'
                 if down(0x77):return STOP
                 pids=game_pids()
+                if binding() is not None:
+                    if not locate():return '绑定窗口已关闭或最小化，请还原游戏或重新绑定'
+                    pids={binding()[1]}
                 if len(pids)>1:
                     # Closed clients may linger after a patch. Do not focus,
                     # launch or click until only one process remains.
@@ -661,6 +662,7 @@ class Entry(QObject):
                     opened=False
                 if watch and now>watch[0]:return watch[1]
                 h=locate()
+                if binding() is not None and not h:return '当前会话的游戏窗口不可用，已停止'
                 launcher=not h
                 if h:
                     if reader is None:show('游戏已启动 · 正在识别当前画面')

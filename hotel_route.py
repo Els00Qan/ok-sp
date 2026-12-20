@@ -22,7 +22,7 @@ WAIT_TIMEOUT=3.
 # Hotel.observe revalidates the page before every click and confirmation.
 CARD_ROUNDS=7
 CARD_POINT=(640,222)   # Middle illustration, above the clickable keyword tooltips.
-# One round is: click centre -> CARD_PICK_DELAY -> F -> CARD_F_DELAY -> next click.
+# Wait for selection and then for the confirmation animation.
 CARD_PICK_DELAY=0.5    # short settle so the selection registers before F
 CARD_F_DELAY=3.0       # longer wait after F for the page/upgrade animation
 
@@ -132,6 +132,59 @@ def distant_battle(g):
         kind=battle_caption(g,x,y,size)
         if kind:options.append((kind!='normal',-q,kind,x,y))
     if options:return min(options)[2:]
+
+
+def door_handle(img):
+    """Tall brass latch on a dark wood leaf, close enough to hide the crest."""
+    hsv=cv2.cvtColor(img[:395],cv2.COLOR_BGR2HSV)
+    brass=cv2.inRange(hsv[255:390],(10,93,171),(24,210,255))
+    brass=cv2.morphologyEx(brass,cv2.MORPH_CLOSE,np.ones((14,3),np.uint8))
+    for x,y,w,h,area in cv2.connectedComponentsWithStats(brass)[2][1:]:
+        if not (4<=w<=32 and 42<=h<=96 and h>=2*w and area>145):continue
+        centre=int(x+w//2)
+        if not 20<centre<1130:continue
+        wood=hsv[120:270,max(0,centre-114):centre-8]
+        if np.count_nonzero(cv2.inRange(wood,(2,140,15),(18,255,132)))>.55*wood.shape[0]*wood.shape[1]:
+            return centre
+
+
+def open_leaf(img):
+    """The side-on wooden door can hide all but one end of the gold sill."""
+    hsv=cv2.cvtColor(img[:620,250:830],cv2.COLOR_BGR2HSV)
+    mist=cv2.inRange(hsv,(13,54,157),(26,177,255))
+    for x,y,w,h,area in cv2.connectedComponentsWithStats(mist)[2][1:]:
+        if not (385<y<555 and 28<w<117 and 12<h<98 and area>=460):continue
+        mid=int(x+w//2)
+        if not 145<mid<480:continue
+        # Thin, dark wooden jamb, a pale opening to its left and a tall
+        # dark leaf projecting towards the camera. Reject plain floor trim.
+        jamb=hsv[y-290:y-30,mid-12:mid+32]
+        wood=cv2.inRange(jamb,(3,158,22),(15,255,114))
+        if np.count_nonzero(np.any(wood,axis=1))<218:continue
+        inside=hsv[y-260:y-55,mid-42:mid-5]
+        if np.count_nonzero((inside[:,:,1]<78)&(inside[:,:,2]>28))<1300:continue
+        leaf=hsv[80:230,mid-145:mid-52]
+        if np.count_nonzero(cv2.inRange(leaf,(2,158,12),(18,255,105)))<4300:continue
+        if np.count_nonzero(hsv[:65,mid-100:mid+45,2]>188)>55:continue
+        return 250+mid
+
+
+def side_sill(img,g):
+    """Oblique open door with the avatar covering the right-hand leaf."""
+    hsv=cv2.cvtColor(img[:645,:445],cv2.COLOR_BGR2HSV)
+    gold=cv2.inRange(hsv[450:,155:],(14,66,170),(26,178,255))
+    mask=cv2.morphologyEx(gold,cv2.MORPH_CLOSE,np.ones((7,9),np.uint8))
+    for x,y,width,height,area in cv2.connectedComponentsWithStats(mask)[2][1:]:
+        if not (85<width<185 and 35<height<125 and area>2200 and y<100):continue
+        centre=int(155+x+width//2)
+        if not 225<centre<385:continue
+        # A vertical gold jamb and a dark, densely patterned lattice must
+        # both be present immediately above the light on the floor.
+        trim=cv2.inRange(hsv[125:485,centre:centre+60],(10,94,70),(24,220,245))
+        if np.count_nonzero(trim,axis=0).max()<90:continue
+        leaf=g[154:450,centre-100:centre+8]
+        if leaf.mean()<98 and np.count_nonzero(cv2.Canny(leaf,45,108))>4200:
+            return centre
 
 
 def threshold_center(img):
@@ -252,6 +305,14 @@ def doorway(img,g,reader=None,*,hint=None):
         if kind in ('supply','event') and b-r<4:continue
         if kind in ('normal','hard'):
             kind=battle_caption(g,x,y,size) or ('hard' if b-r>6 else 'normal')
+        if kind=='event' and reader is not None:
+            # The optional lodging chest has a bright crest and label that can
+            # resemble an event door. Its label is explicit evidence; never
+            # treat that patch as a door.
+            near=reader.words(img,max(0,x-65),max(0,y),min(1280,x+65),
+                              min(720,y+size*2+12),.74,1.65)
+            if any(t=='住宿激励' and abs(wx-x)<=30 for t,wx,wy in near):
+                continue
         # Amber wall lamps have a similar silhouette, but no white caption.
         letters=img[y+size//2:y+size*2,x-15:x+16]
         if np.count_nonzero(letters.min(axis=2)>145)<12:continue
@@ -290,8 +351,55 @@ def doorway(img,g,reader=None,*,hint=None):
     return kind,x,y
 
 
+class PhoneEvent:
+    """Only advance a verified hotel narrative line, never pick a branch."""
+    def __init__(self):
+        self.floor=None
+        self.sent=set()
+        self.until=0.
+        self.pending=None
+        self.next_check=0.
+        self.visible=False
+
+    def observe(self,img,g,reader,now):
+        if reader is None:return
+        if now<self.next_check:return Seen(PREFIX+'核对随机事件') if self.visible else None
+        if now<self.until:return Seen(PREFIX+'等待事件对白更新')
+        self.next_check=now+.25
+        old=self.pending
+        self.pending=None
+        title=reader.words(img,477,230,618,287,.78,2.)
+        self.visible=any(t=='随机事件' and abs(x-546)<30 and abs(y-256)<16 for t,x,y in title)
+        if not self.visible:return
+        floor=floor_number(g,img,reader)
+        if not floor:return Seen(PREFIX+'随机事件 · 等待房间进度')
+        if floor!=self.floor:
+            self.floor=floor
+            self.sent.clear()
+            old=None
+        rows=reader.words(img,330,155,1260,686,.70,1.5)
+        if any((x>805 and 280<y<535) or any(s in t for s in
+               ('消耗','确认','购买','兑换','支付','奖励','挂断','离开','领取')) for t,x,y in rows):
+            return Seen(PREFIX+'随机事件含选项或费用，请手动处理')
+        speaker=next((t for t,x,y in rows if 380<x<515 and 552<y<582),None)
+        line=''.join(t for t,x,y in rows if 388<x<935 and 582<=y<636)
+        if not speaker or len(line)<5 or not any(t=='随机事件' for t,_,_ in rows):
+            return Seen(PREFIX+'随机事件 · 等待完整对白')
+        self.pending=(speaker,line)
+        if self.pending in self.sent or len(self.sent)>=10:
+            return Seen(PREFIX+'事件对白未变化，请手动检查')
+        if old!=self.pending:return Seen(PREFIX+'核对事件对白')
+        return Seen(PREFIX+'继续事件对白','click',(1282,1338))
+
+    def record(self,now):
+        self.sent.add(self.pending)
+        self.pending=None
+        self.until=now+1.05
+
+
 class Route:
     def __init__(self):
+        self.background=False
         self.vendor=False
         self.card=self.card_stage=''
         self.now=0.
@@ -310,7 +418,10 @@ class Route:
 
     def interrupt(self):
         self.last=None
+        self.searching=False
         self.door_hint=None
+        self.search_view=None
+        self.static_views=0
         self.pending=None
         self.waiting=''
         self.cross_until=0.
@@ -319,6 +430,8 @@ class Route:
 
     def reset_door(self):
         self.floor=None
+        self.search_view=None
+        self.static_views=self.reframes=0
         self.door_hint=None
         self.inside_shop=False
         self.near_door=False
@@ -329,6 +442,7 @@ class Route:
         self.threshold_turns=0
         self.sidesteps=0
         self.stale_turns=self.align_steps=0
+        self.leaf_steps=0
         self.cross_steps=0
         self.recover_at=0.
         self.back_steps=self.recoveries=0
@@ -357,6 +471,7 @@ class Route:
         return Seen(PREFIX+label,move,pt)
 
     def navigate(self,img,g,now,reader=None):
+        self.searching=False
         # A shop/event can lead straight to another door without a battle in between.
         floor=floor_number(g,img,reader)
         if not floor:return self.wait('等待房间进度清晰')
@@ -368,6 +483,30 @@ class Route:
         # reset the approach budget when we reacquire the same room.
         if self.steps-self.searches-min(10,self.reposition_steps)>=46:
             return self.wait('选门无进展，请手动过门')
+        if self.background and not self.vendor and not self.inside_shop and self.leaf_steps<3:
+            if now>=self.recover_at:
+                centre=side_sill(img,g)
+                if centre is not None:
+                    return self.propose('leaf_diagonal','斜穿金色门槛',(centre,460),'walk')
+            latch=door_handle(img)
+            if latch is not None:
+                centre=threshold_center(img)
+                if now<self.recover_at:return self.wait('核对是否过门')
+                if centre is not None and 55<centre-latch<245 and 95<centre<391:
+                    return self.propose('leaf_diagonal','斜穿金色门槛',(centre,460),'walk')
+                if 515<latch<920 and np.count_nonzero(g[:53,latch-90:latch+36]>180)>32:
+                    return self.propose('leaf_clear','侧移对准门扇右侧',(640+max(80,(latch-400)//2),360),'right')
+            elif self.leaf_steps:
+                centre=threshold_center(img)
+                if centre is not None and 95<centre<391 and now>=self.recover_at:
+                    return self.propose('leaf_diagonal','斜穿金色门槛',(centre,460),'walk')
+            edge=open_leaf(img)
+            if edge is not None and edge<585:
+                if now<self.recover_at:return self.wait('核对是否过门')
+                if self.leaf_steps==0 and edge>478:
+                    return self.propose('leaf_clear','侧移对准门扇右侧',(705,360),'right')
+                if 375<edge<560:
+                    return self.propose('leaf_walk','通过门扇和金色门槛',(edge,80),'walk')
         if self.recover_at:
             if now<self.recover_at:return self.wait('核对是否过门')
             centre=threshold_center(img)
@@ -380,11 +519,14 @@ class Route:
             if self.back_steps<3:
                 return self.propose('retreat','退出门框重新对准',(640,360),'back')
             if self.back_steps<5 and centre is None:
-                side='left' if self.recoveries==0 else 'right'
+                # An outward-opening leaf is usually on the left. With no
+                # camera rotation, clear it on the right before approaching.
+                side='right' if (self.recoveries==0)==self.background else 'left'
                 return self.propose('bypass','侧移绕开门扇',(640,360),side)
             self.recover_at=0.
             self.back_steps=0
             self.recoveries+=1
+            self.align_steps=0
             self.cross_steps=0
             self.after=None
             self.focus_kind=''
@@ -393,6 +535,12 @@ class Route:
             self.approaching=False
             self.walks=3
         # Never carry a local search across movement or a floor change.
+        # Avoid the full-room OCR pass while a verified close door scrolls
+        # above the frame. Both the floor and sill are re-read on each step.
+        if self.background and self.approaching and self.near_door and self.focus_kind:
+            centre=threshold_center(img)
+            if centre is not None and abs(centre-525)<=82:
+                return self.propose('cross','穿过金色门框',(640,80),'walk')
         hint=self.door_hint if self.last and self.last[0] in DOORS else None
         target=doorway(img,g,reader,hint=hint)
         self.door_hint=target
@@ -444,15 +592,33 @@ class Route:
                 return self.wait('重新寻找房门标记')
             # Low sensitivity can require more than 29 steps for a full turn.
             # Keep scanning and walking on separate, finite budgets.
+            self.searching=not self.inside_shop and not self.approaching and self.after is None
             if not self.approaching and self.searches<60 and self.after is None:
+                if self.background and not self.inside_shop:
+                    # Compare the scenery on both sides, away from the avatar
+                    # and HUD, once per delivered scan. Never press F to search.
+                    view=cv2.resize(np.hstack((g[230:430,30:355],g[230:430,820:1210])),(80,24))
+                    if self.search_view is not None and self.search_view[0]!=self.searches:
+                        still=cv2.absdiff(self.search_view[1],view).mean()<4
+                        self.static_views=self.static_views+1 if still else 0
+                    self.search_view=(self.searches,view)
+                    if self.static_views>=2 and view.std()>9:
+                        if self.reframes>=12:return self.wait('后台转向无响应，请手动对准门标')
+                        side='left' if self.reframes<4 else 'right'
+                        return self.propose('reframe','侧移寻找门标',(640,360),side)
                 return self.propose('search','转动视角寻找门标',(844,200),'turn_right')
             return self.wait('等待清晰的房门标记')
         self.lost_at=None
         kind,x,y=target
+        self.search_view=None
+        self.static_views=0
         self.cross_until=0.
         # The camera sits over the character's right shoulder. Progressively
         # align with the walking line, especially near a door that opens outward.
         aim=max(548,610-17*self.walks)
+        if self.background and y<135:
+            # Aim just right of the crest so the left leaf clears the player.
+            aim=508 if y<100 else 550
         error=abs(x-aim)
         if self.after:
             old,action=self.after
@@ -470,10 +636,12 @@ class Route:
             if self.sidesteps<3 and self.approaching and error<=55 and y>=135:
                 return self.propose('sidestep_'+kind,'侧移绕过障碍',(x,y),'right')
             return self.wait('选门无进展，请手动过门')
-        if error>(65 if not self.walks else 36):
+        near=self.background and y<135
+        tolerance=72 if near and y>=100 else (65 if not self.walks else 36)
+        if error>tolerance:
             # Some clients ignore posted mouse motion. Use the same two-frame
             # door check and a short A/D step, only while the marker is visible.
-            if self.stale_turns>=2 and 36<error<530 and self.align_steps<10:
+            if self.stale_turns>=2 and 36<error<530 and self.align_steps<(14 if near else 10):
                 return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'left' if x<aim else 'right')
             return self.propose(kind,'对准'+label,(640+x-aim,y),'turn_left' if x<aim else 'turn_right')
         return self.propose(kind,'走向'+label,(x,y),'walk')
@@ -508,6 +676,7 @@ class Route:
         if self.in_menu or stage in ('approach','start','buy','shop','result'):
             self.reset_door()
         if stage!='doors':
+            self.searching=False
             self.cross_until=self.recover_at=0.
             self.back_steps=0
         if not stage:
@@ -521,10 +690,15 @@ class Route:
             # A lit confirmation also permits takeover after a manual selection.
             if not card_rounds_open(self.card_rounds):
                 return Seen(PREFIX+f'选卡已尝试 {self.card_rounds} 次 · 请手动处理')
-            if self.card_action=='confirm' or lit(g,'ok'):
+            if lit(g,'ok') or (self.card_action=='confirm' and not self.background):
                 return self.propose('card_f','按 F 确认选卡',CARD_POINT,'F')
             if self.card_clicks>=CARD_ROUNDS:
-                return Seen(PREFIX+'选卡点击次数已达上限，请手动处理')
+                return Seen(PREFIX+'选卡次数已达上限，请手动处理')
+            if self.background and stage in ('cards','gift'):
+                # The title persists while the cards are disappearing. Never
+                # send a digit until the three shortcut badges are visible.
+                if not card_row(g,stage):return self.wait('等待选卡快捷键')
+                return self.propose('card_pick','按快捷键选卡',CARD_POINT,'hotel_card')
             return self.propose('card_pick','点击卡片',CARD_POINT,'click')
         if stage=='doors':return self.navigate(img,g,now,reader)
         self.last=None
@@ -540,7 +714,7 @@ class Route:
             return True
         if name=='card_pick':
             self.card_clicks+=1
-            # Centre click sent; next frame presses F to confirm.
+            # Background confirmations require the enabled button as well.
             self.card_action='confirm'
         elif name=='card_f':
             # One full click+F round done.
@@ -550,6 +724,16 @@ class Route:
         else:
             self.steps+=1
             if name=='search':self.searches+=1
+            elif name=='reframe':self.reframes+=1
+            elif name in ('leaf_clear','leaf_walk','leaf_diagonal'):
+                self.leaf_steps+=1
+                self.after=None
+                self.cross_until=0.
+                if name=='leaf_clear':
+                    self.recover_at=0.
+                    self.cross_until=now+1.85
+                else:
+                    self.recover_at=now+1.15
             elif name.startswith('sidestep_'):
                 self.stalls=0
                 self.sidesteps+=1
@@ -585,6 +769,9 @@ class Route:
             self.until=now+CARD_F_DELAY
         elif move.startswith('turn_'):
             self.until=now+(.12 if name=='search' else .16)
+        elif self.background and move in ('left','right','back'):
+            # Wait out the camera follow-through before measuring the next error.
+            self.until=now+.46
         else:
             self.until=now+(max(40,min(400,self.click_ms))/1000 if move in ('click','hotel_card') else .10)
         return True

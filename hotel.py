@@ -4,9 +4,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 from vision import Seen
-from hotel_route import Route,card_row
+from hotel_route import Route,card_row,PhoneEvent
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,header,TIERS
+from hotel_resume import DoorRecovery,PAUSE_LABEL
 
 with np.load(Path(__file__).with_name('hotel_hud.npz'),allow_pickle=False) as data:
     T={k:data[k] for k in data}
@@ -26,8 +27,15 @@ def score(g,key):
     h,w=t.shape
     roi=g[y-4:y+h+4,x-4:x+w+4]
     _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
-    if q>.5 and roi[v:v+h,u:u+w].std()<.55*t.std():
-        return 0.
+    if q>.5 and roi[v:v+h,u:u+w].std()<.55*t.std():q=0.
+    # The prefix changes with the tier. Match the shared 层级 / 难度
+    # suffix independently, allowing one extra character in 窃语与秘辛.
+    if key=='level' and q<.78:
+        tail=t[:,62:]
+        strip=g[y-4:y+h+4,x+62-5:x+w+23]
+        _,quality,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(strip,tail,cv2.TM_CCOEFF_NORMED))
+        if quality>.72 and strip[dy:dy+h,dx:dx+tail.shape[1]].std()>=.55*tail.std():
+            q=max(q,quality)
     return q
 
 
@@ -77,7 +85,9 @@ def room(g):
     progress,level=score(g,'progress'),score(g,'level')
     # Chandeliers can overlap one HUD patch, especially in room 10.
     # A strong objective plus two independent room anchors still proves doors.
-    if score(g,'doors')>.84 and sum(q>.78 for q in (progress,level,score(g,'exit')))>=2:
+    door_score=score(g,'doors')
+    if door_score>.84 and (sum(q>.78 for q in (progress,level,score(g,'exit')))>=2
+            or (door_score>.91 and level>.86 and min(progress,score(g,'exit'))>.58)):
         return 'buy' if score(g,'buy')>.77 else 'doors'
     if progress<.70 or level<.68:return ''
     if score(g,'exit')<.75:
@@ -91,6 +101,19 @@ def room(g):
         if prompt>.79 and key>.74:return 'start'
         if prompt<.52 and key<.55:return 'approach'
     return 'lobby'
+
+
+def room_objective(g,v,img):
+    stage=room(g)
+    # A resumed fight replaces 与目标交互后开启战斗 with just 开启战斗.
+    # Only read it on the hotel HUD. F still needs the separate prompt and key.
+    if stage=='lobby' and v is not None and not timed_battle(g):
+        words=v.words(img,32,182,230,225,.82,2)
+        if any(s=='开启战斗' and 65<x<105 and abs(y-204)<10 for s,x,y in words):
+            prompt,key=score(g,'start'),score(g,'key')
+            if prompt>.79 and key>.74:return 'start'
+            if prompt<.52 and key<.55:return 'approach'
+    return stage
 
 
 def finish_objective(v,img):
@@ -119,8 +142,17 @@ def door_objective(v,img,g):
 
 def timed_battle(g):
     # The ordinary quests also have a red sword and an enemy counter.
-    if score(g,'clock')<.68 or score(g,'enemy')<.54 or score(g,'exit')<.72:
-        return ''
+    clock=score(g,'clock')
+    if clock<.68:return ''
+    enemy=score(g,'enemy')
+    if enemy<.49:return ''
+    leave=score(g,'exit')
+    if leave<.72:return ''
+    if enemy<.54:
+        # The red icon can fade during attack effects. Require all other
+        # anchors to be strong before accepting this as a normal room.
+        if clock<.76 or leave<.90 or score(g,'objective')<.90:return ''
+        return '' if score(g,'boss_title')>.65 else 'normal'
     if score(g,'objective')>.69:
         # The separate promotion fight says 击败所有敌人 0/1.
         return '' if score(g,'boss_title')>.65 else 'normal'
@@ -286,7 +318,7 @@ class Entry:
             return Seen(PREFIX+self.word+' · '+message)
         if now<self.until:return Seen(PREFIX+'等待入口更新')
         if self.target is None and now-self.probed<.65:
-            return Seen(PREFIX+'等待旅馆入口或编队')
+            return Seen(PREFIX+'请确认层级、难度和编队，等待登记入住或续订客房')
         self.probed=now
         prior=self.target
         found=self.candidate(img,v,g,cfg)
@@ -320,6 +352,7 @@ class Entry:
 class Checkout:
     """One way out. Never re-enter setup while the result is loading."""
     def __init__(self):
+        self.recovery=DoorRecovery()
         self.phase=''
         self.halted=False
         self.sent=set()
@@ -422,8 +455,10 @@ class Hotel:
         self.changed=0.
         self.last_valid=-100.
         self.route=Route()
+        self.phone=PhoneEvent()
         self.entry=Entry()
         self.checkout=checkout or Checkout()
+        self.recovery=self.checkout.recovery
         self.start_at=-100.
         self.start_attempts=0
         self.stage=''
@@ -436,6 +471,8 @@ class Hotel:
 
     def interrupt(self):
         self.route.interrupt()
+        self.recovery.interrupt()
+        self.phone.pending=None
         self.checkout.last=None
         self.chest.interrupt()
         self.entry.interrupt()
@@ -463,6 +500,15 @@ class Hotel:
         self.last_retry=now
         return True
 
+    def battle_obscured(self,now):
+        # A combat HUD can be briefly covered while the room HUD stays visible.
+        # Keep the verified battle state instead of treating the frame as a
+        # room transition and starting a door search.
+        return (bool(self.kind) and self.last_valid>0
+                and self.verified_until>=self.last_valid
+                and now-self.last_valid<=1.0
+                and not (self.count and self.count[0]>=self.count[1]))
+
     def track_health(self,hp,now):
         # A damage flash can hide part of the white bar. Confirm a decrease
         # across several readings before resetting the progress timer.
@@ -484,6 +530,17 @@ class Hotel:
             self.interrupt()
         self.last_frame=now
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+        if self.recovery.phase:
+            if battle:return self.recovery.stop('恢复期间出现战斗，请手动核对进度')
+            seen=self.recovery.observe(v,img,g,room_objective(g,v,img),now)
+            if not self.recovery.phase:
+                self.route=Route()
+                self.path=Approach()
+                self.started=False
+                self.start_attempts=self.start_hits=0
+                self.session_seen=True
+            return seen
+        if battle or self.checkout.phase:self.recovery.interrupt()
         if self.checkout.phase:
             if battle:return self.checkout.stop('退房期间检测到战斗，请手动检查')
             stage=room(g)
@@ -496,8 +553,8 @@ class Hotel:
             self.result_hits=0
             self.stage=''
         if not battle:
-            self.recheck_count=None
-            stage=room(g)
+            stage=room_objective(g,v,img) if cfg.get('hotel_start') else room(g)
+            if stage not in ('doors','lobby',''):self.recovery.interrupt()
             from daily_vision import has,prompt
             if has(g,'reward') and has(g,'collect'):
                 self.interrupt()
@@ -505,13 +562,35 @@ class Hotel:
                 return Seen(PREFIX+'奖励领取页，已暂停，请手动处理')
             if stage=='lobby' and finish_objective(v,img):
                 stage='finish'
+            if (stage in ('lobby','') and cfg.get('hotel_route') and cfg.get('hotel_start')
+                    and cfg.get('hotel') and (stage or self.session_seen) and not self.chest.phase):
+                event=self.phone.observe(img,g,v,now)
+                if event:
+                    self.recovery.interrupt()
+                    self.session_seen=True
+                    self.stage='phone'
+                    self.route.interrupt()
+                    return event
+            else:self.phone.pending=None
+            if (stage not in ('result','finish','cards','gift','souvenir','shop','card_notice')
+                    and self.battle_obscured(now)):
+                self.recheck_count=None
+                self.route.interrupt()
+                return Seen(PREFIX+'战斗画面被遮挡，等待恢复')
+            self.recheck_count=None
             if stage in ('lobby','buy') and cfg.get('hotel_route') and (
                     score(g,'doors')>.74 or door_objective(v,img,g)):
                 stage='shop_exit' if stage=='buy' else 'doors'
             if not stage and cfg.get('hotel_route') and score(g,'level')>.76 and door_objective(v,img,g):
                 stage='doors'
-            chest=self.chest.observe(v,img,g,stage,cfg,now)
+            if stage!='doors':self.recovery.interrupt()
+            # A chest can replace the door objective text while keeping the
+            # room HUD in the lobby state. Let the bounded chest state machine
+            # verify the page instead of leaving both door and chest idle.
+            chest_stage='doors' if stage=='lobby' else stage
+            chest=self.chest.observe(v,img,g,chest_stage,cfg,now)
             if chest:
+                self.recovery.interrupt()
                 self.session_seen=True
                 self.stage='chest'
                 self.result_hits=self.start_hits=0
@@ -566,6 +645,11 @@ class Hotel:
             if cfg.get('hotel_route') and cfg.get('hotel_start') and cfg.get('hotel'):
                 self.route.click_ms=cfg.get('hotel_click_ms',100)
                 route=self.route.observe(img,g,stage,now,v)
+                if stage=='doors' and v is not None and now>=self.route.until:
+                    recovery=self.recovery.watch(self.route.floor,
+                        self.route.searching and not timed_battle(g) and
+                        (score(g,'doors')>.80 or door_objective(v,img,g)),now)
+                    if recovery:return recovery
                 if route:return route
             if stage in ('approach','start') and cfg.get('hotel_start'):
                 if self.started:
@@ -592,6 +676,7 @@ class Hotel:
         # Effects can hide the timer for longer than the eight-second proof.
         # A brief recovery requires two matching frames of the same confirmed
         # multi-enemy objective. Never use it to start an unknown challenge.
+        recovered=False
         if now>self.verified_until:
             self.hits=0
             previous=self.recheck_count
@@ -604,6 +689,9 @@ class Hotel:
                     self.recheck_count=count
             if not self.recheck_count:return Seen(PREFIX+'请先显示旅馆房间进度')
             if self.recheck_count!=previous:return Seen(PREFIX+'重新核对旅馆击败计数')
+            recovered=True
+            self.current=self.count=self.next_count=self.recheck_count
+            self.read_at=self.changed=now
         self.recheck_count=None
         self.session_seen=True
         self.started=False
@@ -612,7 +700,7 @@ class Hotel:
         self.route.card=self.route.card_action=self.route.card_stage=''
         self.route.card_clicks=self.route.card_rounds=0
         self.verified_until=now+8
-        if self.kind!=kind or now-self.last_valid>4:
+        if self.kind!=kind or (now-self.last_valid>4 and not recovered):
             self.kind=kind
             self.current=self.count=self.next_count=self.boss_low=None
             self.hp_samples.clear()
@@ -666,6 +754,14 @@ class Hotel:
         return Seen(label+' · 普攻','attack')
 
     def record(self,seen,now):
+        if seen.label==PAUSE_LABEL or self.recovery.phase:
+            self.recovery.record(now)
+            self.route.interrupt()
+            self.last_frame=now
+            return
+        if self.stage=='phone' and seen.action=='click' and self.phone.pending:
+            self.phone.record(now)
+            return
         if self.checkout.phase:
             self.checkout.record(now)
             self.last_frame=now

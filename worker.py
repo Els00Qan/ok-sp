@@ -2,9 +2,10 @@ from screen import Capture, locate, w, is_game, cv2, read_only, StaleFrame, reda
 from vision import Vision,Seen
 from entry import STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
-from combat import Guard
+from combat import Guard,active
 from daily_vision import navigation, weekly_complete
-from hotel import Hotel, Checkout, room
+from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU
+from hotel_resume import PAUSE_LABEL
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
 from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
@@ -29,6 +30,9 @@ class Worker(QObject):
     objective=Signal(str)
     ocr_text=Signal(str)
     halted=Signal(str)
+    safe_world=Signal(bool)
+    portrait=Signal(object)
+    template_frame=Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -291,17 +295,29 @@ class Worker(QObject):
                     previous_layout=layout
                     raw=layout.frame(raw)
                     small=task_frame(raw)
+                    if probe in ('queue_world','portrait'):
+                        world=navigation(small)=='world' and not active(small)
+                        if probe=='queue_world':self.safe_world.emit(world)
+                        elif world or active(small):self.portrait.emit(small.copy())
+                        else:self.event.emit('请在大世界或战斗中采集角色头像')
+                        continue
                     stage=recognize_entry(raw,False,vision) if probe else None
+                    if probe=='template':
+                        self.template_frame.emit(None if stage.kind in ('auth','saved_login','review') else small.copy())
+                        continue
                     if probe=='ocr' and stage.kind in ('auth','saved_login'):
                         self.ocr_text.emit(STAGE_NAMES[stage.kind])
                     elif probe=='ocr':
                         # Explicit, one-shot OCR. Exclude the UID strip, never log the text.
                         rows=vision.words(small,0,0,1280,673,.78,1.25)
                         self.ocr_text.emit('  ·  '.join(s for s,_,_ in rows) or '当前画面未识别出文字')
-                    battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0,
-                                         prompts_only=cfg.get('auto_combat',False))
-                    task_seen=None
                     auto=cfg.get('auto_combat',False)
+                    battle=guard.observe(small,stamp,cfg['dodge_ms'] if cfg['dodge'] else 0,
+                                         prompts_only=auto,allow_hotel=auto)
+                    if battle and battle[2] in ('guard','dodge') and getattr(self,'assists',None) and not probe:
+                        if not self.assists.allow(small,battle[2],cfg['guard'],cfg['dodge']):
+                            battle=(battle[0],battle[1],'')
+                    task_seen=None
                     hotel_on=cfg.get('hotel',False)
                     if bg and auto and not probe and not observing and not bg_combat:
                         attack.release()
@@ -359,10 +375,12 @@ class Worker(QObject):
                         setup_deferred=True
                     allowed=lambda: not observing and (self.live or setup_deferred) and version==self.version and not self.exit.is_set()
                     basic=bool(auto and (not bg or bg_combat) and battle)
+                    room_stage=room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)) if auto and not battle else ''
                     if not battle and attack.locked:
                         state=navigation(small)
-                        stage=room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)) if hotel_on else ''
-                        if state=='world' or (stage and stage!='lobby') or weekly_complete(small):
+                        if hotel_on and room_stage in ('lobby','doors') and hotel.battle_obscured(stamp):
+                            attack.release()
+                        elif state=='world' or (room_stage and room_stage!='lobby') or weekly_complete(small):
                             attack.end_battle()
                         elif (auto and not state and not probe and not observing and CLOCK()-stamp<.16
                               and attack.sustain(h,bg,allowed,layout,cfg)):
@@ -374,9 +392,10 @@ class Worker(QObject):
                         seen=Seen(STAGE_NAMES[stage.kind],point=tuple(2*n for n in stage.point))
                     elif hotel_on:
                         controller=hotel
+                        hotel.route.background=bg
                         picture=small if raw.shape[1]>=1280 else None
                         seen=task_seen=hotel.observe(picture,battle,vision,cfg,stamp)
-                        stop_hotel=hotel.reward_page or hotel.entry.halted or hotel.checkout.halted
+                        stop_hotel=hotel.reward_page or hotel.entry.halted or hotel.checkout.halted or hotel.recovery.halted
                         if (hotel.manual_finish or stop_hotel) and self.live and version==self.version and not probe:
                             attack.end_battle()
                             self.live=False
@@ -392,6 +411,11 @@ class Worker(QObject):
                         basic=basic and not (hotel.attack_blocked or '已完成' in seen.label
                                              or '请先显示旅馆房间进度' in seen.label)
                         if not basic:attack.release()
+                    elif auto and room_stage in ('cards','gift','shop','doors','result'):
+                        # Standalone combat does not opt in to room choices.
+                        quest.interrupt()
+                        gate=Gate()
+                        seen=Seen('旅馆 · '+HOTEL_MENU[room_stage]+' · 请手动操作或运行「希尔伯特旅馆」')
                     elif auto and battle:
                         title,point,react=battle
                         quest.interrupt()
@@ -471,11 +495,15 @@ class Worker(QObject):
                                 and hotel.retry_hold(stamp)):
                             attack.release()
                             self.event.emit('希尔伯特旅馆 · 战斗进度未变化，重新按住普攻')
+                        was_posted=bool(attack.posted)
                         holding=attack.update(h,bg,allowed,layout,cfg)
+                        if bg and holding and not was_posted:
+                            self.journal.add('background_attack',hotel=hotel_on,mode='PostMessage')
                         if seen.action not in ('guard','dodge'):continue
                         cfg=dict(cfg,holding_attack=holding)
                     if hotel_on:
-                        move=seen.action if CLOCK()-stamp<(.16 if battle else .4) else None
+                        recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
+                        move=seen.action if CLOCK()-stamp<(.16 if battle else .8 if recovering else .4) else None
                     elif battle:
                         gate=Gate()
                         move=seen.action if CLOCK()-stamp<.16 else None
@@ -489,8 +517,21 @@ class Worker(QObject):
                         cfg=dict(cfg,verified_battle=True)
                     attempt=InputAttempt()
                     covered=bool(cfg.get('background') and hotel_on and not cfg.get('hotel_claim'))
+                    if bg and hotel_on and move=='walk' and hotel.route.pending=='leaf_diagonal':
+                        cfg=dict(cfg,hotel_diagonal=True)
+                    if hotel_on and move=='click' and hotel.recovery.phase:
+                        def refresh_recovery():
+                            if not allowed() or CLOCK()>=hotel.recovery.deadline:return False
+                            img=cam.grab(h)
+                            return (Viewport.detect(img)==layout and
+                                    hotel.recovery.still_valid(vision,task_frame(layout.frame(img))))
+                        if bg and cfg.get('cursor_sync',True):
+                            cfg=dict(cfg,refresh=refresh_recovery,card_retry=True)
+                        elif not refresh_recovery():continue
                     sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
                     if move:
+                        if hotel_on and hotel.recovery.phase and attempt.cursor_moved:
+                            self.journal.add('hotel_cursor',restored=attempt.cursor_restored)
                         self.journal.add('input',move=move,label=seen.label,background=bool(bg),
                                          pressed=bool(attempt.pressed),
                                          result='sent' if sent else ('unknown' if attempt.pressed else 'not_sent'))
@@ -504,7 +545,7 @@ class Worker(QObject):
                             else:gate.record(seen,move,CLOCK())
                     if sent:
                         # Prompt reactions are already debounced by Guard.
-                        name={**LABELS,'hotel_card':'按 1','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
+                        name={**LABELS,'menu':'Esc','hotel_card':'旅馆选卡键','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':'Shift 闪避'}[move]
                         if move not in MOVES and move!='attack':
                             self.event.emit(('后台投递    ' if bg else '前台    ')+seen.label+'    →    '+name)
                     if setup_deferred:

@@ -6,6 +6,34 @@ from actions import background_input, DEFAULTS, perform, BasicAttack
 from vision import Seen
 
 class Background(unittest.TestCase):
+    def test_weekly_trial_revalidates_and_retries_only_before_press(self):
+        with (patch('actions.w') as win,patch('actions.is_game',return_value=True),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(123,456)),
+              patch('actions.down',return_value=False),patch('actions.time.sleep'),
+              patch('actions._attack_app_state',return_value=True) as state,
+              patch('actions.cursor_message') as gesture):
+            win.GetForegroundWindow.return_value=20
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            cfg=dict(background=True,daily_nav=True,prepare_combat=True,weekly_nav=True,
+                     cursor_sync=True,weekly_confirm=lambda:True)
+            def run():
+                return background_input(10,'click',Seen('每日任务','click',(1508,854)),cfg,
+                                        lambda:True,(720,1280))
+            def busy(*args,attempt,**kw):
+                self.assertIs(args[6],cfg['weekly_confirm'])
+                attempt.cursor_busy='鼠标移动'
+                attempt.pressed=gesture.call_count==2
+                return False
+            gesture.side_effect=busy
+            self.assertFalse(run())
+            self.assertEqual(gesture.call_count,2)
+            self.assertEqual([c.args[2] for c in state.call_args_list],[True,False,True,False])
+            win.SetForegroundWindow.assert_not_called()
+            cfg.update(cursor_sync=False,weekly_confirm=lambda:False)
+            self.assertFalse(run())
+            win.PostMessage.assert_not_called()
+
     def test_overlay_turn_needs_foreground_capture_for_physical_motion(self):
         with (patch('actions.w') as win, patch('actions.u') as user,
               patch('actions.is_game',return_value=True),patch('actions.down',return_value=False)):
@@ -98,12 +126,11 @@ class Background(unittest.TestCase):
                 # covered separately in test_cursor_click_default_on.
                 for key in ('F','Space','click','hold'):
                     self.assertTrue(op(key,dict(DEFAULTS,hold=60,cursor_sync=False)))
-                self.assertEqual([m for m,_,_ in events],[256,257,256,257,wc.WM_ACTIVATE,512,513,514,513,514])
+                self.assertEqual([m for m,_,_ in events],[256,257,256,257,512,513,514,513,514])
                 self.assertEqual([v for _,v,_ in events[:4]],[70,70,32,32])
                 self.assertTrue(events[1][2]&0xc0000000==0xc0000000)
-                self.assertEqual(events[4][1],wc.WA_ACTIVE)
-                self.assertEqual(events[6][2],375<<16|600)
-                self.assertEqual(events[8][2],360<<16|640)
+                self.assertEqual(events[5][2],375<<16|600)
+                self.assertEqual(events[7][2],360<<16|640)
                 self.assertFalse(op('hold',allowed=iter([True,True,True,False]).__next__))
                 self.assertEqual([m for m,_,_ in events[-2:]],[513,514])
                 n=len(events)
@@ -156,8 +183,21 @@ class Background(unittest.TestCase):
                     return ok
                 for key in ('walk','turn_left','F','back','left','right','click','hotel_card'):
                     self.assertFalse(room(key,dict(hotel,hotel_start=False)))
+                    start=len(events)
                     self.assertTrue(room(key))
-                self.assertEqual(events[-2][1],ord('1'))
+                    self.assertNotIn(wc.WM_ACTIVATE,[m for m,_,_ in events[start:]])
+                self.assertEqual(events[-2][1],ord('2'))
+                from hotel_resume import PAUSE_LABEL
+                self.assertFalse(room('menu'))
+                self.assertTrue(background_input(h,'menu',Seen(PAUSE_LABEL,'menu'),hotel,lambda:True,(720,1280)))
+                w.PumpWaitingMessages()
+                self.assertEqual([(m,k) for m,k,_ in events[-2:]],[(256,27),(257,27)])
+                start=len(events)
+                self.assertTrue(background_input(h,'walk',Seen('希尔伯特旅馆 · 斜穿金色门槛','walk',(385,920)),
+                                 dict(hotel,hotel_diagonal=True),lambda:True,(720,1280)))
+                w.PumpWaitingMessages()
+                self.assertEqual([(m,k) for m,k,_ in events[start:]],
+                                 [(256,87),(256,65),(257,65),(257,87)])
                 self.assertFalse(room('hotel_card',dict(hotel,hotel_route=False)))
                 self.assertFalse(room('attack'))
                 self.assertTrue(room('attack',dict(hotel,verified_battle=True)))
@@ -177,8 +217,8 @@ class Background(unittest.TestCase):
                     physical.assert_not_called()
                     cursor.assert_not_called()
                     self.assertEqual([event[0] for event in events[start:]],
-                                     [wc.WM_ACTIVATE,512,513,514,512,512,256,257])
-                    self.assertEqual(events[start+2][2],159<<16|458)
+                                     [512,513,514,512,512,256,257])
+                    self.assertEqual(events[start+1][2],159<<16|458)
                 # Background combat never uses the physical input route.
                 cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
                 attack=BasicAttack()
@@ -255,8 +295,10 @@ class Background(unittest.TestCase):
                 attack.watch()
                 self.assertIsNone(attack.posted)
                 if stop!='new owner':self.assertFalse(hold())
-                self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
-                                 [519,520,513] if stop=='new owner' else [519,520,513,514])
+                expected=[wc.WM_ACTIVATEAPP,519,520,513]
+                if stop!='new owner':expected.append(514)
+                if stop in ('minimized','F8'):expected.append(wc.WM_ACTIVATEAPP)
+                self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],expected)
                 win.PostMessage.reset_mock()
                 key.return_value=False
                 win.GetForegroundWindow.return_value=30

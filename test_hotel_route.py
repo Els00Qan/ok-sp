@@ -77,6 +77,19 @@ class TestRoute(unittest.TestCase):
             step=route.observe(img,g,stage,.3)
             self.assertEqual((step.action,step.point),('click',(1280,444)))
 
+    def test_background_cards_require_hotkeys_then_lit_confirmation(self):
+        self.route.background=True
+        for stage,keys in [('cards',('one','two','three')),('gift',('gift1','gift2','gift3'))]:
+            self.assertFalse(self.action(draw(),stage))
+            self.assertEqual(self.action(draw(*keys),stage),[('hotel_card',(1280,444))])
+            self.clock+=.6
+            self.assertFalse(self.action(draw(),stage))
+            g=draw(*keys,'ok')
+            x,y=T['xy_ok']
+            g[y:y+22,x-45:x-7]=225
+            self.assertEqual(self.action(g,stage),[('F',(1280,444))])
+            self.clock+=3.1
+
     def test_card_cycle_spans_both_pages_then_stops(self):
         # One round = centre click then F, repeated up to CARD_ROUNDS across
         # both card pages; the counter resets only when leaving card pages.
@@ -645,6 +658,75 @@ class HotelRecovery(unittest.TestCase):
                 r.record(s.action,i+.4)
             for t in (5,5.25):self.assertFalse(r.observe(self.img,draw('floor3'),'doors',t).action)
 
+    def test_background_still_camera_reframes_only_after_sent_turns(self):
+        r=self.hotel.route
+        r.background=True
+        g=draw('floor3')
+        g[230:430,820:1210]=95
+        with patch('hotel_route.doorway',return_value=None),patch('hotel_route.threshold_center',return_value=None):
+            for i,expected in enumerate(('turn_right','turn_right','left','left')):
+                for t in (i,i+.15):s=r.observe(self.img,g,'doors',t)
+                self.assertEqual(s.action,expected)
+                r.record(s.action,i+.2)
+            r.reframes=12
+            self.assertFalse(r.observe(self.img,g,'doors',5.).action)
+            r.interrupt()
+            for t in (6.,6.2):s=r.observe(self.img,g,'doors',t)
+            self.assertEqual(s.action,'turn_right')
+
+    def test_door_under_wall_lamp_needs_both_dim_hud_anchors(self):
+        from hotel import room
+        scores=dict(progress=.62,exit=.66,level=.93,doors=.94)
+        with patch('hotel.score',side_effect=lambda g,k:scores.get(k,0)):
+            self.assertEqual(room(self.g),'doors')
+            scores['progress']=.2
+            self.assertNotEqual(room(self.g),'doors')
+
+    def test_background_close_door_offsets_left_leaf(self):
+        r=self.hotel.route
+        r.background=True
+        with patch('hotel_route.doorway',return_value=('normal',347,63)),patch('hotel_route.threshold_center',return_value=None):
+            for i,expected in enumerate(('turn_left','turn_left','left')):
+                for t in (i,i+.22):s=r.observe(self.img,draw('floor1'),'doors',t)
+                self.assertEqual(s.action,expected)
+                r.record(s.action,i+.3)
+            self.assertEqual(s.point[0],2*(640+347-508))
+
+    def test_background_open_leaf_requires_sill_jamb_and_gap(self):
+        from hotel_route import open_leaf
+        hsv=np.zeros_like(self.img)
+        hsv[450:485,500:550]=(18,110,205)
+        hsv[60:250,370:455]=(9,210,65)
+        self.assertIsNone(open_leaf(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)))
+        hsv[110:440,530:545]=(9,210,65)
+        hsv[190:410,477:520]=(11,61,141)
+        img=cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)
+        self.assertEqual(open_leaf(img),525)
+        r=self.hotel.route
+        r.background=True
+        self.assertFalse(r.observe(img,draw('floor1'),'doors',1).action)
+        step=r.observe(img,draw('floor1'),'doors',1.2)
+        self.assertEqual(step.action,'right')
+        r.record(step.action,1.3)
+        self.assertFalse(r.observe(img,draw('floor1'),'doors',1.5).action)
+        self.assertFalse(r.observe(img,draw('floor1'),'doors',2.).action)
+        self.assertEqual(r.observe(img,draw('floor1'),'doors',2.2).action,'walk')
+        self.assertFalse(r.observe(img,draw('floor2'),'doors',3.).action)
+        self.assertEqual(r.leaf_steps,0)
+
+    def test_side_door_diagonal_only_in_background_with_verified_sill(self):
+        r=self.hotel.route
+        g=draw('floor1')
+        with patch('hotel_route.door_handle',return_value=60),patch('hotel_route.threshold_center',return_value=210):
+            for t in (0.,.25):step=r.observe(self.img,g,'doors',t)
+            self.assertNotEqual(step.action,'walk')
+            r.background=True
+            for t in (1.,1.2):step=r.observe(self.img,g,'doors',t)
+            self.assertEqual(step.action,'walk')
+            self.assertEqual(r.pending,'leaf_diagonal')
+            r.record(step.action,1.4)
+            self.assertFalse(r.observe(self.img,g,'doors',1.9).action)
+
     def test_clipped_crest_above_a_verified_threshold(self):
         r=self.hotel.route
         with (patch('hotel_route.doorway',return_value=('normal',486,56)),
@@ -652,6 +734,38 @@ class HotelRecovery(unittest.TestCase):
             for t in (0,.3):s=r.observe(self.img,draw('floor3'),'doors',t)
             self.assertEqual(s.action,'walk')
             self.assertIn('穿过金色门框',s.label)
+
+    def test_background_close_door_keeps_alignment_budget_and_skips_slow_search(self):
+        r=self.hotel.route
+        r.floor=3
+        r.background=r.approaching=True
+        r.walks=7
+        r.align_steps=10
+        r.stale_turns=2
+        with patch('hotel_route.doorway',return_value=('normal',483,116)) as find:
+            for t in (0,.3):s=r.observe(self.img,draw('floor3'),'doors',t)
+            self.assertEqual(s.action,'walk')
+            r.record(s.action,.4)
+            find.return_value=('normal',416,43)
+            for t in (1.,1.3):s=r.observe(self.img,draw('floor3'),'doors',t)
+            self.assertEqual(s.action,'left')
+            find.reset_mock()
+            with patch('hotel_route.threshold_center',return_value=510):
+                for t in (2.,2.3):s=r.observe(self.img,draw('floor3'),'doors',t)
+                self.assertEqual(s.action,'walk')
+                find.assert_not_called()
+
+    def test_side_sill_needs_gold_trim_and_lattice(self):
+        from hotel_route import side_sill
+        hsv=np.zeros_like(self.img)
+        hsv[500:584,260:380]=(19,110,218)
+        g=draw('floor3')
+        g[155:445,220:325:5]=130
+        self.assertIsNone(side_sill(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR),g))
+        hsv[140:350,346:351]=(15,145,145)
+        a=cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)
+        self.assertIsNone(side_sill(a,draw('floor3')))
+        self.assertEqual(side_sill(a,g),320)
 
     def test_side_step_only_at_a_blocked_distant_door(self):
         r=self.hotel.route

@@ -4,7 +4,7 @@ import numpy as np
 import resilience
 from pathlib import Path
 from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con,redact_preview_uid
-from actions import InputAttempt,down,perform,background_input,send
+from actions import InputAttempt,down,perform,background_input,send,VIRTUAL
 from vine_entry import marker,world
 from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
@@ -156,7 +156,7 @@ class Bridge:
             if w.GetClientRect(self.h)!=(0,0,width,height):
                 raise core.AbortRequested('游戏窗口尺寸变化，已停止事务')
             if (self.check()!=bg or old!=w.GetCursorPos()
-                    or any(down(k) for k in (1,2,4,5,6,9,17,18,32,70,91,92))
+                    or any(down(k) for k in (1,2,4,5,6,9,17,18,VIRTUAL['Space'],VIRTUAL['F'],91,92))
                     or (not bg and w.WindowFromPoint(w.ClientToScreen(self.h,point))!=self.h)):
                 previous=None
                 # The game can still accept the original message while the user

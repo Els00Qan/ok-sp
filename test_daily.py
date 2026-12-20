@@ -55,6 +55,86 @@ class DailyTakeover(unittest.TestCase):
         r.select.assert_not_called()
         r.gifts.assert_called_once()
 
+    def test_weekly_trial_requires_exact_no_reward_dialog_and_plan(self):
+        reader=Mock()
+        line='可获得奖励次数已满，通过无法获得奖励，是否确认进入？'
+        rows=[('提示',639,276),(line,636,352),('取消',525,427),('确认',754,426)]
+        for bad in (rows[:-1],rows+[('购买',640,380)],rows[:-1]+[('确认',525,426)],
+                    [rows[0],('是否购买精力？',636,352),*rows[2:]]):
+            reader.words.return_value=bad
+            self.assertIsNone(dv.weekly_no_reward(reader,None))
+        reader.words.return_value=rows
+        self.assertEqual(dv.weekly_no_reward(reader,None),(754,427))
+        with patch('daily.dv.navigation',return_value=''),patch('daily.dv.weekly_complete',return_value=False), \
+             patch('daily.active',return_value=False),patch('daily.dv.prompt',return_value=False), \
+             patch('daily.dv.weekly_start',return_value=None),patch('daily.service_screen',return_value=''), \
+             patch('daily.dv.gray'),patch('daily.dv.has',return_value=False):
+            for name in GROUPS['重案回顾']:
+                self.assertEqual(start_stage(None,reader,Plan(group='重案回顾',name=name,budget=60)),'party')
+            self.assertEqual(start_stage(None,reader,Plan(budget=60)),'')
+            self.assertEqual(start_stage(None,reader,Plan(group='重案回顾',name=name,budget=0)),'')
+
+    def test_weekly_trial_does_not_repeat_or_charge(self):
+        r=self.route(group='重案回顾',name='告别与焚毁',budget=180,rewards=False)
+        r.wait=Mock()
+        r.page.side_effect=['party','world','world']
+        r.stable.side_effect=[(754,427),(1143,659),(127,657),(754,426),'world']
+        with patch('daily.dv.bill') as bill:
+            self.assertIn('本场无奖励',r.execute())
+            bill.assert_not_called()
+        self.assertEqual(r.click.call_args_list,[call(754,427),call(1143,659),call(127,657),call(754,426)])
+        r.battle.assert_called_once()
+        r.send.assert_called_once_with('menu',delay=1.2)
+        r.select.assert_not_called()
+        self.assertEqual((r.book.pending,r.book.confirmed,r.book.left),(0,0,0))
+
+    def test_weekly_trial_retry_stops_if_dialog_persists(self):
+        r=self.route(group='重案回顾',name='永恒与瞬息',budget=60)
+        r.wait=Mock()
+        r.stable.return_value=(754,427)
+        with self.assertRaisesRegex(RuntimeError,'已停止重复确认'):r.weekly_party()
+        self.assertEqual(r.click.call_args_list,[call(754,427)]*2)
+
+    def test_weekly_trial_exit_requires_verified_text(self):
+        v=Mock()
+        menu=[('继续',112,597),('退出战斗',127,657)]
+        v.words.side_effect=[menu,[('暂停中',117,63)]]
+        self.assertEqual(dv.weekly_exit(v,None),(127,657))
+        dialog=[('战斗暂停中',639,276),('将退出当前历练，是否确认？',636,352),
+                ('返回战斗',525,427),('退出战斗',753,426)]
+        v.words.side_effect=[[],dialog]
+        self.assertEqual(dv.weekly_exit(v,None),(754,426))
+        v.words.side_effect=[[],[dialog[0],('消耗60精力，是否确认？',636,352),*dialog[2:]]]
+        self.assertIsNone(dv.weekly_exit(v,None))
+
+    def test_weekly_trial_never_searches_or_interacts_after_completion(self):
+        r=self.route(group='重案回顾',name='永恒与瞬息',budget=60)
+        r.book.weekly_trial=True
+        r.epoch=0
+        r.h=1
+        r.frame=Mock()
+        r.wait=Mock()
+        with patch('daily.w.GetForegroundWindow',return_value=1),patch('daily.Guard') as guard, \
+             patch('daily.dv.weekly_complete',return_value=True),patch('daily.RewardApproach.step') as search:
+            guard.return_value.observe.return_value=None
+            Route.battle(r)
+            Route.battle(r,resume='battle')
+        self.assertEqual(r.stable.call_count,2)
+        search.assert_not_called()
+        r.send.assert_not_called()
+
+    def test_dim_weekly_return_requires_correct_name_empty_quota_and_start(self):
+        name='永恒与瞬息'
+        v=Mock()
+        quota=[('本周可收取奖励次数：0/3',90,83)]
+        start=[('进入历练',1111,659)]
+        with patch('daily.dv.detail_title',return_value=(name,3)):
+            self.assertFalse(dv.weekly_returned_to_detail(v,None,'告别与焚毁'))
+            v.words.side_effect=[[('本周可收取奖励次数：1/3',90,83)],quota,[],quota,start]
+            self.assertFalse(dv.weekly_returned_to_detail(v,None,name))
+            self.assertFalse(dv.weekly_returned_to_detail(v,None,name))
+            self.assertTrue(dv.weekly_returned_to_detail(v,None,name))
+
     def test_training_label_requires_inactive_f2_tab(self):
         import daily_vision as dv
         import numpy as np
@@ -645,6 +725,7 @@ class Budgets(unittest.TestCase):
 
     def test_weekly_completion_releases_attack_before_scanning(self):
         r=Mock(plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60),h=1,stamp=0)
+        r.book=Ledger(r.plan)
         with patch('daily.clock',return_value=0),patch('daily.Guard') as guard, \
              patch('daily.dv.weekly_complete',return_value=True),patch('daily.dv.navigation',return_value=''), \
              patch('daily.dv.prompt',return_value=True),patch('daily.dv.marker') as world_marker:
@@ -865,6 +946,59 @@ class Budgets(unittest.TestCase):
             self.assertEqual(d.loop('',None),'验证')
             locate.assert_not_called()
 
+    def test_reward_badge_on_arc_including_left_edge_and_behind(self):
+        import numpy as np
+        for x,y in ((181,294),(1102,320),(753,542),(180,94),(270,606)):
+            img=np.zeros((720,1280,3),np.uint8)
+            img[y-9:y+9,x-12:x+13]=dv.T['loot'][:,:,None]
+            self.assertEqual(dv.marker(img),(x,y) if (x,y) not in ((180,94),(270,606)) else None)
+
+    def test_background_reward_stalled_camera_uses_strafe_and_stops_on_prompt(self):
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        r=Mock(plan=Plan(budget=30),h=10)
+        finder=RewardApproach()
+        with patch('daily.w.GetForegroundWindow',return_value=11),patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False) as prompt,patch('daily.dv.marker',return_value=(181,294)) as marker:
+            for i in range(8):finder.step(r,img,1+i*.2)
+            self.assertEqual([c.args[0] for c in r.send.call_args_list],['turn_left']*3+['left'])
+            marker.return_value=(753,542)
+            for i in range(2):finder.step(r,img,4+i*.2)
+            self.assertEqual(r.send.call_args.args[0],'back')
+            finder.detour=['near']
+            prompt.return_value=True
+            self.assertFalse(finder.step(r,img,5))
+            self.assertTrue(finder.step(r,img,5.2))
+            self.assertEqual([c.args[0] for c in r.send.call_args_list][-2:],['back','F'])
+
+    def test_background_top_marker_uses_visible_loop_for_direction(self):
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        with patch('daily.w.GetForegroundWindow',return_value=11),patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False),patch('daily.dv.marker',return_value=(640,117)), \
+             patch('daily.dv.weekly_marker') as loop:
+            for orb,move in ((None,'back'),((1050,200),'back'),((625,210),'near')):
+                loop.return_value=orb
+                r=Mock(plan=Plan(budget=30),h=10)
+                finder=RewardApproach()
+                for i in range(4):finder.step(r,img,1+i*.2)
+                self.assertEqual([c.args[0] for c in r.send.call_args_list],[move,move])
+                r.note.assert_called_once()
+
+    def test_stuck_reverse_steps_detour_stops_on_missing_marker(self):
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        r=Mock(plan=Plan(budget=30),h=10)
+        finder=RewardApproach()
+        with patch('daily.w.GetForegroundWindow',return_value=11),patch('daily.dv.navigation',return_value='world'), \
+             patch('daily.dv.prompt',return_value=False),patch('daily.dv.marker',return_value=(753,542)) as marker:
+            for i in range(10):finder.step(r,img,1+i*.2)
+            self.assertEqual([c.args[0] for c in r.send.call_args_list],['back']*4+['near'])
+            marker.return_value=None
+            finder.step(r,img,3.1)
+            self.assertFalse(finder.detour)
+            self.assertEqual(r.send.call_count,5)
+
     def test_reward_marker_handles_jitter_without_freezing(self):
         r=Mock(); finder=RewardApproach()
         with patch('daily.dv.navigation',return_value='world'), \
@@ -985,6 +1119,9 @@ class WeeklyClaim(unittest.TestCase):
         t=np.arange(0,2*np.pi,.01)
         loop=np.column_stack((400+180*np.sin(t),210+48*np.sin(2*t))).astype(np.int32)
         cv2.polylines(img,[loop],True,white,10)
+        lava=img.copy()
+        lava[120:300,180:600,0]=0
+        self.assertIsNone(dv.weekly_marker(lava))
         self.assertIsNotNone(dv._weekly_blob(dv.gray(img)[:592]))
         point=dv.weekly_marker(img)
         self.assertIsNotNone(point)
@@ -1019,3 +1156,36 @@ class WeeklyClaim(unittest.TestCase):
             r.leave_detail()
         self.assertEqual(r.send.call_args_list,[call('menu'),call('menu')])
         r.home.assert_not_called()
+
+    def test_leave_detail_refreshes_dark_capture_before_any_more_keys(self):
+        r=Route.__new__(Route)
+        r.book=Mock(weekly_trial=True)
+        r.reader=Mock()
+        r.plan=Plan(group='重案回顾',name='告别与焚毁',budget=60)
+        r.cam=Mock(method='WGC HDR')
+        r.epoch=0
+        r.shape=(720,1280)
+        r.stamp=0
+        r.valid=Mock(return_value=True)
+        r.send=Mock()
+        r.wait=Mock()
+        r.frame=Mock(side_effect=['dim_detail','dim_world','world','world'])
+        with patch('daily.clock',return_value=0), \
+             patch('daily.dv.navigation',side_effect=lambda a:'world' if a=='world' else ''), \
+             patch('daily.dv.weekly_returned_to_detail',side_effect=lambda v,a,name:a=='dim_detail'):
+            r.leave_detail()
+        r.cam.close.assert_called_once()
+        r.send.assert_called_once_with('menu')
+        self.assertEqual(r.frame.call_count,4)
+
+    def test_leave_detail_does_not_press_escape_on_unknown_page(self):
+        r=Route.__new__(Route)
+        r.book=Mock(weekly_trial=False)
+        r.cam=Mock(method='WGC')
+        r.frame=Mock()
+        r.send=Mock()
+        r.stable=Mock(side_effect=RuntimeError('unknown'))
+        with patch('daily.dv.navigation',return_value=''),self.assertRaisesRegex(RuntimeError,'unknown'):
+            r.leave_detail()
+        r.cam.close.assert_not_called()
+        r.send.assert_not_called()

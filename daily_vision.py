@@ -333,6 +333,11 @@ def weekly_marker(img):
     # The floating white loop grows with distance travelled. Search a pyramid
     # and compare the light trails without the surrounding arena brightness.
     g=gray(img)[:592]
+    # Molten floors and flames can match the trail in luminance alone.
+    # A white reward loop has a bright core in all three colour channels.
+    if img.ndim==3:
+        b,gc,r=cv2.split(img[:592,:,:3])
+        g=cv2.min(g,cv2.add(cv2.min(cv2.min(b,gc),r),35))
     roi=g
     best=None
     score=.44
@@ -399,32 +404,61 @@ def marker(img):
     if point:
         x,y=point
         if locate(g,'loot_lit',(x-15,y-12,x+16,y+12),.55):return point
+    # The off-camera arrow runs around an ellipse, including the left
+    # margin (x≈170) and the lower half when the reward is behind us.
+    for edge in ((135,166,235,430),(1095,166,1155,430),(157,389,1123,634)):
+        point=locate(g,'loot',edge,.73) or locate(g,'loot_lit',edge,.76) or locate(g,'loot_near',edge,.72)
+        if point:
+            x,y=point
+            # The lower arc is flatter than the top one (bottom y≈548).
+            ry=188 if y>360 else 244
+            if .78<((x-640)/470)**2+((y-360)/ry)**2<1.18:return point
 
 def number(text):
     return re.sub(r'\s+','',text).replace('×','x').replace('X','x').replace('：',':')
 
 def energy(v,img,area):
-    rects={'claim':((1125,20,1220,55),),'detail':((1056,26,1185,56),),
+    rects={'claim':((1125,20,1220,55),),'detail':((1056,26,1185,56),(1024,18,1195,61)),
            'training':((1005,24,1154,56),(950,10,1210,82))}[area]
     for rect in rects:
         try: rows=v.words(img,*rect,.76,3)
         except Exception: rows=()
         for s,_,_ in rows:
             text=number(s).replace('／','/').replace('＋','+')
-            m=re.search(r'(?<!\d)(\d{1,3})/240\+?',text)
+            m=re.search(r'(?<!\d)(\d{1,3})/240(?!\d)\+?',text)
             if m and int(m[1])<=240:return int(m[1])
 
-def cost(v,img,result=False):
-    rect=(722,604,948,655) if result else (1030,595,1190,650)
-    rows=v.words(img,*rect,.75,3)
-    if not result and len(rows)==2:
-        # A red price (insufficient stamina) may be a separate OCR box.
-        (label,x,y),(fee,u,t)=sorted(rows,key=lambda row:row[1])
-        if (abs(x-1094)<=16 and abs(u-1143)<=12 and abs(y-622)<=6 and abs(t-y)<=4
-                and number(label) in ('消耗','消耗:')
-                and (m:=re.fullmatch(r'\D*(30|60)',number(fee)))):
+def detail_cost(v,img):
+    anchored=False
+    # At 3x the stamina icon can swallow the entire amount (告别与焚毁).
+    # Retry the same box at 2x only for missing data, never a conflicting price.
+    for scale in (3,2):
+        rows=v.words(img,1030,595,1190,650,.75,scale)
+        if not rows:continue
+        if len(rows)>2:return None
+        label,x,y=min(rows,key=lambda row:row[1])
+        if len(rows)==1 and (m:=re.fullmatch(r'消耗:?[^0-9]?(30|60)',number(label))):
             return int(m[1])
-        return None
+        if abs(x-1094)>16 or abs(y-622)>6 or number(label) not in ('消耗','消耗:'):return None
+        anchored=True
+        if len(rows)==2:
+            fee,u,t=max(rows,key=lambda row:row[1])
+            if abs(u-1143)>12 or abs(t-y)>4:return None
+            if m:=re.fullmatch(r'\D*(30|60)',number(fee)):return int(m[1])
+            if re.search(r'[\d\u4e00-\u9fff]',fee):return None
+    if anchored:
+        # Insufficient stamina is drawn in red. The icon often merges with
+        # the amount in full-line OCR. Keep the verified label as an anchor.
+        digits=v.words(img,1131,609,1165,636,.83,5)
+        if len(digits)==1:
+            text,x,y=digits[0]
+            if number(text) in ('30','60') and abs(x-1144)<=8 and abs(y-622)<=5:
+                return int(number(text))
+    return None
+
+def cost(v,img,result=False):
+    if not result:return detail_cost(v,img)
+    rows=v.words(img,722,604,948,655,.75,3)
     for text,_,_ in rows:
         m=re.fullmatch(r'消耗:?[^0-9]?(30|60)',number(text))
         if m:return int(m[1])
@@ -437,17 +471,62 @@ def cost(v,img,result=False):
                  and (m:=re.fullmatch(r'消耗:?(30|60)',number(s)))]
         if len(amounts)==1:return int(amounts[0])
 
-def detail(v,img):
-    if scene(img)!='detail':return None
-    for text,_,_ in v.words(img,952,56,1192,113,.75,2):
-        text=number(text)
-        m=re.fullmatch(r'(.+?)[·•.・]?(一阶|二阶|三阶|四阶|五阶|六阶)',text)
-        if m and m[1] in ALL_NAMES:
-            # The title fades in before the cost and enter button.
-            fee=cost(v,img)
-            available=energy(v,img,'detail')
-            if fee is not None and available is not None:
-                return m[1],TIER.index(m[2]),fee,available
+def detail_title(v,img):
+    # Thin strokes of 一/二 can disappear during downsampling. Change the
+    # sampling grid, but never infer the missing rank from the requested one.
+    for box,scale in (((952,56,1192,113),2),((951,57,1210,105),2.5),((939,54,1254,109),4)):
+        rows=sorted((x,y,number(s)) for s,x,y in v.words(img,*box,.75,scale)
+                    if abs(y-81)<=13 and 955<=x<=1220)
+        if not rows or len(rows)>3 or max(r[1] for r in rows)-min(r[1] for r in rows)>6:continue
+        title=''.join(r[2] for r in rows)
+        m=re.fullmatch(r'(.+?)[·•.・]?(一阶|二阶|三阶|四阶|五阶|六阶)',title)
+        if m and m[1] in ALL_NAMES:return m[1],TIER.index(m[2])
+
+def detail(v,img,diagnostics=None):
+    def missing(field):
+        if diagnostics is not None:diagnostics['wait']=field
+    if scene(img)!='detail':return missing('进入历练按钮')
+    title=detail_title(v,img)
+    if not title:return missing('副本名称和阶数')
+    fee=cost(v,img)
+    available=energy(v,img,'detail')
+    if fee is None:return missing('单份消耗')
+    if available is None:return missing('体力余额')
+    if diagnostics is not None:diagnostics['wait']='两帧一致且画面有效'
+    return *title,fee,available
+
+def weekly_no_reward(v,img):
+    """Only the exhausted weekly allowance prompt, never a purchase or refill."""
+    rows=sorted(v.words(img,310,210,967,520,.80,2.4),key=lambda p:(p[2]//20,p[1]))
+    expected=(('提示',640,276),('可获得奖励次数已满,通过无法获得奖励,是否确认进入',636,352),
+              ('取消',525,427),('确认',754,427))
+    if len(rows)!=len(expected):return None
+    for (text,x,y),(label,u,t) in zip(rows,expected):
+        if text.replace('，',',').rstrip('？?')!=label or abs(x-u)>12 or abs(y-t)>9:return None
+    return (754,427)
+
+def weekly_exit(v,img):
+    """Only after a completed, explicitly rewardless run."""
+    options=v.words(img,18,567,236,690,.7,2.5)
+    if [s for s,x,y in options]==['继续','退出战斗']:
+        _,x,y=options[-1]
+        title=v.words(img,16,20,237,110,.7,2.5)
+        if abs(x-127)<10 and abs(y-657)<8 and [s for s,x,y in title]==['暂停中']:
+            return (127,657)
+    rows=v.words(img,390,238,902,466,.7,2.5)
+    if [s.rstrip('？?').replace('，',',') for s,x,y in rows]==[
+            '战斗暂停中','将退出当前历练,是否确认','返回战斗','退出战斗']:
+        _,x,y=rows[-1]
+        if abs(x-754)<10 and abs(y-426)<8:return (754,426)
+
+def weekly_returned_to_detail(v,img,name):
+    # The fade after leaving can obscure the standard Start template.
+    title=detail_title(v,img)
+    if not title or title[0]!=name:return False
+    quota=v.words(img,12,60,225,97,.72,3)
+    if not any(s.replace('：',':')=='本周可收取奖励次数:0/3' for s,_,_ in quota):return False
+    return any(s=='进入历练' and abs(x-1112)<15 and abs(y-659)<9
+               for s,x,y in v.words(img,970,620,1220,690,.8,2.5))
 
 def weekly_start(v,img):
     # Only the existing party, never the adjacent quick team button.

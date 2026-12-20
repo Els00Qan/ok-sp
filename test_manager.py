@@ -78,6 +78,7 @@ class ManagerTests(unittest.TestCase):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
               patch('app.locate',return_value=0),patch('app.read_only',return_value=False),
               patch.object(ui.pyappify,'open_updater') as updater,
+              patch.object(ui,'PackageSettings') as settings,
               patch.object(ui.pyappify,'show_pyappify',return_value=123) as launcher,
               patch.object(ui.pyappify,'can_show_updater',return_value=True),
               patch.object(ui.pyappify,'is_package_install',return_value=True)):
@@ -88,15 +89,23 @@ class ManagerTests(unittest.TestCase):
                         p.updates.job=object()
                         p.manage_version.click()
                         updater.assert_not_called()
+                        settings.assert_not_called()
                         launcher.assert_not_called()
                         p.updates.job=None
                         p.manage_version.click()
-                        (launcher if managed else updater).assert_called_once_with()
-                        (updater if managed else launcher).assert_not_called()
+                        updater.assert_not_called()
+                        if managed:
+                            launcher.assert_called_once_with()
+                            settings.assert_not_called()
+                        else:
+                            launcher.assert_not_called()
+                            settings.assert_called_once_with(p)
+                            settings.return_value.exec.assert_called_once_with()
                     finally:
                         p.updates.job=None
                         p.close()
                         launcher.reset_mock()
+                        settings.reset_mock()
                         updater.reset_mock()
 
     def test_preferences_and_tasks(self):

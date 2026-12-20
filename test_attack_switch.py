@@ -1,0 +1,184 @@
+"""Mock-only regressions for BasicAttack foreground/background handoff."""
+import unittest
+from unittest import mock
+
+import actions
+
+
+class AttackSwitchTests(unittest.TestCase):
+    H = 0x1111
+    OTHER = 0x2222
+    OWNER = (12,123)
+
+    def setUp(self):
+        self.window_open = True
+        self.now = [100.0]
+        self.patches = [
+            mock.patch.object(actions, 'u', mock.MagicMock()),
+            mock.patch.object(actions, 'w', mock.MagicMock()),
+            mock.patch.object(actions, 'send'),
+            mock.patch.object(actions, 'down', return_value=False),
+            mock.patch.object(actions, 'is_game', return_value=True),
+            mock.patch.object(actions, 'same_target', side_effect=self._same_target),
+            mock.patch.object(actions, 'physical_shape', return_value=(720, 1280)),
+            mock.patch.object(actions, 'background_combat', return_value=True),
+            mock.patch.object(actions.win32process, 'GetWindowThreadProcessId',
+                              side_effect=lambda h: self.OWNER if h == self.H else (22,999)),
+            mock.patch.object(actions.time, 'monotonic',
+                              side_effect=lambda: self.now[0]),
+            mock.patch.object(actions.time, 'sleep', return_value=None),
+        ]
+        for patcher in self.patches:
+            self.addCleanup(patcher.stop)
+            patcher.start()
+        self.w = actions.w
+        self.w.GetForegroundWindow.return_value = self.OTHER
+        self.w.IsWindow.return_value = True
+        self.w.IsIconic.return_value = False
+        self.w.GetClientRect.return_value = (0, 0, 1280, 720)
+        self.shape = object()
+        self.cfg = dict(auto_combat=True, background=True, combat_background=True)
+        self.ctx = {}
+
+    def _same_target(self, h, owner):
+        return self.window_open and h == self.H and owner == self.OWNER
+
+    def allowed(self):
+        return True
+
+    def update(self, attack, bg=True, allowed=None):
+        return attack.update(self.H, bg, allowed or self.allowed, self.shape, self.cfg)
+
+    def start_background_hold(self, attack):
+        self.assertFalse(self.update(attack))
+        self.assertTrue(self.update(attack))
+        self.assertIsNotNone(attack.posted)
+
+    def messages(self, msg):
+        return [c for c in self.w.PostMessage.call_args_list if c.args[1] == msg]
+
+    def test_background_switch_uses_window_messages_only(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONDOWN)), 1)
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONUP)), 1)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)), 1)
+        self.assertIsNone(attack.held)
+        actions.send.assert_not_called()
+        actions.u.SendInput.assert_not_called()
+        self.w.SetForegroundWindow.assert_not_called()
+        self.w.SetFocus.assert_not_called()
+
+    def test_refresh_only_fresh_background_frames_and_is_bounded(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)), 1)
+
+        # Same timestamp and HUD-loss sustain frames are not fresh confirmations.
+        self.assertTrue(self.update(attack))
+        self.now[0] = 100.5
+        self.assertTrue(attack.sustain(self.H, True, self.allowed,
+                                       self.shape, self.cfg))
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)), 1)
+
+        for _ in range(10):
+            self.now[0] += 1.0
+            self.assertTrue(self.update(attack))
+
+        downs = self.messages(actions.wc.WM_LBUTTONDOWN)
+        self.assertEqual(len(downs), 1 + actions.BACKGROUND_REFRESH_LIMIT)
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONDOWN)), 1)
+        self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONUP)), 1)
+
+    def test_refresh_never_posts_to_a_suspicious_target(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+        before = self.w.PostMessage.call_count
+
+        self.window_open = False
+        self.w.IsWindow.return_value = False
+        self.now[0] += 1.0
+        self.assertFalse(self.update(attack))
+
+        self.assertEqual(self.w.PostMessage.call_count, before)
+        self.assertIsNone(attack.posted)
+        self.assertFalse(attack.refreshes)
+
+    def test_state_pair_per_hold_and_cancel_during_settle(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+        self.now[0] += .5
+        self.assertTrue(self.update(attack))
+        attack.release()
+        attack.release()
+        msg = actions.wc.WM_ACTIVATEAPP
+        self.assertEqual(self.messages(msg), [mock.call(self.H,msg,x,22) for x in (1,0)])
+        self.assertEqual(self.w.PostMessage.call_args_list[-2].args[1],actions.wc.WM_LBUTTONUP)
+        self.w.PostMessage.reset_mock()
+        actions.time.sleep.side_effect=lambda _: setattr(self.w.IsIconic,'return_value',True)
+        self.assertFalse(self.update(attack))
+        self.assertFalse(self.update(attack))
+        self.assertEqual(self.w.PostMessage.call_args_list,[mock.call(self.H,msg,x,22) for x in (1,0)])
+
+    def test_alt_tab_round_trip_reacquires_on_live_frame_without_relocking(self):
+        attack=actions.BasicAttack()
+        self.w.GetForegroundWindow.return_value=self.w.WindowFromPoint.return_value=self.H
+        self.assertFalse(self.update(attack,False))
+        self.assertTrue(self.update(attack,False))
+        self.w.GetForegroundWindow.return_value=self.OTHER
+        attack.watch()
+        self.now[0]+=.1
+        self.assertFalse(attack.sustain(self.H,True,self.allowed,self.shape,self.cfg))
+        self.assertTrue(self.update(attack))
+        self.w.GetForegroundWindow.return_value=self.H
+        self.now[0]+=.1
+        self.assertTrue(self.update(attack,False))
+        self.assertEqual([c.args[1:] for c in self.w.PostMessage.call_args_list],
+                         [(actions.wc.WM_ACTIVATEAPP,1,22),
+                          (actions.wc.WM_LBUTTONDOWN,1,360<<16|640),
+                          (actions.wc.WM_LBUTTONUP,0,360<<16|640)])
+        self.assertEqual(actions.send.call_args_list,[mock.call('lock_on',False),mock.call('lock_on',True),
+                         mock.call('attack',False),mock.call('attack',True),mock.call('attack',False)])
+        self.w.SetForegroundWindow.assert_not_called()
+        self.w.SetFocus.assert_not_called()
+
+    def test_minimize_releases_background_hold_immediately(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+        self.w.IsIconic.return_value = True
+
+        attack.watch()
+
+        self.assertIsNone(attack.posted)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONUP)), 1)
+        self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)), 1)
+        actions.u.SendInput.assert_not_called()
+
+    def test_close_releases_state_without_messaging_dead_window(self):
+        attack = actions.BasicAttack()
+        self.start_background_hold(attack)
+        before = self.w.PostMessage.call_count
+        self.window_open = False
+        self.w.IsWindow.return_value = False
+
+        attack.watch()
+
+        self.assertIsNone(attack.posted)
+        self.assertEqual(self.w.PostMessage.call_count, before)
+        self.assertFalse(attack.hits)
+
+    def test_foreground_hold_releases_on_background_switch(self):
+        attack = actions.BasicAttack()
+        attack.held = (self.H, self.OWNER, 1280, 720)
+        attack.last = self.now[0]
+        self.w.GetForegroundWindow.return_value = self.OTHER
+
+        attack.watch()
+
+        self.assertIsNone(attack.held)
+        actions.send.assert_called_once_with('attack', True)
+
+
+if __name__ == '__main__':
+    unittest.main()

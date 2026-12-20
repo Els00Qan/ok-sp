@@ -41,6 +41,78 @@ class UpdatesTest(unittest.TestCase):
         self.u.dialog.setAttribute(Qt.WA_DontShowOnScreen)
         self.addCleanup(self.u.shutdown)
 
+    def test_package_preferences_preserve_blank_and_only_clear_explicitly(self):
+        info=dict(sources=['mirrorchyan','github'],selected='github',chosen=True,has_mirrorchyan_cdk=True)
+        with (patch('pyappify.package_update.get_update_sources',return_value=info),
+              patch('pyappify.package_update.set_update_source') as source,
+              patch('pyappify.package_update.set_mirrorchyan_cdk') as key):
+            dialog=ui.PackageSettings(self.panel)
+            self.assertEqual(dialog.source.currentData(),'github')
+            self.assertEqual(dialog.key.echoMode(),ui.QLineEdit.Password)
+            dialog.accept()
+            key.assert_not_called()
+            source.assert_not_called()
+            dialog=ui.PackageSettings(self.panel)
+            dialog.source.setCurrentIndex(1)
+            dialog.key.setText(" example ")
+            dialog.accept()
+            key.assert_called_once_with('example')
+            source.assert_called_once_with('mirrorchyan')
+            self.assertFalse(dialog.key.text())
+            dialog=ui.PackageSettings(self.panel)
+            dialog.clear_key.setChecked(True)
+            dialog.accept()
+            key.assert_called_with('')
+
+    def test_package_offer_routes_to_local_manager(self):
+        self.u.offered={'version':'v0.3.0'}
+        with (patch.object(self.u,'ready',return_value=True),
+              patch.object(ui.pyappify,'is_package_install',return_value=True),
+              patch('pyappify.updates.uses_launcher',return_value=False),
+              patch.object(ui.pyappify,'open_updater') as git,
+              patch.object(ui,'PackageSettings') as settings,
+              patch.object(ui,'QMessageBox') as box):
+            install,manager,later=object(),object(),object()
+            box.return_value.addButton.side_effect=[install,manager,later]
+            box.return_value.clickedButton.return_value=manager
+            self.u.offer()
+            settings.assert_called_once_with(self.panel)
+            git.assert_not_called()
+            self.assertIsNone(self.u.job)
+
+    def test_mirror_failure_only_uses_github_if_selected(self):
+        for choice in ('cancel','edit','github'):
+            with (self.subTest(choice=choice),patch.object(ui,'QMessageBox') as box,
+                  patch.object(self.u,'manage_versions',return_value=False) as edit,
+                  patch.object(self.u,'download') as download):
+                box.return_value.addButton.side_effect=['edit','github','cancel']
+                box.return_value.clickedButton.return_value=choice
+                self.u.mirror_problem('CD-KEY 无效（7002）','v0.2.11')
+                self.assertIn('7002',self.panel.update_status.text())
+                self.assertEqual(edit.called,choice=='edit')
+                if choice=='github':
+                    download.assert_called_once_with('v0.2.11',source='github')
+                else:
+                    download.assert_not_called()
+
+    def test_background_check_does_not_popup(self):
+        with (patch.object(ui.update_sources,'versions',side_effect=ui.update_sources.MirrorUnavailable('超时')),
+              patch.object(ui,'QMessageBox') as box):
+            self.u.startup()
+            self.assertTrue(spin(lambda:self.u.check_job is None))
+            box.assert_not_called()
+            self.assertIn('超时',self.panel.update_status.text())
+
+    def test_download_reaches_mirror_error_dialog_and_resets_job(self):
+        with (patch.object(ui.update_sources,'download',side_effect=ui.update_sources.MirrorUnavailable('7002')),
+              patch.object(self.u,'mirror_problem') as problem):
+            self.u.download('v0.2.11')
+            self.assertTrue(spin(lambda:self.u.job is None))
+            self.assertEqual(str(problem.call_args.args[0]),'7002')
+            self.assertEqual(problem.call_args.args[1],'v0.2.11')
+            self.assertTrue(self.panel.update_button.isEnabled())
+            self.assertIsNone(self.u.stage)
+
     def test_newest_ignores_current_and_older(self):
         entries = [{"version": "v0.1.9"}, {"version": "v0.2.0"}, {"version": "v0.1.3"}, {"version": "v0.1.0"}]
         self.assertEqual(ui.newest(entries), {"version": "v0.2.0"})

@@ -3,17 +3,20 @@ from pathlib import Path
 import re
 from PySide6.QtCore import Qt,QUrl,QSize
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QLabel,QVBoxLayout,QGridLayout,QMessageBox
+from PySide6.QtWidgets import QLabel,QVBoxLayout,QGridLayout,QMessageBox,QHBoxLayout
+from qfluentwidgets import CheckBox
+import pyappify
 from qfluentwidgets import ComboBox,FluentIcon as Icon
 from panel_kit import Button,Glyph,label,caption,layout,scroll,surface,rule
-from update_ui import MIRROR_URL
+from update_ui import MIRROR_URL,notes_text
 
 ROOT=Path(__file__).resolve().parent
 PROJECTS=(
     ('ok-script','窗口采集','ok-oldking/ok-script'),
     ('sp-auto-coffee','咖啡工坊','Qian0318/sp-auto-coffee'),
     ('OK-WW','任务与界面参考','ok-oldking/ok-wuthering-waves'),
-    ('OK-NTE','设置与交互参考','ok-oldking/ok-nte'),
+    ('OK-AP','任务调度参考','longer-sausage/ok-ap'),
+    ('OK-NTE','设置与交互参考','BnanZ0/ok-nte'),
 )
 
 
@@ -36,7 +39,7 @@ def build_about(p,edition,version=None,releases=None):
     area=scroll()
     p.pages['about']=area
     p.content.addWidget(area)
-    body=layout(area.widget(),margins=(24,22,24,26),gap=12)
+    body=layout(area.widget(),margins=(28,20,28,30),gap=12)
     body.setAlignment(Qt.AlignTop)
 
     def open_link(target):
@@ -50,7 +53,7 @@ def build_about(p,edition,version=None,releases=None):
         return btn
 
     def heading(title):
-        body.addSpacing(5)
+        body.addSpacing(15)
         body.addWidget(label(title,17,True))
 
     def box(horizontal=False):
@@ -68,32 +71,36 @@ def build_about(p,edition,version=None,releases=None):
     brand.setSpacing(5)
     brand.addWidget(label('OK-SP',21,True))
     brand.addWidget(label((version+'  ·  ' if version else '白银之城  ·  ')+edition,13,ink='dim'))
-    header.addLayout(brand,1)
+    header.addLayout(brand)
+    header.addSpacing(14)
     if releases:
         repo=releases.removesuffix('/releases')
         header.addWidget(link('GitHub',Icon.GITHUB,repo))
         header.addWidget(link('反馈问题',Icon.FEEDBACK,repo+'/issues/new'))
+        header.addWidget(link('常见问题',Icon.HELP,repo+'/blob/main/docs/zh-CN/faq.md'))
     header.addWidget(link('使用说明',Icon.DOCUMENT,ROOT/'使用说明.md'))
+    header.addStretch()
 
     if version:
         heading('应用更新')
-        controls=box(True)
-        controls.addWidget(label('当前版本',14,True))
-        controls.addWidget(label(version,13,ink='chip'))
-        p.update_status=caption('可手动检查正式版更新。')
-        controls.addWidget(p.update_status,1)
-        p.update_button=Button('secondary','检查更新',Icon.SYNC,lambda:p.updates.check(),34)
-        controls.addWidget(p.update_button)
-
-        heading('更新记录')
         details=box()
-        from PySide6.QtWidgets import QHBoxLayout
         tools=QHBoxLayout()
+        tools.setSpacing(10)
         details.addLayout(tools)
+        tools.addWidget(caption('版本'))
         p.history=ComboBox()
-        p.history.setAccessibleName('查看版本记录')
-        p.history.setToolTip('仅切换更新说明，不安装或回退版本')
-        p.history.setFixedWidth(151)
+        p.history.setAccessibleName('选择版本并查看说明')
+        p.history.setFixedWidth(146)
+        tools.addWidget(p.history)
+        p.update_status=caption('可手动检查正式版更新。')
+        tools.addWidget(p.update_status,1)
+        p.preview_updates=CheckBox('检查测试版本')
+        p.preview_updates.setToolTip('仅影响本次手动检查，启动时仍只检查正式版')
+        tools.addWidget(p.preview_updates)
+        p.update_button=Button('secondary','检查更新',Icon.SYNC,lambda:p.updates.check(),34)
+        tools.addWidget(p.update_button)
+        p.install_choice=Button('go','当前版本',Icon.DOWNLOAD,lambda:p.updates.select_version(),34)
+        tools.addWidget(p.install_choice)
         entries=notes_by_version(ROOT/'CHANGELOG.md')
         if version=='开发版':
             entries[version]=['当前从源码运行。请在下拉列表中选择要查看的版本。']
@@ -102,23 +109,44 @@ def build_about(p,edition,version=None,releases=None):
             # latest local notes instead of an empty “未找到本地更新说明” page.
             latest=next(iter(entries))
             entries[version]=[f'当前源码版本 {version} 还没打版本 tag，以下为最新 {latest} 的更新说明：']+entries[latest]
-        for tag in dict.fromkeys([version,*entries]):
-            p.history.addItem(tag+('  ·  当前' if tag==version else ''),userData=tag)
-        tools.addWidget(p.history)
-        tools.addStretch()
-        tools.addWidget(link('发布页',Icon.LINK,releases))
-        tools.addWidget(link('Mirror酱下载',Icon.LINK,MIRROR_URL))
-        rule(details)
         p.history_text=label('',13,wrap=True)
         p.history_text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         p.history_text.setAttribute(Qt.WA_TransparentForMouseEvents,False)
         details.addWidget(p.history_text)
-        details.addWidget(caption('GitHub 下载困难？新用户可前往 Mirror酱高速下载（需要 Mirror酱 CDK）。'))
+        footer=QHBoxLayout()
+        footer.addWidget(caption('可查看历史版本说明。Mirror酱高速下载需要 CDK。'),1)
+        footer.addWidget(link('发布页',Icon.LINK,releases))
+        footer.addWidget(link('Mirror酱下载',Icon.LINK,MIRROR_URL))
+        details.addLayout(footer)
+
         def show_notes(*_):
-            notes=entries.get(p.history.currentData(),[])
-            p.history_text.setText('\n'.join('•  '+s for s in notes) or '未找到本地更新说明，可前往发布页查看。')
+            tag=p.history.currentData()
+            updater=getattr(p,'updates',None)
+            remote=updater.available.get(tag) if updater else None
+            body_text=notes_text(remote) if remote else ''
+            p.history_text.setText(body_text or '\n'.join('•  '+s for s in entries.get(tag,[]))
+                                   or '暂无本地说明，可前往发布页查看。')
+            allowed=bool(updater and updater.can_select(tag))
+            p.install_choice.setText('当前版本' if tag==version else '下载更新' if allowed else '仅查看')
+            p.install_choice.setEnabled(allowed)
+
+        def refresh_versions(tags=(),selected=None):
+            p.history.blockSignals(True)
+            p.history.clear()
+            for tag in dict.fromkeys([version,*tags,*entries]):
+                p.history.addItem(tag,userData=tag)
+            p.history.setCurrentIndex(max(0,p.history.findData(selected or version)))
+            p.history.blockSignals(False)
+            show_notes()
+        p.refresh_versions=refresh_versions
         p.history.currentIndexChanged.connect(show_notes)
-        show_notes()
+        refresh_versions()
+        previous=getattr(pyappify,'app_starting_version',None)
+        if previous and previous!=version and pyappify.is_greater_version(version,previous):
+            heading(f'更新成功  {previous} → {version}')
+            changes=box()
+            notes=pyappify.get_update_notes() or entries.get(version,[])
+            changes.addWidget(label('\n'.join(notes) or '已切换到当前版本。',13,wrap=True))
     else:
         heading('本地版本')
         info=box()
@@ -126,9 +154,10 @@ def build_about(p,edition,version=None,releases=None):
 
     heading('免责声明')
     warning=box()
-    warning.addWidget(label('OK-SP 是独立维护的第三方工具，与《白银之城》官方无关。',14,True,wrap=True))
-    warning.addWidget(label('游戏内《公平运营声明》禁止使用第三方辅助工具、自动挂机和模拟操作。前台和后台运行均有账号受限或封禁风险。',14,True,ink='danger',wrap=True))
-    warning.addWidget(caption('画面识别出错可能造成误操作或意外消耗游戏资源。按 F8 可停止任务。'))
+    for line in ('OK-SP 免费开源，独立维护，与《白银之城》官方无关。',
+                 '游戏禁止第三方辅助、自动挂机和模拟操作，前台和后台运行均有账号受限或封禁风险。',
+                 '画面识别错误可能导致误操作或消耗游戏资源。按 F8 可随时停止任务。'):
+        warning.addWidget(label(line,13,True,ink='danger',wrap=True))
 
     heading('相关项目')
     grid=QGridLayout()
@@ -136,18 +165,18 @@ def build_about(p,edition,version=None,releases=None):
     body.addLayout(grid)
     for i,(title,hint,slug) in enumerate(PROJECTS):
         url='https://github.com/'+slug
-        item=Button('task',height=66)
-        item.setObjectName('inset')
-        item.setAccessibleName('打开 '+title+' 项目页')
-        item.setToolTip(url)
-        item.clicked.connect(lambda checked=False,target=url:open_link(target))
-        row=layout(item,True,(15,0,15,0),12)
-        row.addWidget(Glyph(Icon.GITHUB,'dim',18))
+        item=surface('inset')
+        row=layout(item,True,(16,12,10,12),6)
         text=QVBoxLayout()
-        text.setSpacing(2)
-        text.setAlignment(Qt.AlignVCenter)
+        text.setSpacing(3)
         text.addWidget(label(title,14,True))
-        text.addWidget(label(hint,12,ink='dim'))
+        text.addWidget(label(url.removeprefix('https://'),12,ink='dim',elide=True))
         row.addLayout(text,1)
-        row.addWidget(Glyph(Icon.LINK,'dim',14))
+        for icon,desc,target in [(Icon.GITHUB,'源码',url),(Icon.DOWNLOAD,'发布页',url+'/releases')]:
+            if icon==Icon.DOWNLOAD and title in ('ok-script','sp-auto-coffee'):continue
+            b=link('',icon,target)
+            b.setFixedWidth(42)
+            b.setAccessibleName(title+' '+desc)
+            b.setToolTip(hint+' · '+desc)
+            row.addWidget(b)
         grid.addWidget(item,i//2,i%2)

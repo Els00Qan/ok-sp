@@ -111,28 +111,11 @@ def build_settings(p,cfg):
     close_launcher=saved('close_launcher_after_start','启动后关闭启动器')
     if managed:
         field(box,'启动后关闭启动器','OK-SP 主窗口打开后，自动关闭本次启动它的 PyAppify 启动器。',close_launcher)
-    package=not managed and pyappify.is_package_install() and pyappify.can_show_updater()
-    def manage():
-        u=p.updates
-        if not (managed or package):
-            p.switchTo(p.pages['about'])
-            return
-        if u.busy() or u.check_job or u.job or u.stage or u.installing:
-            p.note('请等当前任务或更新结束后再打开版本管理。')
-            return
-        try:
-            if managed:
-                if not pyappify.show_pyappify():
-                    raise RuntimeError('未能打开 PyAppify 启动器。')
-            else:
-                pyappify.open_updater()
-        except (OSError,RuntimeError) as exc:
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.warning(p,'版本管理',str(exc))
-    title='打开启动器' if managed else '打开更新管理器' if package else '查看版本'
+    package=not managed and pyappify.is_package_install()
+    title='打开启动器' if managed else '更新设置' if package else '查看版本'
     hint='在 PyAppify 中管理版本和启动选项。' if managed else (
-        '在 PyAppify 中设置 Mirror 酱 CD-KEY 或通过 GitHub 更新。' if package else '查看版本记录和发布页。')
-    p.manage_version=control(Icon.SYNC,title,manage)
+        '设置下载来源和 Mirror 酱 CD-KEY，在「关于」页选择版本。' if package else '查看版本记录和发布页。')
+    p.manage_version=control(Icon.SYNC,title,lambda:p.updates.manage_versions())
     field(box,'版本管理',hint,p.manage_version)
 
     from launcher_ui import choose_launcher,show_path

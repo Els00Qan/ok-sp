@@ -55,7 +55,7 @@ def defense_prompt(img):
     return matches[0] if len(matches)==1 else ('',())
 
 
-def active(img):
+def active(img,*,allow_hotel=False):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
     guard,dash,e,q,hp,task=hud_scores(gray)
     # The simplified HUD dims skills while the preset combo is playing.
@@ -64,6 +64,11 @@ def active(img):
         if label>.70 and (min(guard,dash)>.46 or
                 cv2.matchTemplate(gray[140:215,:235],SIMPLE_TRAINING,cv2.TM_CCOEFF_NORMED).max()>.68):
             return True
+    if allow_hotel and hp>.80 and min(guard,dash)>.40 and max(guard,dash)>.46:
+        # Dimmed key legends after a focus change are weak evidence by
+        # themselves. Require the hotel timer, exit icon and enemy objective.
+        from hotel import timed_battle
+        if timed_battle(gray):return True
     if not ((guard>.60 and dash>.55) or (guard>.46 and dash>.72 and task>.64)):
         return False
     if sum([e>.58,q>.56,hp>.70,task>.62])>=2:return True
@@ -161,9 +166,9 @@ class Guard:
             return 'guard',xy
         return '',()
 
-    def observe(self,img,now,delay_ms=200,*,prompts_only=False):
+    def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False):
         """Return status, point and a one-shot action. Never sleep on a pending dodge."""
-        if not active(img):
+        if not active(img,allow_hotel=allow_hotel):
             # A single obscured HUD frame must not re-arm a held prompt.
             self.pending=None
             self.previous=None

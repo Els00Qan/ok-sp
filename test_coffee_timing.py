@@ -88,7 +88,9 @@ class CoffeeTiming(TestCase):
             b.click(goal,retry_check=guard)
             guard.assert_called_once_with()
             self.assertEqual([c.args[0] for c in move.call_args_list],[goal,old])
-            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[6,512,513,514])
+            # An activation message can bring the game to the foreground.
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                             [actions.wc.WM_MOUSEMOVE,actions.wc.WM_LBUTTONDOWN,actions.wc.WM_LBUTTONUP])
             self.assertEqual([c.args[0] for c in sleep.call_args_list[-3:]],
                              [actions.COFFEE_SETTLE,actions.COFFEE_PRESS,actions.COFFEE_SETTLE])
             self.assertFalse(b.cursor_sync)

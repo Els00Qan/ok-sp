@@ -244,17 +244,38 @@ class WindowGDI:
     def close(self):
         self.ctx.close()
 
-def is_game(h):
+_binding=None
+
+def bind_game(identity):
+    global _binding
+    _binding=identity
+
+def binding():
+    return _binding
+
+def game_identity(h):
     try:
         if (not w.IsWindowVisible(h) or w.IsIconic(h) or w.GetClassName(h) != "UnrealWindow"
                 or w.GetWindowText(h).strip() != "SilverPalace"):
-            return False
+            return None
         pid = win32process.GetWindowThreadProcessId(h)[1]
-        return psutil.Process(pid).name().lower() == "silverpalaceclient-win64-shipping.exe"
+        process=psutil.Process(pid)
+        if process.name().lower()=="silverpalaceclient-win64-shipping.exe":
+            return h,pid,process.create_time()
     except (psutil.Error, w.error):
-        return False
+        return None
+
+def is_game(h):
+    identity=game_identity(h)
+    return identity is not None and (_binding is None or identity==_binding)
+
+def game_windows():
+    handles=[]
+    w.EnumWindows(lambda h,_:handles.append(h),None)
+    return [(h,identity) for h in handles if (identity:=game_identity(h))]
 
 def locate():
+    if _binding is not None:return _binding[0] if is_game(_binding[0]) else 0
     hits = []
     w.EnumWindows(lambda h, _: hits.append(h) if is_game(h) else None, None)
     return hits[0] if len(hits) == 1 else 0

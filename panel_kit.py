@@ -29,6 +29,9 @@ def stylesheet(c):
     #panel, #inset {background:%(panel)s; border:1px solid %(edge)s; border-radius:11px}
     #inset {background:%(inset)s; border-radius:9px}
     #divider {background:%(edge)s}
+    QLineEdit[automation="true"], QDateTimeEdit[automation="true"] {
+        background:%(chip)s; color:%(ink)s; border:1px solid %(edge)s;
+        border-radius:6px; padding:4px 8px; min-height:22px}
     #clear, #scroll, #scroll > QWidget > QWidget {background:transparent; border:none}
     QLabel[ink] {color:%(ink)s; background:transparent; border:none}
     QLabel[ink="danger"] {color:%(danger)s}
@@ -222,9 +225,10 @@ class Shell(FramelessWindow):
         self.links = {}
         self.sections = []
         self.collapsed = False
-        self.setMinimumSize(900, 620)
         screen = self.screen().availableGeometry()
-        self.resize(min(1220, screen.width()-36), min(945, screen.height()-48))
+        self.setMinimumSize(min(900,screen.width()),min(620,screen.height()))
+        from window_placement import initial_rect
+        self.setGeometry(initial_rect(screen))
         self.setObjectName('shell')
         self.setAttribute(Qt.WA_StyledBackground)
         title = self.titleBar
@@ -337,6 +341,10 @@ class Shell(FramelessWindow):
         self.fold_button=self.add_link('fold','收起',Icon.LAYOUT,self.fold,footer=True)
         self.fit_sidebar()
         self.switchTo(self.pages['tasks'])
+        import sys
+        if hasattr(self,'cfgpath') and not {'--self-test','--test'}.intersection(sys.argv):
+            from window_placement import WindowPlacement
+            self.placement=WindowPlacement(self)
 
     def open_task(self, key):
         # Only focus the existing editor. The play button remains a separate action.
@@ -346,6 +354,9 @@ class Shell(FramelessWindow):
 
     def switchTo(self, page):
         self.content.setCurrentWidget(page)
+        if hasattr(self,'suite'):
+            if page is self.pages['scripts']:self.suite.tools.refresh_logs()
+            if page is self.pages['diagnostics']:self.suite.tools.refresh_diagnostics()
         for key, btn in self.links.items():
             on = self.pages[key] is page
             btn.setChecked(on)
@@ -356,6 +367,7 @@ class Shell(FramelessWindow):
     def fold(self):
         self.collapsed = not self.collapsed
         self.fit_sidebar()
+        if hasattr(self,'placement'):self.placement.timer.start(450)
 
     def fit_sidebar(self):
         compact = self.width() < 1090
