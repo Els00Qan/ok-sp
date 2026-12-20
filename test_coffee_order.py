@@ -3,11 +3,75 @@ from dataclasses import replace
 from unittest import TestCase
 from unittest.mock import Mock,call,patch
 
+import cv2
 import numpy as np
 
 from affairs import CafeAnalyzer,CafeBot,core
-from coffee import CONFIG
+from coffee import Bridge,CONFIG
 from screen import CaptureUnavailable,StaleFrame
+from viewport import Viewport,client_point
+
+
+class CoffeeTallPanel(TestCase):
+    def setUp(self):
+        from test_coffee_entry import scene
+        cfg=core.load_config(CONFIG)
+        self.step=cfg.steps[1]
+        self.an=CafeAnalyzer(cfg)
+        self.rects=[self.an.marker_rect(c) for c in self.step.candidates]
+        image=np.full((800,1280,3),35,np.uint8)
+        image[:720]=cv2.cvtColor(scene('base','syrup'),cv2.COLOR_GRAY2BGR)
+        image[:65]=35
+        # The usual HUD conversion samples this white label as a lit 雪顶 ring.
+        image[525:542,955:1044]=215
+        self.image=image
+        self.light(4)
+        with patch('coffee.Capture'),patch('coffee.win32process.GetWindowThreadProcessId',return_value=(1,2)):
+            b=self.bridge=Bridge(1,cfg,Mock(),True,Mock())
+        b.cam.grab.return_value=image
+        b.check=Mock(return_value=True)
+        b._input=Mock()
+        b.coffee_click=True
+        b.next_preview=float('inf')
+
+    def light(self,index):
+        r=self.rects[index]
+        centre=(round((r.x+r.w/2)*1280/2730),round((r.y+r.h/2)*720/1536))
+        cv2.circle(self.image,centre,8,(210,235,254),3)
+
+    def test_syrup_and_real_extra_selection_agree_in_full_and_fast_reads(self):
+        b=self.bridge
+        for expected in ({4},{4,6}):
+            if 6 in expected:self.light(6)
+            gray=cv2.cvtColor(b.grab(),cv2.COLOR_BGR2GRAY)
+            states=self.an._marker_states(gray,self.step)
+            self.assertEqual({i for i,on in enumerate(states) if on},expected)
+            crops=b.grab_regions(self.rects)
+            self.assertEqual(tuple(self.an.marker_lit(cv2.cvtColor(c,cv2.COLOR_BGR2GRAY))
+                                   for c in crops),states)
+
+    def test_click_mapping_and_reset_after_leaving_panel(self):
+        b=self.bridge
+        b.grab()
+        self.assertTrue(b.coffee_panel)
+        for index in (4,6):
+            point=self.step.candidates[index].click
+            b.click(point)
+            x,y=client_point(b.dims,b._input.call_args.args[1])
+            self.assertAlmostEqual(y,point[1]*720/1536,delta=1)
+            self.assertAlmostEqual(x,point[0]*1280/2730,delta=1)
+        self.image[247:272,959:1005]=0
+        self.assertTrue(np.array_equal(b.raw(),b.dims.frame(self.image)))
+        self.assertFalse(b.coffee_panel)
+
+    def test_standard_and_letterboxed_layouts_keep_original_mapping(self):
+        b=self.bridge
+        standard=self.image[:720].copy()
+        for image in (standard,cv2.copyMakeBorder(standard,40,40,0,0,cv2.BORDER_CONSTANT)):
+            b.dims=None
+            b.cam.grab.return_value=image
+            self.assertTrue(np.array_equal(b.raw(),Viewport.detect(image).frame(image)))
+            self.assertFalse(b.coffee_panel)
 
 
 class CoffeeSelection(TestCase):
@@ -321,6 +385,21 @@ class CoffeeSelection(TestCase):
         frame[slot.y:slot.y+slot.h,slot.x:slot.x+slot.w]=(20,180,245)
         got=a._color_syrups(frame,step,())
         self.assertEqual([(m.slot_index,m.candidate.name) for m in got],[(1,'馥郁榛果')])
+
+    def test_small_cup_cannot_add_vanilla_to_hazelnut_and_snow(self):
+        a=CafeAnalyzer(self.cfg)
+        step=self.cfg.steps[1]
+        frame=np.zeros((1536,2730,3),np.uint8)
+        for i,colour in enumerate(((220,90,30),(20,180,245),(30,40,220)),3):
+            r=step.candidates[i].rect
+            frame[r.y:r.y+int(r.h*.72),r.x:r.x+r.w]=colour
+        cup=step.target_slots[0]
+        frame[cup.y:cup.y+cup.h,cup.x:cup.x+cup.w]=(220,90,30)
+        hazel=core.TargetMatch(1,4,step.candidates[4],84,20)
+        snow=core.TargetMatch(2,6,step.candidates[6],87,20)
+        self.assertEqual(a._color_syrups(frame,step,(hazel,snow)),(hazel,snow))
+        a.lookup.order=dict(confirmed=True,items={1:('小杯',.56,.2)})
+        self.assertEqual(a._color_syrups(frame,step,(snow,)),(snow,))
 
     def test_fire_bar_ignores_bottom_cap_and_detects_real_target_and_fill(self):
         cfg=self.cfg

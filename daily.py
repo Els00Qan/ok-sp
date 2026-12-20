@@ -23,7 +23,7 @@ START_PAGES={
     'estate_city':'城市地产','estate_list':'协助总览','estate_report':'协助报告','estate_team':'协助编队',
     'settings':'游戏设置','combat':'战斗设置','bag':'消耗品背包','map':'副本地图','detail':'历练详情',
     'party':'周本搭档','battle':'历练战斗','loot':'历练奖励点','weekly_loot':'周本奖励点',
-    'claim':'历练领取页','result':'历练结算','cafe_menu':'咖啡营业菜单','pin':'思维图钉传送提示',
+    'claim':'历练领取页','result':'历练结算','cafe_menu':'咖啡营业菜单','cafe_exit':'退出咖啡工坊','pin':'思维图钉传送提示',
 }
 IN_PROGRESS=('party','battle','loot','weekly_loot','claim')
 
@@ -37,6 +37,7 @@ def start_stage(img,reader,plan):
         if dv.prompt(img,'take') or (state=='world' and dv.marker(img)):return 'loot'
         if not state and plan.group=='重案回顾' and dv.weekly_start(reader,img):return 'party'
     if not state and service_screen(dv.gray(img)) in ('daily','peak'):return 'cafe_menu'
+    if not state and dv.cafe_exit_dialog(reader,img):return 'cafe_exit'
     if state in ('','map') and plan.budget and dv.pin_dialog(reader,img):return 'pin'
     if state=='map':
         return state if plan.budget and dv.travel(reader,img,plan) else ''
@@ -277,21 +278,13 @@ class Route:
             return s if s in names else None
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
-    def send(self,move,point=(),delay=.56,*,foreground=False):
+    def send(self,move,point=(),delay=.56):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
-        if foreground and not self.valid(False):raise RuntimeError('历练 · 游戏已离开前台，已取消鼠标点击')
-        if (not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
-                and move in ('turn_left','turn_right','walk','near','click','F')):
-            # Camera and movement messages are ignored while the game is in the
-            # background. Reclaim the game window before navigating; otherwise
-            # a turn loop can spin without changing the HUD marker position.
-            if not focus(self.h):
-                try:w.SwitchToThisWindow(self.h,True)
-                except Exception:pass
-            if w.GetForegroundWindow()==self.h:self.wait(.10)
-        bg=not foreground and self.plan.background and w.GetForegroundWindow()!=self.h
+        bg=w.GetForegroundWindow()!=self.h
+        if bg and not self.plan.background:
+            raise RuntimeError('仅前台输入 · 游戏已切至后台，已取消本次操作')
         cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
-                 cursor_sync=self.plan.cursor_sync)
+                 cursor_sync=self.plan.cursor_sync,allow_covered_input=self.plan.background)
         dispatch=background_input if bg else perform
         if clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
             if move in ('turn_left','turn_right','walk','near'):
@@ -354,23 +347,14 @@ class Route:
             self.page(target)
 
     def open_training(self):
-        # UE may ignore the tab's PostMessage click. Keep the game and
-        # cursor in place for the subsequent category and dungeon clicks.
         if not self.valid():raise RuntimeError('历练 · 游戏窗口已变化')
-        if w.GetForegroundWindow()!=self.h:
-            self.note('历练 · 切到游戏窗口，准备操作鼠标')
-            focus(self.h)
-            self.wait(.30)
-            if not self.valid(False):
-                self.note('历练 · 等待游戏窗口切到前台')
-                self.wait_focus(False)
         def read(img):
-            if self.valid(False):return dv.training_tab(self.reader,img)
+            if self.valid():return dv.training_tab(self.reader,img)
         point=self.stable(read,'历练 · 未确认顶部「历练」标签或副本列表')
         for attempt in range(2):
             if not point:break
             self.note('历练 · '+('再次点击' if attempt else '点击')+'顶部「历练」')
-            self.send('click',point,1.35,foreground=True)
+            self.send('click',point,1.35)
             after=self.stable(read,'历练 · 点击后未确认副本列表，请检查游戏画面')
             if after and max(abs(a-b) for a,b in zip(point,after))>5:
                 raise RuntimeError('历练 · 标签位置变化，已停止重复点击')
@@ -547,7 +531,9 @@ class Route:
                 self.note('城中漫游 · 精力未满 150，峰值营业限一局、10 点空闲行程')
                 if not self.valid():raise RuntimeError('游戏窗口变化，已取消咖啡')
                 self.book.leisure=roam.run_coffee(self)
-                self.page('world',timeout=20)
+                if self.page('world','cafe_exit',timeout=20,starting=True)=='cafe_exit':
+                    self.click(754,427)
+                    self.page('world',timeout=60)
                 continue
             self.note('100 点档已领' if full else '已检查当前可领档位，不等待活跃增长')
             return full
@@ -899,6 +885,8 @@ class Route:
                 return stage,False
             elif stage in ('settings','combat','cafe_menu'):
                 self.click(1230,42)
+            elif stage=='cafe_exit':
+                self.click(754,427)
             elif stage=='pin':
                 # It may belong to an earlier target. Cancel only this exact free travel prompt.
                 self.click(526,427)
@@ -943,7 +931,7 @@ class Route:
             else:
                 return stage,False
             old=stage
-            stage=self.page(*(s for s in START_PAGES if s!=old),timeout=16,starting=True)
+            stage=self.page(*(s for s in START_PAGES if s!=old),timeout=60 if old=='cafe_exit' else 16,starting=True)
         raise RuntimeError('接手页面连续变化，已停止操作')
 
     def execute(self):

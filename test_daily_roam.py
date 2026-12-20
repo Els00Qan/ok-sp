@@ -9,6 +9,16 @@ from affairs import Affairs,Plan,Bill,core
 
 
 class Roam(unittest.TestCase):
+    def test_daily_coffee_preserves_background_and_cursor_options(self):
+        route=Mock(plan=dv.Plan(background=True,cursor_sync=False))
+        with (patch('coffee.core.load_config'),patch('coffee.Bridge') as bridge,
+              patch('affairs.CafeBot'),patch('affairs.Affairs') as affairs):
+            affairs.return_value.wait.return_value=('world',None)
+            roam.run_coffee(route)
+            self.assertTrue(bridge.call_args.args[3])
+            self.assertFalse(bridge.call_args.kwargs['cursor_sync'])
+            bridge.return_value.close.assert_called_once()
+
     def test_rows_do_not_mix_progress(self):
         rows=[('累计消耗150点精力',434,225),('进度0/150',410,273),
               ('使用任意1个消耗品',435,337),('进度0/1',410,385),

@@ -226,7 +226,7 @@ def run_coffee(route):
     from coffee import Bridge,CONFIG,core
     cfg=core.load_config(CONFIG)
     route.cam.close()
-    bridge=Bridge(route.h,cfg,route.stop,route.plan.background,lambda _:None)
+    bridge=Bridge(route.h,cfg,route.stop,route.plan.background,lambda _:None,cursor_sync=route.plan.cursor_sync)
     old_stop=core.esc_pressed
     try:
         core.esc_pressed=lambda:not route.valid()

@@ -10,7 +10,7 @@ for directory in (CONFIG,LOGS,RUNTIME):
     directory.mkdir(exist_ok=True)
 if sys.stdout is None or PACKAGED:
     sys.stdout=sys.stderr=open(LOGS/'assistant.log',"a",encoding="utf-8",buffering=1)
-from screen import w, is_game, locate, read_only
+from screen import w, win32con, win32process, is_game, locate, read_only
 from actions import down, DEFAULTS, normalize_story_settings
 from worker import Worker
 from coffee import Coffee
@@ -18,7 +18,6 @@ from daily import Daily
 from daily_vision import Plan as DailyPlan, DEFAULT_NAME, DEFAULT_BUDGET
 from entry import AUTH,STOP
 import launcher_ui
-from race import RacePlan
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
 from affairs import Plan
@@ -34,6 +33,36 @@ from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_
 import resilience
 
 
+def close_startup_launcher():
+    """Ask only the PyAppify window that launched this installation to close."""
+    import pyappify
+    pid=pyappify.pid
+    if not PACKAGED or not pid or not pyappify.pyappify_executable or pyappify.is_package_install():
+        return
+    try:
+        parent=psutil.Process().parent()
+        expected=(ROOT.parents[3]/'ok-sp.exe').resolve()
+        if (not parent or parent.pid!=pid or Path(parent.exe()).resolve()!=expected
+                or Path(pyappify.pyappify_executable).resolve()!=expected):
+            return
+        # The launcher can be hidden in the tray. Ignore owned dialogs and WebView helpers.
+        windows=[]
+        def collect(h,_):
+            if (win32process.GetWindowThreadProcessId(h)[1]==pid
+                    and not w.GetWindow(h,win32con.GW_OWNER)
+                    and 'ok-sp' in w.GetWindowText(h).casefold()):
+                windows.append(h)
+        w.EnumWindows(collect,None)
+        if len(windows)!=1:
+            return
+        h=windows[0]
+        if w.IsWindowEnabled(h) and parent.is_running() and win32process.GetWindowThreadProcessId(h)[1]==pid:
+            w.PostMessage(h,win32con.WM_CLOSE,0,0)
+            pyappify.pid=None  # Reopen via the executable even if Windows recycles the old PID.
+    except (OSError,psutil.Error,w.error):
+        logging.warning('未能关闭 OK-SP 应用启动器',exc_info=True)
+
+
 class Panel(Shell):
 
     def __init__(self):
@@ -47,7 +76,6 @@ class Panel(Shell):
         self.coffee=Coffee()
         self.brewing=False
         self.advice_only=False
-        self.racing=False
         self.running=False
         self.hotel_active=False
         self.buttons={}
@@ -57,6 +85,7 @@ class Panel(Shell):
         self.config_write_blocked=False
         self.config_corrupt_backup=None
         cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
+                 close_launcher_after_start=True,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
@@ -97,6 +126,8 @@ class Panel(Shell):
         if data is not None:
             legacy=isinstance(data,dict) and 'launcher_path' in data and 'launcher_setup_done' not in data
             cfg.update({k:v for k,v in data.items() if k in cfg and type(v)==type(cfg[k])})
+            from hotel_setup import migrate_hotel
+            migrate_hotel(cfg,data)
             if 'cursor_sync' not in data and isinstance(data.get('vine_restore'),bool):
                 # The old per-feature switch was the only cursor control.
                 cfg['cursor_sync']=data['vine_restore']
@@ -216,19 +247,34 @@ class Panel(Shell):
         cfg['combat_background']=cfg['background']
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
+        cfg['hotel_budget']=self.hotel_budget.value()
+        cfg['hotel_drops']=self.hotel_drops.currentData() or ''
+        for name,select in self.hotel_choices.items():
+            cfg[name]=select.currentData()
         self.delay.setEnabled(cfg['dodge'] and not self.brewing)
         for key in ('navigate','quest_fight'):
             self.buttons[key].setEnabled(cfg['quest'] and not self.brewing)
         editable=not (self.brewing or self.hotel_active)
         self.buttons['hotel_start'].setEnabled(editable)
         self.buttons['hotel_route'].setEnabled(editable and cfg['hotel_start'])
+        claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
+        for select in self.hotel_choices.values():select.setEnabled(claim_enabled)
+        self.buttons['hotel_claim'].setEnabled(claim_enabled)
+        self.buttons['hotel_return'].setEnabled(claim_enabled)
+        self.hotel_budget.setEnabled(claim_enabled and cfg['hotel_claim'])
+        self.hotel_drops.setEnabled(claim_enabled and cfg['hotel_claim'])
+        self.buttons['hotel_double'].setEnabled(claim_enabled and cfg['hotel_claim'] and cfg['hotel_budget']>=120)
         self.hotel_delay.setEnabled(editable and cfg['hotel_start'] and cfg['hotel_route'])
         if cfg['auto_combat']:
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
         if cfg['hotel']:
-            self.goal.setText('希尔伯特旅馆 · '+('请显示选角页或房间进度，商店和结算由你操作。'
-                              if cfg['hotel_start'] and cfg['hotel_route'] else '请显示房间进度，选卡和选门由你操作。'))
+            hint='请显示房间进度，选卡和选门由你操作。'
+            if cfg['hotel_start'] and cfg['hotel_route']:
+                hint=' · '.join(box.currentText() for box in self.hotel_choices.values())+'。'
+                hint+=f"住宿激励最多消耗 {cfg['hotel_budget']} 点。" if cfg['hotel_claim'] else '不领取体力宝箱。'
+                hint+='通关后自动退房并返回大世界。' if cfg['hotel_return'] else '通关后手动退房。'
+            self.goal.setText('希尔伯特旅馆 · '+hint)
         else:
             self.goal.setText('等待任务追踪栏' if cfg['quest'] else '可点击「仅识别一次」核对游戏画面。')
         self.task_state.setText(self.goal.text())
@@ -250,6 +296,7 @@ class Panel(Shell):
         if '--self-test' in sys.argv:return
         if self.config_write_blocked:return
         cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
+                 close_launcher_after_start=self.close_launcher_after_start.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
                  entry_record=self.entry_record.isChecked(),
                  daily_name=self.daily_name.currentData(),daily_tier=self.daily_tier.currentIndex(),
@@ -288,7 +335,7 @@ class Panel(Shell):
         else:
             self.worker.cancel_setup()
             self.hotel_active=self.running=True
-            self.hotel_locked=[w for w in (self.brew,self.cafe_claim,self.race_only,self.race_claim,
+            self.hotel_locked=[w for w in (self.brew,self.cafe_claim,
                                self.daily_go,self.vine_go,self.vine_tip,
                                *(self.buttons[k] for k in self.tasks.spec if k in self.buttons))
                                if w.isEnabled()]
@@ -352,14 +399,14 @@ class Panel(Shell):
         self.worker.cancel_setup()
         self.entering=True
         self.entry_controls=[w for w in (*self.shared_controls(),self.delay,self.brew,
-            self.race_only,self.race_claim,self.vine_go,*self.vine_options) if w.isEnabled()]
+            self.vine_go,*self.vine_options) if w.isEnabled()]
         for control in self.entry_controls:control.setEnabled(False)
         self.daily_go.setEnabled(True)
         self.daily_go.setText('停止任务    F8')
         self.refresh_power()
         self.tasks.refresh()
         self.entry_note(' → '.join(name for enabled,name in (
-            (plan.launch,'登录'),(plan.budget,f'历练上限 {plan.budget} 点'),
+            (plan.launch,'检查游戏并登录'),(plan.budget,f'历练上限 {plan.budget} 点'),
             (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
         if self.daily.begin(plan,self.launcher_path,folder) is False:
@@ -417,9 +464,6 @@ class Panel(Shell):
         self.budget.setSingleStep(2 if peak else 20)
         self.fee_hint.setText(('每份消耗 2 点，按剩余预算减份。' if peak else '每局消耗 20 点，自动选择末关。')+'核对本次预算后点「开始制作」。')
 
-    def start_race(self,claim):
-        self.toggle_coffee(race=RacePlan(claim,self.race_course.currentData()))
-
     def vine_hint(self,*_):
         paid=self.vine_claim.isChecked()
         rounds=self.vine_rounds.value()
@@ -460,10 +504,10 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,self.race_course,*self.buttons.values()]
-        return items
+        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,*self.buttons.values()]
+        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
-    def toggle_coffee(self,*,race=None,vine=None):
+    def toggle_coffee(self,*,vine=None):
         if self.entering or self.hotel_active:return
         if self.brewing:
             self.coffee.stop.set()
@@ -472,17 +516,12 @@ class Panel(Shell):
         self.worker.cancel_setup()
         self.brewing=True
         self.delay.setEnabled(False)
-        self.racing=race is not None
-        self.race_only.setEnabled(self.racing)
-        self.race_claim.setEnabled(False)
-        self.brew.setEnabled(not self.racing and not vine)
+        self.brew.setEnabled(not vine)
         for item in self.vine_options:item.setEnabled(False)
         self.vine_go.setEnabled(bool(vine))
         if vine:
             self.vine_go.setText('停止闯关    F8')
             self.vine_status.setText('正在读取手牌…' if vine.advice else '正在识别红藤秘弈当前进度…')
-        elif self.racing:
-            self.race_only.setText('停止竞赛    F8')
         else:
             self.brew.setText("停止咖啡工坊    F8")
         for item in self.shared_controls():
@@ -490,19 +529,17 @@ class Panel(Shell):
         self.tasks.refresh()
         self.refresh_power()
         self.cafe_log.clear()
-        plan=vine or race
         self.vine_active=bool(vine)
         self.advice_only=bool(vine and vine.advice)
         self.coffee_note("正在识别当前进度 · F8 可随时停止" if vine and not vine.advice
                          else "等待游戏画面 · F8 可随时停止")
         if vine:
+            plan=vine
             plan_text=('忽略体力预算 · 胜负都领 · 不足 5 点暂停' if vine.until_empty else
                        f'体力预算 {vine.budget} 点 · 胜负都领' if vine.budget else
                        f'最多开局 {vine.max_starts} 次 · 不消耗体力')
             self.note('仅分析当前手牌' if vine.advice else
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
-        elif self.racing:
-            self.coffee_note(self.race_course.currentText()+" · 一场 · "+("领奖消耗 25 点体力" if race.claim else "不自动领取"))
         else:
             budget=self.budget.value() if self.cafe_claim.isChecked() else 0
             plan=Plan(self.cafe_mode.currentData(),self.rounds.value(),budget,
@@ -521,12 +558,12 @@ class Panel(Shell):
             self.vine_status.setText(text)
         self.cafe_log.insertItem(0,time.strftime("%H:%M:%S")+"    "+text)
         if self.cafe_log.count()>80:self.cafe_log.takeItem(80)
-        self.status.setText(("红藤 · " if getattr(self,'vine_active',False) else "骑术 · " if self.racing else "工坊 · ")+text[:42])
+        self.status.setText(("红藤 · " if getattr(self,'vine_active',False) else "工坊 · ")+text[:42])
 
         self.refresh_power()
 
     def coffee_done(self,text):
-        if PACKAGED and not self.vine_active and not self.racing:
+        if PACKAGED and not self.vine_active:
             print(time.strftime('%Y-%m-%d %H:%M:%S'),'咖啡工坊',text,flush=True)
         if PACKAGED and self.vine_active:
             print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
@@ -538,9 +575,7 @@ class Panel(Shell):
         self.vine_hint()
         self.delay.setEnabled(self.buttons["dodge"].isChecked())
         self.brew.setText('开始制作')
-        self.race_only.setText('只比赛，不领奖')
-        for button in (self.brew,self.race_only,self.race_claim):
-            button.setEnabled(True)
+        self.brew.setEnabled(True)
         for item in self.shared_controls():
             item.setEnabled(True)
         self.cafe_hint()
@@ -549,7 +584,6 @@ class Panel(Shell):
         if resilience.is_retry_exhausted_message(text):
             self.notify_paused(text)
         self.vine_active=False
-        self.racing=False
         if was_running:self.task_stopped(self.coffee.stop.is_set() or self.advice_only)
 
     def halt(self,msg):
@@ -701,6 +735,12 @@ if __name__=='__main__':
     if '--coffee' in sys.argv and '--test' not in sys.argv:
         QTimer.singleShot(2500,win.toggle_coffee)
     if '--test' not in sys.argv:
+        # Allow PyAppify to finish its startup check and shortcut updates first.
+        if PACKAGED and not win.config_warning:
+            def finish_startup():
+                if win.close_launcher_after_start.isChecked() and win.worker.thread.is_alive():
+                    close_startup_launcher()
+            QTimer.singleShot(2000,finish_startup)
         launcher_ui.choose_launcher(win,first=True)
         QTimer.singleShot(1600,win.updates.startup)
     if '--test' in sys.argv:

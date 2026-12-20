@@ -45,6 +45,11 @@ def visible(g,key,threshold=.80,region=None,bank=T,*,dimmed=False):
     return patch.std() > t.std()*.72 and patch.max() >= t.max()*.74
 
 
+def selection_page(g):
+    if visible(g,'beans') and visible(g,'cups'):return 'step1'
+    if visible(g,'base') and visible(g,'syrup'):return 'step2'
+
+
 def cafe_entry(g,reader=None):
     if visible(g,'heading'):
         point=named_target(g,reader,'咖啡工坊',T['card'],(38,441,188,599),.80)
@@ -270,6 +275,11 @@ class CafeAnalyzer(core.Analyzer):
         return tuple(sorted((*matches,*additions),key=lambda m:(m.slot_index,m.candidate_index)))
 
     def _color_syrups(self,frame,step,matches):
+        # Syrups are radio buttons. The second page also shows the cup
+        # in the order row, but its matches only contain this page's items.
+        if any(m.candidate.category=='syrup' for m in matches):return matches
+        order=getattr(self,'lookup',None)
+        if order and order.order and order.order.get('confirmed'):return matches
         def color(img):
             hsv=cv2.cvtColor(img,cv2.COLOR_BGR2HSV); h,s,v=cv2.split(hsv)
             mask=(s>70)&(v>50)
@@ -297,7 +307,7 @@ class CafeAnalyzer(core.Analyzer):
             if score>=self.SYRUP_SIM and score-runner>=self.SYRUP_MARGIN and index not in used:
                 added.append(core.TargetMatch(slot_index,index,step.candidates[index],
                                               int(round(score*100)),int(round(runner*100))))
-                used.add(index)
+                if len(added)>1:return matches
         if not added:return matches
         return tuple(sorted((*matches,*added),key=lambda m:(m.slot_index,m.candidate_index)))
 
@@ -352,11 +362,9 @@ class CafeAnalyzer(core.Analyzer):
         return control.bar.y+trim+index+1
 
     def _detect_step(self,gray):
-        g = gray720(gray)
-        if visible(g,'beans') and visible(g,'cups'):
-            return self.config.steps[0],{'step1':100}
-        if visible(g,'base') and visible(g,'syrup'):
-            return self.config.steps[1],{'step2':100}
+        page=selection_page(gray720(gray))
+        if page:
+            return self.config.steps[0 if page=='step1' else 1],{page:100}
         return super()._detect_step(gray)
 
     def pending_selection(self,frame,order):
@@ -659,8 +667,11 @@ class Affairs:
                 if not name and 'city' in allowed:
                     point = affairs_target(g,self.v)
                     if point:name = 'city'
-                if not name and 'world' in allowed and world(g) and not visible(g,'counter',.78):
-                    name = 'world'
+                if not name and 'world' in allowed and not visible(g,'counter',.78):
+                    # After leaving the hotel the shortcut bar can be folded.
+                    from daily_vision import world_key
+                    if world(g) or (not active(g) and all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h'))):
+                        name = 'world'
             if not name and allow_session:
                 obs = self.bot.analyzer.analyze(frame)
                 if obs.step:
@@ -688,7 +699,12 @@ class Affairs:
                 if name=='playing' and self.manual:
                     if isinstance(obs,core.Observation) and obs.step.action=='match_and_advance':
                         targets={m.candidate_index for m in obs.target_matches}
-                        if any(lit and i not in targets for i,lit in enumerate(obs.marker_states)):
+                        lit={i for i,on in enumerate(obs.marker_states) if on}
+                        if lit-targets:
+                            def names(indices):
+                                return '、'.join(obs.step.candidates[i].name for i in sorted(indices)) or '无'
+                            core.log.warning('制作复核 · %s · 订单需要 %s · 面板已选 %s',
+                                             obs.step.title,names(targets),names(lit))
                             raise core.BotError('已选材料与当前订单不符，请取消多选的材料后再接手')
                     title=obs.step if isinstance(obs.step,str) else obs.step.title
                     self.report(f'制作复核 · 已确认{title}')

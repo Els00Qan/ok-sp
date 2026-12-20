@@ -25,6 +25,55 @@ class ManagerTests(unittest.TestCase):
         self.addCleanup(base.cleanup)
         self.root=Path(base.name)
 
+    def test_close_only_this_installations_launcher(self):
+        exe=self.root/'ok-sp.exe'
+        root=self.root/'data/apps/ok-sp/working'
+        with (patch.object(app,'PACKAGED',True),patch.object(app,'ROOT',root),
+              patch.object(ui.pyappify,'pid',42),patch.object(ui.pyappify,'pyappify_executable',str(exe)),
+              patch.object(ui.pyappify,'is_package_install',return_value=False) as package,
+              patch.object(app.psutil,'Process') as process,patch.object(app,'w') as windows,
+              patch.object(app.win32process,'GetWindowThreadProcessId') as owner):
+            windows.error=OSError
+            parent=process.return_value.parent.return_value
+            parent.pid=42
+            parent.exe.return_value=str(exe)
+            owner.side_effect=lambda h:(1,99 if h==1 else 42)
+            windows.EnumWindows.side_effect=lambda f,arg:[f(h,arg) for h in (1,2,3,4)]
+            windows.GetWindow.side_effect=lambda h,_:2 if h==3 else 0
+            windows.GetWindowText.side_effect=lambda h:'' if h==4 else 'ok-sp 启动器'
+            package.return_value=True
+            app.close_startup_launcher()
+            package.return_value=False
+            parent.pid=99
+            app.close_startup_launcher()
+            parent.pid=42
+            parent.exe.return_value=str(self.root/'other/ok-sp.exe')
+            app.close_startup_launcher()
+            windows.EnumWindows.assert_not_called()
+            parent.exe.return_value=str(exe)
+            windows.IsWindowEnabled.return_value=False
+            app.close_startup_launcher()
+            windows.PostMessage.assert_not_called()
+            windows.IsWindowEnabled.return_value=True
+            app.close_startup_launcher()
+            app.close_startup_launcher()
+            windows.PostMessage.assert_called_once_with(2,app.win32con.WM_CLOSE,0,0)
+
+    def test_close_launcher_preference(self):
+        with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
+              patch('app.locate',return_value=0),patch('app.read_only',return_value=False)):
+            for managed,expected in ((True,True),(False,False),(True,False)):
+                with patch('pyappify.updates.uses_launcher',return_value=managed):
+                    p=app.Panel()
+                    try:
+                        option=p.close_launcher_after_start
+                        self.assertEqual(option.parent() is not None,managed)
+                        self.assertEqual(option.isChecked(),expected)
+                        option.setChecked(False)
+                        self.assertFalse(json.loads(p.cfgpath.read_text(encoding='utf8'))['close_launcher_after_start'])
+                    finally:
+                        p.close()
+
     def test_native_version_controls(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
               patch('app.locate',return_value=0),patch('app.read_only',return_value=False),

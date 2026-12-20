@@ -77,6 +77,15 @@ class CoffeeEntry(unittest.TestCase):
         self.task.enter()
         self.b.click.assert_called_once_with((122,488))
 
+    def test_folded_hud_after_hotel_requires_three_shortcuts(self):
+        blank=canvas()
+        self.b.grab.side_effect=[blank]*6
+        with patch('vine_entry.world',return_value=False),patch('affairs.active',return_value=False), \
+             patch('daily_vision.world_key',side_effect=[True,True,False]*2+[True]*6):
+            self.assertEqual(self.task.wait({'world'},2,'未识别折叠快捷栏')[0],'world')
+        self.assertEqual(self.b.grab.call_count,4)
+        self.b.interact.assert_not_called()
+
     def test_sign_and_cup_require_each_other_and_world_hud(self):
         self.assertTrue(counter_ahead(approach()))
         for g in (scene('sign',world=True),scene('cup_sign',world=True),

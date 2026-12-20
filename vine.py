@@ -531,6 +531,7 @@ class Vine:
         self.b=bridge
         self.report=report
         self.b.vine_report=report
+        self.b.unpaid_vine=not options.claim and not options.advice
         self.skipped_seals=set()
         self.exchange_closed=False
         self.opt=options

@@ -77,7 +77,7 @@ class DailyTakeover(unittest.TestCase):
             img[y:y+h,x:x+w]=dv.T['training'][:,:,None]
             self.assertIsNone(dv.training_tab(reader,img))
 
-    def test_training_direct_mouse_and_retry_only_same_tab(self):
+    def test_training_respects_background_and_retries_only_same_tab(self):
         pt=(458,159)
         for frames,expected in (([()],0),([pt,()],1),([pt,pt,()],2)):
             r=self.route(budget=210)
@@ -88,11 +88,11 @@ class DailyTakeover(unittest.TestCase):
             r.wait=Mock()
             with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.focus') as focus:
                 r.todo('training')
-                focus.assert_called_once_with(1)
+                focus.assert_not_called()
             self.assertEqual(r.send.call_count,expected)
             for c in r.send.call_args_list:
                 self.assertEqual(c.args[:2],('click',pt))
-                self.assertTrue(c.kwargs['foreground'])
+                self.assertNotIn('foreground',c.kwargs)
         for frames in ([pt,(465,159)],[pt,pt,pt]):
             r.stable.side_effect=frames
             r.send.reset_mock()
@@ -100,50 +100,27 @@ class DailyTakeover(unittest.TestCase):
                 r.open_training()
             self.assertEqual(r.send.call_count,len(frames)-1)
 
-    def test_training_physical_click_never_falls_back_to_messages(self):
-        r=Mock(plan=Plan(budget=210),h=1,stamp=0)
-        with patch('daily.clock',return_value=0),patch('daily.perform') as fg,patch('daily.background_input') as bg:
-            r.valid.return_value=False
-            with self.assertRaises(RuntimeError):Route.send(r,'click',(458,159),foreground=True)
-            fg.assert_not_called()
-            r.valid.return_value=True
-            Route.send(r,'click',(458,159),foreground=True)
-            self.assertEqual(fg.call_args.args[2].point,(916,318))
-            bg.assert_not_called()
-
-    def test_navigation_turn_reclaims_foreground_after_user_switch(self):
-        r=self.route(budget=210)
-        r.h=1
-        r.stamp=0
-        r.shape=(720,1280)
-        r.wait=Mock()
-        foreground={'window':2}
-        with patch('daily.w.GetForegroundWindow',side_effect=lambda:foreground['window']), \
-             patch('daily.focus',side_effect=lambda h:foreground.__setitem__('window',h)) as focus, \
-             patch('daily.clock',return_value=0), \
-             patch('daily.perform') as fg,patch('daily.background_input') as bg:
-            fg.return_value=True
-            Route.send(r,'turn_left',(240,180),.12)
-        focus.assert_called_once_with(1)
-        fg.assert_called_once()
-        bg.assert_not_called()
-
-    def test_background_click_reclaims_foreground_before_claiming_estate(self):
-        r=self.route(budget=210)
-        r.h=1
-        r.stamp=0
-        r.shape=(720,1280)
-        r.wait=Mock()
-        foreground={'window':2}
-        with patch('daily.w.GetForegroundWindow',side_effect=lambda:foreground['window']), \
-             patch('daily.focus',side_effect=lambda h:foreground.__setitem__('window',h)) as focus, \
-             patch('daily.clock',return_value=0), \
-             patch('daily.perform') as fg,patch('daily.background_input') as bg:
-            fg.return_value=True
-            Route.send(r,'click',(237,76),.38)
-        focus.assert_called_once_with(1)
-        fg.assert_called_once()
-        bg.assert_not_called()
+    def test_daily_navigation_never_steals_focus(self):
+        for action,point in [('turn_left',(240,180)),('turn_right',(840,180)),('click',(237,76)),
+                             ('F',()),('walk',()),('near',()),('settings_next',()),('todo',())]:
+            r=Mock(plan=Plan(budget=210,cursor_sync=False),h=1,stamp=0)
+            with (self.subTest(action=action),patch('daily.w') as win,patch('daily.focus') as focus,
+                  patch('daily.clock',return_value=0),patch('daily.perform') as fg,
+                  patch('daily.background_input') as bg):
+                win.GetForegroundWindow.return_value=2
+                Route.send(r,action,point)
+                self.assertTrue(bg.call_args.args[3]['background'])
+                self.assertFalse(bg.call_args.args[3]['cursor_sync'])
+                self.assertEqual(bg.call_args.args[2].point,tuple(2*n for n in point))
+                r.plan=Plan(background=False)
+                with self.assertRaises(RuntimeError):Route.send(r,action,point)
+                bg.assert_called_once()
+                fg.assert_not_called()
+                focus.assert_not_called()
+                win.SwitchToThisWindow.assert_not_called()
+                win.GetForegroundWindow.return_value=1
+                Route.send(r,action,point)
+                fg.assert_called_once()
 
     def test_setup_esc_returns_directly_or_through_menu(self):
         from test_defense import settings,exit_frame
@@ -362,6 +339,25 @@ class Budgets(unittest.TestCase):
         self.assertIsNone(read(cost=[('消耗精力：60',1083,614)]))
         self.assertIsNone(read(actions=buttons[:1]))
         self.assertIsNone(read(actions=[('追踪',994,660),('前往',1169,660)]))
+
+    def test_detail_waits_for_price_and_balance(self):
+        v=Mock()
+        v.words.return_value=[('护卫的刚韧·四阶',1033,81)]
+        with (patch.object(dv,'scene',return_value='detail'),
+              patch.object(dv,'cost',side_effect=[None,30,30]),
+              patch.object(dv,'energy',side_effect=[111,None,0])):
+            self.assertIsNone(dv.detail(v,None))
+            self.assertIsNone(dv.detail(v,None))
+            self.assertEqual(dv.detail(v,None),('护卫的刚韧',4,30,0))
+
+    def test_cafe_exit_requires_specific_dialog_and_buttons(self):
+        v=Mock()
+        rows=[('结束经营',640,276),('是否退出咖啡工坊？',636,352),('退出',754,426),('返回',526,426)]
+        v.words.return_value=rows
+        self.assertTrue(dv.cafe_exit_dialog(v,None))
+        for i,bad in enumerate([('提示',640,276),('是否退出游戏？',636,352),('领取',754,426),('返回',754,426)]):
+            v.words.return_value=rows[:i]+[bad]+rows[i+1:]
+            self.assertFalse(dv.cafe_exit_dialog(v,None))
 
     def test_pin_prompt_must_only_confirm_travel(self):
         from daily_vision import pin_dialog

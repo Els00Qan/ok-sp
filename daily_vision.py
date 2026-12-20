@@ -443,7 +443,11 @@ def detail(v,img):
         text=number(text)
         m=re.fullmatch(r'(.+?)[·•.・]?(一阶|二阶|三阶|四阶|五阶|六阶)',text)
         if m and m[1] in ALL_NAMES:
-            return m[1],TIER.index(m[2]),cost(v,img),energy(v,img,'detail')
+            # The title fades in before the cost and enter button.
+            fee=cost(v,img)
+            available=energy(v,img,'detail')
+            if fee is not None and available is not None:
+                return m[1],TIER.index(m[2]),fee,available
 
 def weekly_start(v,img):
     # Only the existing party, never the adjacent quick team button.
@@ -587,6 +591,12 @@ def travel(v,img,plan):
     (left,x,y),(right,u,t)=buttons
     if (left,right)==('前往','追踪') and abs(x-994)<20 and abs(u-1169)<20 and abs(y-660)<10 and abs(t-660)<10:
         return (994,659)
+
+def cafe_exit_dialog(v,img):
+    rows=sorted(v.words(img,370,242,921,472,.85,2),key=lambda p:(p[2]//40,p[1]))
+    expected=(('结束经营',640,276),('是否退出咖啡工坊',636,352),('返回',526,427),('退出',754,427))
+    return len(rows)==4 and all(s.rstrip('？?')==label and abs(x-u)<14 and abs(y-t)<10
+                                for (s,x,y),(label,u,t) in zip(rows,expected))
 
 def pin_dialog(v,img):
     # Only the free travel confirmation after 前往. Never accept generic dialogs.

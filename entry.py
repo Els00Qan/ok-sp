@@ -1,5 +1,5 @@
-"""One-shot Silver Palace startup. Never type, authenticate or dismiss generic dialogs."""
-from dataclasses import dataclass
+"""Silver Palace startup. Only use an existing one-click account, never type credentials."""
+from dataclasses import dataclass,field
 from pathlib import Path
 from math import ceil
 import re
@@ -32,7 +32,7 @@ with np.load(Path(__file__).with_name('entry_hud.npz'),allow_pickle=False) as hu
 AUTH='需要手动登录 · 请完成账号或验证操作，正在持续识别'
 SAVED_LOGIN='请手动点击「一键登录」 · 正在持续识别，登录后自动继续'
 LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN}
-STAGE_NAMES={'auth':'账号登录或验证','saved_login':'已有账号 · 等待手动一键登录',
+STAGE_NAMES={'auth':'账号登录或验证','saved_login':'已有账号 · 一键登录',
              'enter':'已登录 · 点击进入游戏','monthly':'小月卡 · 点击领取',
              'monthly_close':'小月卡 · 点击空白区域关闭',
              'reward':'奖励页 · 点击空白处继续','resources':'资源下载或校验',
@@ -166,9 +166,11 @@ class Cue:
     point:tuple=()
     monthly_days:str=''
     stage:str=''
+    account_key:int|None=field(default=None,repr=False)
 
     def matches(self,other):
         return (self.kind==other.kind and self.stage==other.stage and self.monthly_days==other.monthly_days
+                and self.account_key==other.account_key
                 and len(self.point)==len(other.point)
                 and all(abs(a-b)<=8 for a,b in zip(self.point,other.point)))
 
@@ -193,6 +195,11 @@ def reward_label(g):
     return point,best
 
 
+def title_caption(tokens):
+    parts=sorted((x,s) for s,x,y in tokens if 470<=x<=810 and 487<=y<=530)
+    return ''.join(s for _,s in parts).replace(' ','').upper()
+
+
 def classify(rows,launcher=False,reward=(),*,read_title=None):
     """OCR centres use 1280 x 720 coordinates. Only positive matches can click."""
     rows=[(re.sub(r'\s+','',s),x,y) for s,x,y in rows]
@@ -203,9 +210,14 @@ def classify(rows,launcher=False,reward=(),*,read_title=None):
     if ACCOUNT.search(words):return Cue('auth')
     if REVIEW.search(words):return Cue('review')
     # Some OCR passes drop the initial horizontal stroke in 一键登录.
-    # Both labels must be in the account panel. Never return a click point.
-    if (not launcher and one('一?键登[录陆]',588,432,692,475)
-            and one('登[录陆]其他[账帐]号',560,477,720,513)):
+    login=one('一?键登[录陆]',588,432,692,475)
+    if not launcher and login and one('登[录陆]其他[账帐]号',560,477,720,513):
+        # Use the masked phone only to compare two frames, never in logs.
+        accounts=[(s,x,y) for s,x,y in rows if re.fullmatch(r'1\d{2}\*{4}\d{4}',s)]
+        if (len(accounts)==1 and 487<=accounts[0][1]<=595 and 311<=accounts[0][2]<=340
+                and not re.search('提示|确认|取消|注册|重试|同意|协议|验证|切换账号|是否|支付|购买|异常',
+                                  words.replace('适龄提示',''))):
+            return Cue('saved_login',login,account_key=hash(accounts[0][0]))
         return Cue('saved_login')
     if any(s in ('登录','登陆','立即登录','一键登录','注册','登录其他账号','登录其他帐号') for s,_,_ in rows):
         return Cue('auth')
@@ -244,12 +256,9 @@ def classify(rows,launcher=False,reward=(),*,read_title=None):
     # The CN title screen has an English caption, often split into 2–3 OCR boxes.
     if (one('登出',1190,287,1275,337) and one('公告',1190,159,1275,203)
             and one('设置',1190,224,1275,269)):
-        def caption(tokens):
-            parts=sorted((x,s) for s,x,y in tokens if 470<=x<=810 and 487<=y<=530)
-            return ''.join(s for _,s in parts).replace(' ','').upper()
         # Full-frame OCR sometimes drops TO. Require the complete caption even
         # on retry and never act on the side menu alone.
-        if caption(rows)=='CLICKTOSTART' or (read_title and caption(read_title())=='CLICKTOSTART'):
+        if title_caption(rows)=='CLICKTOSTART' or (read_title and title_caption(read_title())=='CLICKTOSTART'):
             return Cue('enter',(640,509))
     btn=one(ENTRY,275,414,1205,693)
     if btn:
@@ -286,6 +295,14 @@ def recognize(img,launcher,reader):
                 return Cue('world')
         center=reader.words(small,350,200,930,513,.82,1.75)
         decision=classify(center)
+        if decision.kind=='saved_login' and decision.point:
+            # Check the rest of the screen for a verification or agreement overlay.
+            full=reader.words(small,0,0,1280,720,.79)
+            # Keep warnings even when only the full scan saw them inside
+            # the panel. Exclude duplicate readings of its three anchors.
+            extra=[(s,x,y) for s,x,y in full if not (350<=x<=930 and 200<=y<=513
+                   and (re.fullmatch('一?键登[录陆]|登[录陆]其他[账帐]号',s) or hash(s)==decision.account_key))]
+            return classify(center+extra)
         if decision.kind in ('confirm','auth','saved_login','review'):return decision
         if point:
             x,y=point
@@ -296,8 +313,11 @@ def recognize(img,launcher,reader):
             if phrase==CONTINUE or (score>=.78 and not re.search('关闭|退出|领取|确认',phrase)):
                 rows=reader.words(small,0,0,1280,720,.79)
                 return classify(rows+center,reward=point)
-    return classify(reader.words(small,0,0,1280,720,.79),launcher,
-                    read_title=lambda:reader.words(small,466,478,815,542,.78,2.5))
+    def read_title():
+        rows=reader.words(small,466,478,815,542,.78,2.5)
+        if title_caption(rows)=='CLICKTOSTART':return rows
+        return reader.words(small,470,480,810,537,.78,1.5)
+    return classify(reader.words(small,0,0,1280,720,.79),launcher,read_title=read_title)
 
 
 class Flow:
@@ -317,7 +337,11 @@ class Flow:
     def stable(self,identity,cue):
         previous=self.previous
         self.previous=(identity,cue)
-        if cue.kind in ('loading','connecting','resources','world',*CARDS,'reward','confirm','resume'):
+        if cue.kind=='connecting' and self.pending_enter:
+            # A connection attempt can drop back to the same title. Delay
+            # the single retry until five seconds after the last such frame.
+            self.pending_enter=(*self.pending_enter[:2],time.monotonic())
+        if cue.kind in ('loading','resources','world',*CARDS,'reward','confirm','resume'):
             self.pending_enter=None
         if not previous or previous[0]!=identity:return False
         return previous[1].matches(cue)
@@ -337,6 +361,8 @@ class Flow:
         if action=='start':self.wait_spawn=now+70
 
     def can_send(self,identity,cue):
+        if cue.kind=='saved_login':
+            return bool(cue.point and cue.account_key is not None and (identity,cue.kind) not in self.used)
         if cue.kind=='enter' and self.pending_enter:
             who,point,when=self.pending_enter
             return (who==identity and time.monotonic()-when>=5 and len(point)==len(cue.point)==2
@@ -415,64 +441,58 @@ def click(identity,point,shape,stop,valid,background=False,*,idle_cursor=None):
         if isinstance(shape,Viewport):
             w.PostMessage(h,wc.WM_ACTIVATE,wc.WA_ACTIVE,0)
             if not safe():return False
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
-        if stop.wait(.07) or not safe():return False
-        w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
-        try:stop.wait(.085)
+        goal=None
+        try:
+            if idle_cursor is not None:
+                if pressed() or w.GetCursorPos()!=idle_cursor or not safe():return False
+                goal=w.ClientToScreen(h,(x,y))
+                win32api.SetCursorPos(goal)
+            w.PostMessage(h,wc.WM_MOUSEMOVE,0,pos)
+            if stop.wait(.07) or not safe():return False
+            if goal is not None and (w.GetCursorPos()!=goal or pressed()):return False
+            w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+            try:stop.wait(.085)
+            finally:
+                if w.IsWindow(h) and owner(h)==identity:
+                    w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
+            if goal is not None:stop.wait(.04)
+            return True
         finally:
-            if w.IsWindow(h) and owner(h)==identity:
-                w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
-        return True
+            if goal is not None and w.GetCursorPos()==goal and not down(1):
+                win32api.SetCursorPos(idle_cursor)
     pos=w.ClientToScreen(h,(x,y))
     if w.WindowFromPoint(pos)!=h:return False
     old=w.GetCursorPos()
-    if idle_cursor is not None and (old!=idle_cursor or pressed() or not safe()):return False
     try:
         win32api.SetCursorPos(pos)
         if stop.wait(.07) or not safe() or w.GetCursorPos()!=pos or w.WindowFromPoint(pos)!=h:return False
         send('click',False)
-        try:stop.wait(.10 if idle_cursor is not None else .065)
+        try:stop.wait(.065)
         finally:send('click',True)
-        if idle_cursor is not None:stop.wait(.12)
         return True
     finally:
-        if w.GetCursorPos()==pos and (idle_cursor is None or not down(1)):win32api.SetCursorPos(old)
+        if w.GetCursorPos()==pos:win32api.SetCursorPos(old)
 
 
-def retry_monthly(identity,cue,layout,stop,refresh):
-    """Only a verified missed monthly claim may borrow focus for one real click."""
+def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True):
+    """Retry a verified monthly page once without activating the game."""
     h=identity[0]
-    original=w.GetForegroundWindow()
-    if not original or original==h or cue.kind not in CARDS or not cue.monthly_days:return 'changed'
-    previous=owner(original)
-    old=w.GetCursorPos()
-    last_input=win32api.GetLastInputInfo()
+    if cue.kind not in CARDS or not cue.monthly_days:return 'changed'
     def ready():
-        return (not stop.is_set() and not pressed() and is_game(h) and owner(h)==identity
-                and not read_only(h) and not w.IsIconic(h) and w.IsWindowEnabled(h)
+        return (not stop.is_set() and is_game(h) and owner(h)==identity and not read_only(h)
+                and w.GetForegroundWindow()!=h and not w.IsIconic(h) and w.IsWindowEnabled(h)
                 and w.GetClientRect(h)==(0,0,layout.width,layout.height))
-    def idle():
-        return w.GetCursorPos()==old and last_input==win32api.GetLastInputInfo()
-    if pressed() or stop.wait(.35) or not idle():return 'busy'
-    if not ready() or w.GetForegroundWindow()!=original or owner(original)!=previous:return 'changed'
-    result='changed'
-    try:
-        try:w.SetForegroundWindow(h)
-        except w.error:pass
-        if stop.wait(.18) or not ready():return 'changed'
-        if w.GetForegroundWindow()!=h:return 'focus'
-        # An activation may bring up a different page. Re-read it before any mouse move.
-        if not idle() or not refresh() or not idle() or not ready():return 'changed'
-        if click(identity,cue.point,layout,stop,is_game,idle_cursor=old):
-            result='sent'
-    finally:
-        # A third window taking focus belongs to the user. Never pull it back.
-        if (w.GetForegroundWindow()==h and w.IsWindow(original) and not w.IsIconic(original)
-                and owner(original)==previous and owner(h)==identity):
-            try:w.SetForegroundWindow(original)
-            except w.error:pass
-            if result=='sent' and w.GetForegroundWindow()==h:result='restore'
-    return result
+    if not ready():return 'changed'
+    old=None
+    if cursor_sync:
+        old=w.GetCursorPos()
+        last=win32api.GetLastInputInfo()
+        if pressed() or stop.wait(.35) or old!=w.GetCursorPos() or last!=win32api.GetLastInputInfo():
+            return 'busy'
+    if not ready() or not refresh() or not ready():return 'changed'
+    if cursor_sync and (old!=w.GetCursorPos() or last!=win32api.GetLastInputInfo()):return 'changed'
+    sent=click(identity,cue.point,layout,stop,is_game,True,idle_cursor=old)
+    return 'sent' if sent else 'changed'
 
 
 def config_error(rows,width,height):
@@ -484,14 +504,23 @@ def config_error(rows,width,height):
         return round(x*1280/width),round(y*720/height)
 
 
-def dismiss_config_error(parent,path,stop):
-    if not is_launcher(parent,path):return False
+def launcher_popup(parent,background):
     h=w.GetForegroundWindow()
+    if background and not w.IsWindowEnabled(parent):
+        h=w.GetWindow(parent,wc.GW_ENABLEDPOPUP)
+    if (h and h!=parent and w.GetWindow(h,wc.GW_OWNER)==parent
+            and owner(h)[1]==owner(parent)[1] and w.IsWindowVisible(h)):
+        return h
+
+
+def dismiss_config_error(parent,path,stop,background=False):
+    if not is_launcher(parent,path):return False
+    h=launcher_popup(parent,background)
     def valid(k):
-        return (is_launcher(parent,path) and w.GetWindow(k,4)==parent and
-                owner(k)[1]==owner(parent)[1] and w.GetForegroundWindow()==k)
+        return is_launcher(parent,path) and launcher_popup(parent,background)==k
     if not h or not valid(h) or read_only(h):return False
     identity=owner(h)
+    bg=background and w.GetForegroundWindow()!=h
     cap=Capture(validator=valid)
     try:
         img=cap.grab(h)
@@ -504,7 +533,7 @@ def dismiss_config_error(parent,path,stop):
         if img.shape!=fresh.shape:return False
         confirm=config_error(reader.words(fresh,0,0,width,height,.78,2),width,height)
         if not confirm or max(abs(a-b) for a,b in zip(confirm,point))>6:return False
-        return click(identity,confirm,img.shape,stop,valid)
+        return click(identity,confirm,img.shape,stop,valid,bg)
     except RuntimeError:
         return False
     finally:cap.close()
@@ -519,9 +548,11 @@ class Entry(QObject):
         super().__init__()
         self.stop=threading.Event()
         self.thread=None
+        self.login_sent=None
 
     def start(self,path,folder):
         if self.thread and self.thread.is_alive():return
+        self.login_sent=None
         self.stop.clear()
         self.thread=threading.Thread(target=self.run,args=(path,folder),name='SP-entry',daemon=True)
         self.thread.start()
@@ -553,8 +584,7 @@ class Entry(QObject):
 
     def loop(self,path,folder):
         background=getattr(getattr(self,'plan',None),'background',False)
-        valid_path=path if official(path) else discover()
-        if valid_path:valid_path=launcher_entry(valid_path)
+        valid_path=None
         valid_launcher=lambda h:is_launcher(h,valid_path)
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
@@ -568,7 +598,7 @@ class Entry(QObject):
             if text!=last:
                 last=text
                 self.progress.emit(text)
-        show('正在检查游戏和官方启动器')
+        show('正在检查游戏进程和窗口')
         reader=None
         opened=False
         started=time.monotonic()
@@ -632,19 +662,26 @@ class Entry(QObject):
                 if watch and now>watch[0]:return watch[1]
                 h=locate()
                 launcher=not h
-                if launcher and not allow_start:return '请先打开游戏，或勾选启动游戏'
                 if h:
+                    if reader is None:show('游戏已启动 · 正在识别当前画面')
                     flow.wait_spawn=0
                     if watch and watch[2]=='start':watch=None
                 elif pids or now<flow.wait_spawn:
                     flow.previous=None
                     show('等待游戏窗口出现或还原')
                     continue
+                elif not allow_start:return '请先打开游戏，或勾选启动游戏'
                 elif flow.exited_at and now-flow.exited_at<10:
                     show('等待游戏自行重启')
                     continue
                 else:
                     if watch and watch[2]=='enter':return '进入游戏时客户端已关闭，已停止'
+                    if valid_path is None:
+                        show('游戏未启动 · 正在检查官方启动器')
+                        valid_path=path if official(path) else discover()
+                        if valid_path:valid_path=launcher_entry(valid_path)
+                        # Recheck the game after potentially slow shortcut discovery.
+                        if game_pids() or locate():continue
                     if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe 或 SilverPalaceLauncherCN.exe'
                     h=launcher_window(valid_path)
                     if not h:
@@ -664,13 +701,12 @@ class Entry(QObject):
                 valid=valid_launcher if launcher else is_game
                 identity=owner(h)
                 if read_only(h):return PERMISSION
-                if launcher and w.GetForegroundWindow()!=h and now>config_check:
+                if launcher and now>config_check and (w.GetForegroundWindow()!=h or not w.IsWindowEnabled(h)):
                     config_check=now+2.
                     if retried_config:
-                        modal=w.GetForegroundWindow()
-                        if modal and w.GetWindow(modal,4)==h and owner(modal)[1]==identity[1]:
+                        if launcher_popup(h,background):
                             return '重试后启动器再次出现弹窗，已停止，请检查启动器'
-                    elif dismiss_config_error(h,valid_path,self.stop):
+                    elif dismiss_config_error(h,valid_path,self.stop,background):
                         retried_config=True
                         show('启动器获取配置异常（-25），已确认一次，等待重新连接')
                         flow.previous=None
@@ -681,7 +717,11 @@ class Entry(QObject):
                     flow.previous=None
                     continue
                 bg=w.GetForegroundWindow()!=h
-                if not valid(h) or (bg and not background) or w.IsIconic(h):
+                if w.IsIconic(h):
+                    flow.previous=None
+                    show('日常暂停 · 请还原官方启动器' if launcher else '日常暂停 · 请还原游戏窗口')
+                    continue
+                if not valid(h) or (bg and not background):
                     flow.previous=None
                     show('切回官方启动器后继续' if launcher else '日常暂停 · 请切回游戏窗口，导航需要前台')
                     continue
@@ -706,12 +746,16 @@ class Entry(QObject):
                 if pending_card and (not bg or pending_card[:2]!=(identity,layout)
                                      or not pending_card[2].matches(cue)):
                     pending_card=None
-                if cue.kind in LOGIN_HINTS:
+                auto_login=(cue.kind=='saved_login' and not launcher and allow_start and
+                            cue.point and cue.account_key is not None and self.login_sent is None)
+                if cue.kind in LOGIN_HINTS and not auto_login:
+                    if cue.kind=='saved_login' and self.login_sent is not None and time.monotonic()-self.login_sent<8:
+                        flow.previous=None
+                        continue
                     if manual_login!=identity:
                         manual_login=identity
                         self.login_required.emit()
-                        show(LOGIN_HINTS[cue.kind])
-                    elif cue.kind=='saved_login':show(SAVED_LOGIN)
+                    show(LOGIN_HINTS[cue.kind])
                     # The wait belongs to the user, not to the last launch click.
                     watch=None
                     flow.previous=None
@@ -756,18 +800,16 @@ class Entry(QObject):
                             fresh=self.detect(layout.frame(raw),False,reader)
                             return (cue.matches(fresh) and pending_card[2].matches(fresh)
                                     and time.monotonic()-flow.monthly_time<=8)
-                        result=retry_monthly(identity,cue,layout,self.stop,refresh_card)
+                        result=retry_monthly(identity,cue,layout,self.stop,refresh_card,
+                                             cursor_sync=getattr(self.plan,'cursor_sync',True))
                         if result=='busy':
                             show('小月卡 · 等待鼠标空闲后复核领取页')
                         else:
                             pending_card=None
                             card_retried.add(cue.kind)
-                            if result in ('sent','restore'):
+                            if result=='sent':
                                 flow.monthly_time=time.monotonic()
-                                note='原窗口未恢复，请手动切回' if result=='restore' else '等待奖励提示或大世界'
-                                show('小月卡 · 已在前台补点一次，'+note)
-                            elif result=='focus':
-                                return '小月卡 · 游戏未能切至前台，未补点，请手动领取'
+                                show('小月卡 · 已在后台补点一次，等待奖励提示或大世界')
                             else:
                                 show('小月卡 · 窗口、画面或输入已变化，已取消补点')
                     continue
@@ -802,7 +844,14 @@ class Entry(QObject):
                     continue
                 now=time.monotonic()
                 flow.mark(identity,cue.kind,now,cue.point)
-                if cue.kind=='confirm':
+                if cue.kind=='saved_login':
+                    self.login_sent=now
+                    flow.pending_enter=None
+                    flow.used.discard((identity,'enter'))
+                    watch=None
+                    deadline=now+300
+                    show('已点击「一键登录」 · 等待进入游戏或账号验证')
+                elif cue.kind=='confirm':
                     watch=None
                     deadline=min(loading_limit,now+300)
                     show('已确认更新 · 等待游戏重启')

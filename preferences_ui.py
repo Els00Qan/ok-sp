@@ -108,6 +108,9 @@ def build_settings(p,cfg):
     import pyappify
     from pyappify.updates import uses_launcher
     managed=uses_launcher()
+    close_launcher=saved('close_launcher_after_start','启动后关闭启动器')
+    if managed:
+        field(box,'启动后关闭启动器','OK-SP 主窗口打开后，自动关闭本次启动它的 PyAppify 启动器。',close_launcher)
     package=not managed and pyappify.is_package_install() and pyappify.can_show_updater()
     def manage():
         u=p.updates
@@ -148,7 +151,7 @@ def build_settings(p,cfg):
     field(box,'画面检测','查看窗口预览和识别结果。',control(Icon.CAMERA,'窗口采集',lambda:p.switchTo(p.pages['capture'])))
     box=section('任务')
     field(box,'每日任务','管理游戏启动、历练预算、补活跃和完成后退出。',control(Icon.CALENDAR,'任务设置',daily))
-    field(box,'后台点击同步光标','所有后台点击都会短暂移动鼠标并归位。在「窗口设置 · 交互方式」下方开关。',control(Icon.SETTING,'窗口设置',p.open_window_panel))
+    field(box,'后台点击同步光标','在「窗口设置 → 交互方式」下可关闭鼠标同步。咖啡工坊的补点开关单独设置。',control(Icon.SETTING,'窗口设置',p.open_window_panel))
     box=section('月卡配置')
     field(box,'自动领取小月卡','后台漏点时，等鼠标空闲，短暂切到游戏核对同一张月卡，左键补点一次后恢复鼠标和原窗口。关闭后停下提醒。',saved('monthly_prompt','自动领取小月卡'))
     box=section('运行日志')

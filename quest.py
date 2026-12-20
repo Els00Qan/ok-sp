@@ -161,8 +161,7 @@ class Quest:
         p=(x*2,y*2)
         offset=x-640
         if abs(offset)>155:
-            if background:
-                if abs(offset)>430:return Seen(name+' · 目标在画面外，请转向目标')
+            if background and abs(offset)<=430:
                 action='right' if offset>0 else 'left'
             else:action='turn_right' if offset>0 else 'turn_left'
         elif dist<=2:

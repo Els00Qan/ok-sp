@@ -13,7 +13,9 @@ from screen import u, w, is_game
 DEFAULTS=dict(background=True, talk=True, skip=False,
               auto_combat=False, assume_combat=False, combat_background=True, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
-              hotel=False, hotel_start=False, hotel_route=False, hotel_click_ms=100,
+              hotel=False, hotel_start=False, hotel_route=False, hotel_return=True, hotel_click_ms=100,
+              hotel_level='', hotel_difficulty=0, hotel_team=0,
+              hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
               cursor_sync=True)
 
 
@@ -125,6 +127,7 @@ class BasicAttack:
     def __init__(self):
         self.held=None
         self.posted=None
+        self.posted_covered=False
         self.hits=0
         self.lock=threading.RLock()
         self.last=self.last_combat=0.
@@ -158,6 +161,7 @@ class BasicAttack:
                 if same_target(h,owner):
                     w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
                 self.posted=None
+                self.posted_covered=False
             if not self.held:return
             send('attack',True)
             self.held=None
@@ -172,7 +176,7 @@ class BasicAttack:
                 self.release()
             elif self.posted:
                 h,owner,_=self.posted
-                if not same_target(h,owner) or w.GetForegroundWindow()==h or w.IsIconic(h):
+                if not same_target(h,owner) or (w.GetForegroundWindow()==h)!=self.posted_covered or w.IsIconic(h):
                     self.release()
 
     def sustain(self,h,bg,allowed,shape,cfg):
@@ -180,9 +184,9 @@ class BasicAttack:
         with self.lock:
             now=time.monotonic()
             if now-self.last_combat>5 or down(wc.VK_ESCAPE):return False
-            if bg:
+            if bg or self.posted_covered:
                 if not self.posted or not background_combat(cfg):return False
-                ok=self._background(h,allowed,shape)
+                ok=self._background(h,allowed,shape,covered=not bg)
             else:
                 if not self.held or w.GetCursorInfo()[0]:return False
                 ok=self._update(h,bg,allowed,shape)
@@ -192,19 +196,26 @@ class BasicAttack:
     def update(self,h,bg,allowed,shape,cfg=None):
         with self.lock:
             self.last=self.last_combat=time.monotonic()
-            if bg:
+            covered=(not bg and background_combat(cfg) and w.GetForegroundWindow()==h
+                     and w.WindowFromPoint(w.GetCursorPos())!=h)
+            if bg or covered:
                 if self.held or not background_combat(cfg):
                     self.release()
                     return False
-                return self._background(h,allowed,shape)
+                return self._background(h,allowed,shape,covered=covered)
             if self.posted:
                 self.release()
                 return False
             return self._update(h,bg,allowed,shape)
 
-    def _background(self,h,allowed,shape):
+    def _background(self,h,allowed,shape,covered=False):
         # A separate window message pair. Never move, activate or inject desktop input.
-        if not allowed() or not is_game(h) or down(wc.VK_F8) or w.IsIconic(h) or w.GetForegroundWindow()==h:
+        def changed():
+            return ((w.GetForegroundWindow()==h)!=covered or
+                    (covered and (w.WindowFromPoint(w.GetCursorPos())==h or
+                                  any(down(k) for k in (1,2,4,16,17,18,91,92)))))
+        if (not allowed() or not is_game(h) or down(wc.VK_F8) or w.IsIconic(h) or changed()
+                or (self.posted and self.posted_covered!=covered)):
             self.release()
             return False
         _,_,width,height=w.GetClientRect(h)
@@ -216,16 +227,17 @@ class BasicAttack:
         if self.posted:return True
         self.hits+=1
         if self.hits<2:return False
-        if not allowed() or not same_target(h,owner) or w.GetForegroundWindow()==h or w.IsIconic(h):
+        if not allowed() or not same_target(h,owner) or changed() or w.IsIconic(h):
             self.release()
             return False
         self.lock_on(h,owner,pos)
         if (not allowed() or down(wc.VK_F8) or not same_target(h,owner) or w.IsIconic(h)
-                or w.GetForegroundWindow()==h or w.GetClientRect(h)!=(0,0,width,height)):
+                or changed() or w.GetClientRect(h)!=(0,0,width,height)):
             self.release()
             return False
         w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
         self.posted=(h,owner,pos)
+        self.posted_covered=covered
         return True
 
     def _update(self,h,bg,allowed,shape):
@@ -274,6 +286,44 @@ def mode_matches(h,background,attempt):
     return False
 
 
+def post_wheel(h,move,x,y,safe):
+    sx,sy=w.ClientToScreen(h,(x,y))
+    if not safe():return False
+    w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
+    if not safe():return False
+    w.PostMessage(h,wc.WM_MOUSEWHEEL,(WHEEL[move]&0xffff)<<16,((sy&0xffff)<<16)|(sx&0xffff))
+    return True
+
+def post_turn(h,move,seen,shape,cfg,safe):
+    if not seen.point:return False
+    height,width=physical_shape(shape)
+    x,_=client_point(shape,seen.point)
+    cx,cy=width//2,height//2
+    if not 0<=x<width or x==cx or (move=='turn_left')!=(x<cx):return False
+    percent,gain=(42,2) if cfg.get('weekly_nav') else (11,.56)
+    if cfg.get('quest') and cfg.get('navigate') and seen.action==move:percent,gain=4,.11
+    if cfg.get('hotel'):percent,gain=(29,1.8) if cfg.get('hotel_route') else (4,.11)
+    limit=width*percent//100
+    dx=max(-limit,min(limit,round((x-cx)*gain)))
+    if not safe():return False
+    w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
+    if not safe():return False
+    w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
+    return True
+
+def confined_camera(h,width,height):
+    # Unreal's foreground camera pins the pointer to the centre and confines
+    # it just inside the client. A topmost overlay can win the hit test there.
+    if w.GetForegroundWindow()!=h or w.IsIconic(h):return False
+    x,y=w.ClientToScreen(h,(0,0))
+    rect=(c.c_long*4)()
+    if not u.GetClipCursor(c.byref(rect)):return False
+    return all(0<d<=3 for d in (rect[0]-x,rect[1]-y,x+width-rect[2],y+height-rect[3]))
+
+def captured_center(h,width,height):
+    return (confined_camera(h,width,height) and
+            w.GetCursorPos()==w.ClientToScreen(h,(width//2,height//2)))
+
 def perform(h, move, seen, cfg, allowed, shape):
     if move not in SCANS and move not in WHEEL and move not in ('click','hold','guard','attack','turn_left','turn_right'):
         return False
@@ -303,7 +353,20 @@ def perform(h, move, seen, cfg, allowed, shape):
         can_turn = (cfg.get('daily_nav') or cfg.get('quest') and cfg.get('navigate')
                     or cfg.get('hotel') and cfg.get('hotel_start'))
         if not (can_turn and seen.point and safe()):return False
-        if w.WindowFromPoint(w.GetCursorPos())!=h:return False
+        covered=w.WindowFromPoint(w.GetCursorPos())!=h
+        if covered:
+            if not cfg.get('allow_covered_input'):return False
+            # Yaw can leave the pointer along the horizontal camera axis
+            # under an overlay. Re-arm only this hotel's
+            # foreground camera, never a freely moving desktop pointer.
+            if (cfg.get('cursor_sync') and cfg.get('hotel') and cfg.get('hotel_route')
+                    and confined_camera(h,width,height)):
+                cx,cy=w.ClientToScreen(h,(width//2,height//2))
+                px,py=w.GetCursorPos()
+                if py==cy and px!=cx and safe() and not any(down(k) for k in blocked):
+                    win32api.SetCursorPos((cx,cy))
+            if not (cfg.get('cursor_sync') and captured_center(h,width,height)):
+                return post_turn(h,move,seen,shape,cfg,safe)
         # Small relative yaw, followed by a fresh reading of the marker.
         if cfg.get('hotel') and cfg.get('hotel_route'):
             # Door targets are in 2560-wide coordinates. Recheck after a partial turn.
@@ -319,6 +382,7 @@ def perform(h, move, seen, cfg, allowed, shape):
             dx=max(-95,min(95,round((seen.point[0]-1280)*.11)))
         if (move=='turn_left')!=(dx<0):return False
         inp=Input(0,Event(mouse=Mouse(dx,0,0,1,0,0)))
+        if covered and (not captured_center(h,width,height) or any(down(k) for k in blocked)):return False
         return safe() and u.SendInput(1,c.byref(inp),c.sizeof(Input))==1
     hotel_click=(move in ('click','hotel_card') and cfg.get('hotel') and cfg.get('hotel_route')
                  and not cfg.get('prepare_combat') and seen.label.startswith('希尔伯特旅馆 · '))
@@ -326,6 +390,17 @@ def perform(h, move, seen, cfg, allowed, shape):
         x,y=client_point(shape,seen.point)
         if not (0<=x<width and 0<=y<height):return False
         pos=w.ClientToScreen(h,(x,y))
+        if (cfg.get('allow_covered_input')
+                and safe() and w.WindowFromPoint(pos)!=h):
+            # A topmost window can cover a focused game. Never click the desktop through it.
+            owner=win32process.GetWindowThreadProcessId(h)
+            def present():return same_target(h,owner)
+            def ready():return safe() and present() and not w.IsIconic(h) and not any(down(k) for k in blocked)
+            if move in WHEEL:return post_wheel(h,move,x,y,ready)
+            if cfg.get('cursor_sync') and cfg.get('refresh'):
+                return cursor_message(h,x,y,(y<<16)|x,ready,present,cfg['refresh'],
+                                      cfg.get('card_retry',False),attempt,coffee_retry=cfg.get('coffee_retry',False))
+            return bool(cfg.get('cursor_sync')) and cursor_click(h,x,y,(y<<16)|x,ready,present,attempt)
         if not safe() or w.WindowFromPoint(pos)!=h:
             return False
         win32api.SetCursorPos(pos)
@@ -340,6 +415,8 @@ def perform(h, move, seen, cfg, allowed, shape):
             inp=Input(0,Event(mouse=Mouse(0,0,WHEEL[move]&0xffffffff,0x800,0,0)))
             return safe() and u.SendInput(1,c.byref(inp),c.sizeof(Input))==1
     if move in ("hold","guard","attack") and w.WindowFromPoint(w.GetCursorPos())!=h:
+        if move=='guard' and seen.action==move and background_combat(cfg):
+            return background_input(h,move,seen,cfg,safe,shape,covered_guard=True)
         return False
     if not safe():
         return False
@@ -466,8 +543,10 @@ def cursor_click(h,x,y,pos,safe,target_exists,attempt=None):
         win32api.SetCursorPos(old)
 
 
-def background_input(h, move, seen, cfg, allowed, shape):
+def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
+    if covered_guard and (move!='guard' or seen.action!=move or not background_combat(cfg)):
+        return False
     daily=cfg.get('daily_nav') and cfg.get('prepare_combat')
     setup=cfg.get('prepare_combat') and background_combat(cfg)
     hotel=cfg.get('hotel') and not setup
@@ -481,7 +560,7 @@ def background_input(h, move, seen, cfg, allowed, shape):
         if seen.action!=move or not seen.label.startswith('希尔伯特旅馆 · '):return False
         if move not in ('attack','guard','dodge'):
             if not cfg.get('hotel_start'):return False
-            if move in ('hotel_card','click','back'):
+            if move in ('hotel_card','click','back','left','right'):
                 if not cfg.get('hotel_route'):return False
             elif move not in ('walk','near','F','turn_left','turn_right'):return False
     if move=='attack' and not (cfg.get('verified_battle') and
@@ -497,7 +576,7 @@ def background_input(h, move, seen, cfg, allowed, shape):
         return same_target(h,owner)
     def safe():
         return (allowed() and target_exists() and not w.IsIconic(h)
-                and mode_matches(h,True,attempt) and not down(wc.VK_F8)
+                and mode_matches(h,not covered_guard,attempt) and not down(wc.VK_F8)
                 and w.GetClientRect(h)==(0,0,width,height))
     height,width=physical_shape(shape)
     if not safe():
@@ -505,25 +584,11 @@ def background_input(h, move, seen, cfg, allowed, shape):
     if (daily or setup) and move in WHEEL:
         x,y=client_point(shape,seen.point)
         if not (0<=x<width and 0<=y<height):return False
-        sx,sy=w.ClientToScreen(h,(x,y))
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
-        if not safe():return False
-        w.PostMessage(h,wc.WM_MOUSEWHEEL,(WHEEL[move]&0xffff)<<16,((sy&0xffff)<<16)|(sx&0xffff))
-        return True
-    if (daily or hotel) and move in ('turn_left','turn_right'):
+        return post_wheel(h,move,x,y,safe)
+    quest_turn=cfg.get('quest') and cfg.get('navigate') and seen.action==move
+    if (daily or hotel or quest_turn) and move in ('turn_left','turn_right'):
         # A scoped mouse move only. Raw-input clients may ignore it.
-        if not seen.point:return False
-        x,_=client_point(shape,seen.point)
-        cx,cy=width//2,height//2
-        if not 0<=x<width or x==cx or (move=='turn_left')!=(x<cx):return False
-        percent,gain=(42,2) if cfg.get('weekly_nav') else (11,.56)
-        if hotel:percent,gain=(29,1.8) if cfg.get('hotel_route') else (4,.11)
-        limit=width*percent//100
-        dx=max(-limit,min(limit,round((x-cx)*gain)))
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
-        if not safe():return False
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
-        return True
+        return post_turn(h,move,seen,shape,cfg,safe)
     if move in VIRTUAL:
         vk=VIRTUAL[move]
         flags=(win32api.MapVirtualKey(vk,0)<<16)|1

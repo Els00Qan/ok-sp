@@ -4,7 +4,8 @@ from entry import STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
 from combat import Guard
 from daily_vision import navigation, weekly_complete
-from hotel import Hotel, room
+from hotel import Hotel, Checkout, room
+from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
 from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup, verified_this_run, remember_verified
@@ -41,6 +42,8 @@ class Worker(QObject):
         self.version=0
         self.exit=threading.Event()
         self.probe=False
+        self.hotel_chest=Chest()
+        self.hotel_checkout=Checkout()
         self.retry_budget=resilience.RetryBudget()
         self.thread=threading.Thread(target=self.run,name='SilverPalace',daemon=True)
 
@@ -58,6 +61,10 @@ class Worker(QObject):
         self.preparing=False
         self.version+=1
         self.attack.release()
+        # A capture retry during checkout must not treat the difficulty
+        # screen as a fresh registration. Reset only for a new hotel task.
+        if cfg.get('hotel') and not paused_hotel:
+            self.hotel_checkout=Checkout()
         self.cfg=self.edition_config(cfg)
         self.live=live
         self.preparing=prepare and not live and cfg.get('auto_combat',False)
@@ -119,7 +126,7 @@ class Worker(QObject):
             if Viewport.detect(img)!=layout:return False
             fresh=task_frame(layout.frame(img))
             return setup.propose(fresh)==step
-        options=dict(self.cfg,prepare_combat=True)
+        options=dict(self.cfg,prepare_combat=True,allow_covered_input=self.cfg.get('background',False))
         dispatch=background_input if bg else perform
         if refresh() and dispatch(h,step.action,step.seen(),options,valid,layout):
             self.event.emit('自动战斗 · '+step.label)
@@ -158,7 +165,7 @@ class Worker(QObject):
         guard=Guard()
         attack=self.attack
         setup=Setup()
-        hotel=Hotel()
+        hotel=Hotel(self.hotel_chest,self.hotel_checkout)
         quest=Quest()
         prev_task=None
         h=0
@@ -190,7 +197,7 @@ class Worker(QObject):
                     gate=Gate()
                     guard.reset()
                     quest=Quest()
-                    hotel=Hotel()
+                    hotel=Hotel(self.hotel_chest,self.hotel_checkout)
                     prev_task=None
                 try:
                     # A minimized game may stop rendering. Keep the verified window
@@ -215,7 +222,7 @@ class Worker(QObject):
                         setup_wait=None
                         h=locate()
                         quest=Quest()
-                        hotel=Hotel()
+                        hotel=Hotel(self.hotel_chest,self.hotel_checkout)
                         guard.reset()
                         gate=Gate()
                         if not h:
@@ -369,10 +376,11 @@ class Worker(QObject):
                         controller=hotel
                         picture=small if raw.shape[1]>=1280 else None
                         seen=task_seen=hotel.observe(picture,battle,vision,cfg,stamp)
-                        if hotel.result_hits>=2 and self.live and version==self.version and not probe:
-                            attack.release()
+                        stop_hotel=hotel.reward_page or hotel.entry.halted or hotel.checkout.halted
+                        if (hotel.manual_finish or stop_hotel) and self.live and version==self.version and not probe:
+                            attack.end_battle()
                             self.live=False
-                            self.halted.emit('希尔伯特旅馆已到退房页，任务结束，请手动结算')
+                            self.halted.emit(seen.label if stop_hotel or hotel.stage=='finish' else '希尔伯特旅馆已到退房页，任务结束，请手动结算')
                             continue
                         # Guard already proves a live battle; the hotel count and
                         # boss-health OCR only enrich its label. Do not make the
@@ -381,7 +389,7 @@ class Worker(QObject):
                         # only guard/dodge prompts were handled. Keep holding while
                         # the battle is live, and stop only when the count is
                         # confirmed complete or the room proof has been lost.
-                        basic=basic and not ('已完成' in seen.label
+                        basic=basic and not (hotel.attack_blocked or '已完成' in seen.label
                                              or '请先显示旅馆房间进度' in seen.label)
                         if not basic:attack.release()
                     elif auto and battle:
@@ -459,6 +467,10 @@ class Worker(QObject):
                         if CLOCK()-stamp>=.16:
                             attack.release()
                             continue
+                        if (hotel_on and attack.posted and seen.action not in ('guard','dodge')
+                                and hotel.retry_hold(stamp)):
+                            attack.release()
+                            self.event.emit('希尔伯特旅馆 · 战斗进度未变化，重新按住普攻')
                         holding=attack.update(h,bg,allowed,layout,cfg)
                         if seen.action not in ('guard','dodge'):continue
                         cfg=dict(cfg,holding_attack=holding)
@@ -476,7 +488,8 @@ class Worker(QObject):
                         if not (bg_allowed and battle):continue
                         cfg=dict(cfg,verified_battle=True)
                     attempt=InputAttempt()
-                    sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt),allowed,layout))
+                    covered=bool(cfg.get('background') and hotel_on and not cfg.get('hotel_claim'))
+                    sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
                     if move:
                         self.journal.add('input',move=move,label=seen.label,background=bool(bg),
                                          pressed=bool(attempt.pressed),

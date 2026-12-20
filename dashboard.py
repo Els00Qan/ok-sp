@@ -6,7 +6,6 @@ from pathlib import Path
 import psutil
 from update_ui import VERSION, RELEASES
 from actions import DEFAULTS
-from race_vision import COURSES
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 from qfluentwidgets import (FluentIcon as Icon, ComboBox, SpinBox, ListWidget,
@@ -106,11 +105,27 @@ def trigger_pages(p,cfg):
             if extra:
                 with QSignalBlocker(extra):
                     extra.setValue(DEFAULTS[options[-1][0]])
+            if key=='hotel':
+                for select in p.hotel_choices.values():
+                    with QSignalBlocker(select):select.setCurrentIndex(0)
+                with QSignalBlocker(p.hotel_budget):
+                    p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
+                with QSignalBlocker(p.hotel_drops):
+                    p.hotel_drops.setCurrentIndex(0)
             p.sync()
         body=tasks.detail_page(key,action or Button('go','启用任务',Icon.POWER_BUTTON,enable,36),reset)
         formbox=tasks.forms[key]
         for name, title, hint in options:
-            if name in ('hold','dodge_ms','hotel_click_ms'):
+            if key=='hotel' and name in p.hotel_choices:
+                item=p.hotel_choices[name]
+                item.currentIndexChanged.connect(p.sync)
+            elif name=='hotel_drops':
+                item=p.hotel_drops
+                item.currentIndexChanged.connect(p.sync)
+            elif name=='hotel_budget':
+                item=p.hotel_budget
+                item.valueChanged.connect(p.sync)
+            elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
                 item.valueChanged.connect(p.sync)
             else:
@@ -136,10 +151,38 @@ def trigger_pages(p,cfg):
         ('navigate','跟随标记移动','分段调整方向，距离没有缩短时停步。'),
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
+    p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
+    from hotel_chest import DROP_PAIRS
+    from hotel_setup import ROMAN,TEAMS,TIERS
+    p.hotel_choices={}
+    for name,options in (
+            ('hotel_level',[('沿用当前关卡','')]+[(t.removesuffix('层级'),t) for t in TIERS]),
+            ('hotel_difficulty',[('沿用当前难度',0)]+[('难度 '+s,i) for i,s in enumerate(ROMAN) if i]),
+            ('hotel_team',[(s,i) for i,s in enumerate(TEAMS)])):
+        box=ComboBox()
+        box.setFixedWidth(196)
+        for title,value in options:
+            box.addItem(title,userData=value)
+            if value==cfg[name]:box.setCurrentIndex(box.count()-1)
+        p.hotel_choices[name]=box
+    p.hotel_drops=ComboBox()
+    p.hotel_drops.setFixedWidth(256)
+    p.hotel_drops.addItem('沿用游戏所选',userData='')
+    for pair in DROP_PAIRS:p.hotel_drops.addItem(pair,userData=pair)
+    if cfg['hotel_drops'] in DROP_PAIRS:
+        p.hotel_drops.setCurrentIndex(1+list(DROP_PAIRS).index(cfg['hotel_drops']))
     p.hotel_go=control(Icon.PLAY_SOLID,'运行任务',p.toggle_hotel,True)
-    p.hotel_status=add('hotel','请先进入旅馆，把层级、难度和编队配置到「登记入住」（中途开始是「续订客房」）出现，再点「运行任务」。助手只识别并点击这个按钮，配置有问题请自己处理。跟随「后台运行」设置。商店、事件和结算由你操作，F8 停止。',[
-        ('hotel_start','自动跑向沙漏并开战','对准蓝色或红色沙漏，分段靠近。确认「F 开启战斗」后按一次 F。'),
-        ('hotel_route','自动选卡和过门（测试）','需开启上方开战选项。三选一默认选首张，优先普通战斗门。编队由你自己配置。'),
+    p.hotel_status=add('hotel','指定关卡可从旅馆大厅启动。入住前核对层级、难度和推荐队伍，房间内接手则继续当前局。商店和事件由你操作，F8 停止。',[
+        ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次 F。'),
+        ('hotel_route','自动选卡和过门（测试）','需开启上方开战选项。默认点中间卡片，优先普通战斗门。'),
+        ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
+        ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
+        ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
+        ('hotel_return','通关后返回大世界','处理完宝箱后自动退房，返回大世界即停止。退房后未领的宝箱无法补领。'),
+        ('hotel_claim','领取住宿激励','开启后寻找途中和通关宝箱，消耗精力领奖。关闭时跳过宝箱。'),
+        ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
+        ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
+        ('hotel_double','优先双倍领取','预算和余额都够 120 点时领双倍，否则只领一份。'),
         ('hotel_click_ms','点击延迟','点击进入旅馆、选卡和选门后最少等待的时间。仍会核对两帧画面，漏点时可调高。')],p.hotel_delay,p.hotel_go)
 
 
@@ -185,7 +228,7 @@ def daily_page(p,cfg):
         c.setToolTip(tip)
         grid.addWidget(c,index//2,index%2)
         return c
-    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'手动登录后自动继续，可从小月卡领取或关闭页接手')
+    p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'先检查游戏，未启动时打开官方启动器。已有账号自动点一次「一键登录」，需验证时等待手动处理。')
     p.daily_spend=check('按预算清体力',cfg['daily_spend'],1,'记住勾选状态，按本次上限刷历练，不购买精力')
     p.daily_estate=check('一键派遣',cfg['daily_estate'],2,'先领左上角地产收益，再打开右侧协助并一键派遣。进行中不召回。')
     p.daily_rewards=check('领取日常奖励',cfg['daily_rewards'],3,'历练和派遣后检查城中漫游，再领侦探行令和阶段计划')
@@ -369,19 +412,6 @@ def manual_pages(p,cfg):
     p.rounds.valueChanged.connect(p.cafe_hint)
     p.cafe_hint()
 
-    start=list(COURSES).index('cathedral')
-    p.race_only=control(Icon.PLAY_SOLID,'只比赛，不领奖',lambda:p.start_race(False),True)
-    content=tasks.detail_page('race',p.race_only,lambda:p.race_course.setCurrentIndex(start))
-    p.race_course=ComboBox()
-    for track,(title,_) in COURSES.items():
-        p.race_course.addItem(title,userData=track)
-    p.race_course.setCurrentIndex(start)
-    p.race_course.setFixedWidth(204)
-    field(tasks.forms['race'],'选择赛道','每次只跑一场，共 2 圈。',p.race_course)
-    content.addWidget(caption('试用功能。请从万能事务、对应接待员或所选赛道的赛前菜单开始。'))
-    p.race_claim=control(Icon.ACCEPT,'比赛并领奖 · 25 体力',lambda:p.start_race(True))
-    content.addWidget(p.race_claim,0,Qt.AlignRight)
-
 def capture(p,cfg):
     stack=page(p,'capture','窗口采集')
     bar=card(stack)
@@ -404,7 +434,7 @@ def capture(p,cfg):
     p.buttons['background']=background
     background.checkedChanged.connect(p.sync)
     form(side,Icon.VIDEO,'后台运行',widget=background)
-    side.addWidget(caption('点击顶部游戏窗口栏可切换截图方式。游戏可能忽略后台输入。所有任务默认允许后台运行，关闭后切出暂停。'))
+    side.addWidget(caption('切出游戏后，各项任务继续向游戏窗口发送消息。请勿最小化游戏。点击顶部窗口栏可关闭鼠标同步。游戏可能忽略后台输入。'))
     p.ocr_result=caption()
     p.ocr_result.setTextInteractionFlags(Qt.TextSelectableByMouse)
     p.ocr_result.setAttribute(Qt.WA_TransparentForMouseEvents,False)

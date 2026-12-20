@@ -6,6 +6,73 @@ from actions import background_input, DEFAULTS, perform, BasicAttack
 from vision import Seen
 
 class Background(unittest.TestCase):
+    def test_overlay_turn_needs_foreground_capture_for_physical_motion(self):
+        with (patch('actions.w') as win, patch('actions.u') as user,
+              patch('actions.is_game',return_value=True),patch('actions.down',return_value=False)):
+            win.GetForegroundWindow.return_value=10
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            win.GetCursorPos.return_value=(640,360)
+            win.WindowFromPoint.return_value=20
+            win.ClientToScreen.side_effect=lambda h,p:p
+            user.SendInput.return_value=1
+            cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,allow_covered_input=True)
+            def turn():
+                return perform(10,'turn_right',Seen('门','turn_right',(1500,340)),cfg,lambda:True,(720,1280))
+            def clip(ref):
+                ref._obj[:]=(1,1,1279,719)
+                return True
+            user.GetClipCursor.return_value=False
+            self.assertTrue(turn())
+            user.SendInput.assert_not_called()
+            user.GetClipCursor.side_effect=clip
+            self.assertTrue(turn())
+            win.GetCursorPos.return_value=(1278,360)
+            with patch('actions.win32api.SetCursorPos') as move:
+                move.side_effect=lambda point:setattr(win.GetCursorPos,'return_value',point)
+                cfg['cursor_sync']=False
+                self.assertTrue(turn())
+                move.assert_not_called()
+                cfg['cursor_sync']=True
+                self.assertTrue(turn())
+                move.assert_called_once_with((640,360))
+            win.GetForegroundWindow.return_value=20
+            self.assertFalse(turn())
+            self.assertEqual(user.SendInput.call_count,2)
+
+    def test_guard_over_overlay_uses_only_game_messages_during_auto_combat(self):
+        with (patch('actions.w') as win,patch('actions.is_game',return_value=True),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(8,88)),
+              patch('actions.down',return_value=False),patch('actions.send') as physical):
+            win.GetForegroundWindow.return_value=10
+            win.GetClientRect.return_value=(0,0,1280,720)
+            win.WindowFromPoint.return_value=20
+            win.IsIconic.return_value=False
+            opts=dict(DEFAULTS,auto_combat=True,holding_attack=True,background=True)
+            def guard():
+                return perform(10,'guard',Seen('提示','guard'),opts,lambda:True,(720,1280))
+            self.assertTrue(guard())
+            pos=360<<16|640
+            self.assertEqual([c.args for c in win.PostMessage.call_args_list],
+                             [(10,wc.WM_RBUTTONDOWN,wc.MK_RBUTTON|wc.MK_LBUTTON,pos),
+                              (10,wc.WM_RBUTTONUP,wc.MK_LBUTTON,pos)])
+            for key in ('guard','background','combat_background','auto_combat'):
+                opts[key]=False
+                self.assertFalse(guard())
+                opts[key]=True
+            self.assertEqual(win.PostMessage.call_count,2)
+            physical.assert_not_called()
+
+    def test_background_quest_turn_is_bounded(self):
+        from quest import Quest,Objective
+        q=Quest()
+        obj=Objective('目标','前往目标',25)
+        self.assertEqual(q.navigation(obj,(1090,300),True).action,'turn_right')
+        self.assertEqual(q.navigation(obj,(173,300),True).action,'turn_left')
+        self.assertEqual(q.navigation(obj,(404,300),True).action,'left')
+        q.turns=8
+        self.assertFalse(q.navigation(obj,(173,300),True).action)
+
     def test_messages(self):
         events=[]
         def listener(h,msg,wp,lp):
@@ -47,6 +114,12 @@ class Background(unittest.TestCase):
                     self.assertTrue(op(key,dict(DEFAULTS,quest=True)))
                     self.assertEqual([(m,v) for m,v,_ in events[-2:]],[(256,vk),(257,vk)])
                 self.assertFalse(op('turn_right',dict(DEFAULTS,quest=True)))
+                turn=Seen('任务转向','turn_left',(200,720))
+                for enabled in (False,True):
+                    opts=dict(DEFAULTS,quest=True,navigate=enabled)
+                    self.assertEqual(background_input(h,'turn_left',turn,opts,lambda:True,(720,1280)),enabled)
+                    w.PumpWaitingMessages()
+                self.assertEqual([m for m,_,_ in events[-2:]],[wc.WM_MOUSEMOVE]*2)
                 self.assertFalse(op('attack',dict(DEFAULTS,quest=True,quest_fight=True)))
                 daily=dict(DEFAULTS,prepare_combat=True,daily_nav=True)
                 for key in ('menu','todo','scroll_down','turn_left'):
@@ -81,13 +154,31 @@ class Background(unittest.TestCase):
                     ok=background_input(h,move,seen,options,lambda:True,(720,1280))
                     w.PumpWaitingMessages()
                     return ok
-                for key in ('walk','turn_left','F','back','click','hotel_card'):
+                for key in ('walk','turn_left','F','back','left','right','click','hotel_card'):
                     self.assertFalse(room(key,dict(hotel,hotel_start=False)))
                     self.assertTrue(room(key))
                 self.assertEqual(events[-2][1],ord('1'))
                 self.assertFalse(room('hotel_card',dict(hotel,hotel_route=False)))
                 self.assertFalse(room('attack'))
                 self.assertTrue(room('attack',dict(hotel,verified_battle=True)))
+                # Drive the actual daily dispatcher against the same hidden window.
+                from daily import Route
+                from daily_vision import Plan
+                from unittest.mock import Mock
+                route=Mock(plan=Plan(cursor_sync=False),h=h,stamp=0,shape=(720,1280))
+                route.valid.return_value=True
+                with patch('daily.clock',return_value=0),patch('daily.focus') as focus:
+                    start=len(events)
+                    Route.send(route,'click',(458,159))
+                    Route.send(route,'turn_right',(848,180))
+                    Route.send(route,'F')
+                    w.PumpWaitingMessages()
+                    focus.assert_not_called()
+                    physical.assert_not_called()
+                    cursor.assert_not_called()
+                    self.assertEqual([event[0] for event in events[start:]],
+                                     [wc.WM_ACTIVATE,512,513,514,512,512,256,257])
+                    self.assertEqual(events[start+2][2],159<<16|458)
                 # Background combat never uses the physical input route.
                 cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
                 attack=BasicAttack()
@@ -120,6 +211,27 @@ class Background(unittest.TestCase):
         finally:
             w.DestroyWindow(h)
             w.UnregisterClass(atom,window.hInstance)
+
+    def test_covered_combat_uses_messages_and_releases_on_focus_change(self):
+        with (patch('actions.w') as win,patch('actions.send') as physical,
+              patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(2,3))):
+            win.GetForegroundWindow.return_value=10
+            win.WindowFromPoint.return_value=30
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            attack=BasicAttack()
+            cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
+            def hold():return attack.update(10,False,lambda:True,(720,1280),cfg)
+            self.assertFalse(hold())
+            self.assertTrue(hold())
+            attack.watch()
+            self.assertTrue(attack.posted)
+            win.GetForegroundWindow.return_value=30
+            attack.watch()
+            self.assertIsNone(attack.posted)
+            self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],[519,520,513,514])
+            physical.assert_not_called()
 
     def test_background_release_and_no_foreground_fallback(self):
         cfg=dict(DEFAULTS,auto_combat=True,combat_background=True)
@@ -316,6 +428,27 @@ class Background(unittest.TestCase):
                                              cfg,lambda:True,(720,1280)))
             # Missing key still syncs, so hand-built configs behave the same.
             self.assertEqual([c.args[0] for c in move.call_args_list],[(300,200),(40,50)])
+
+    def test_daily_covered_button_uses_only_game_messages(self):
+        with (patch('actions.w') as win,patch('actions.win32api.SetCursorPos'),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(11,12)),
+              patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),
+              patch('actions.send') as send):
+            win.GetForegroundWindow.return_value=10
+            win.WindowFromPoint.return_value=22
+            win.GetClientRect.return_value=(0,0,1280,720)
+            win.IsIconic.return_value=False
+            cfg=dict(daily_nav=True,cursor_sync=True,allow_covered_input=True,prepare_combat=True)
+            def click():
+                return perform(10,'click',Seen('每日任务','click',(1508,854)),cfg,lambda:True,(720,1280))
+            self.assertTrue(click())
+            self.assertEqual([c.args[0] for c in win.PostMessage.call_args_list],[10,10,10])
+            win.ClientToScreen.return_value=(754,427)
+            self.assertTrue(perform(10,'scroll_down',Seen('每日任务','scroll_down',(1508,854)),cfg,lambda:True,(720,1280)))
+            cfg['allow_covered_input']=False
+            self.assertFalse(click())
+            self.assertEqual(win.PostMessage.call_count,5)
+            send.assert_not_called()
 
     def test_foreground_click(self):
         with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move,patch('actions.is_game',return_value=True),patch('actions.down',return_value=False),patch('actions.send') as send:

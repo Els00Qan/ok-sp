@@ -1,5 +1,6 @@
 """Silver Palace window backend for Qian0318/sp-auto-coffee (MIT, spcoffee/LICENSE)."""
 import logging,threading,time
+import numpy as np
 import resilience
 from pathlib import Path
 from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con,redact_preview_uid
@@ -7,8 +8,7 @@ from actions import InputAttempt,down,perform,background_input,send
 from vine_entry import marker,world
 from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
-from affairs import Affairs,CafeBot,CoffeeInputBusy
-from race import Race,RacePlan
+from affairs import Affairs,CafeBot,CoffeeInputBusy,gray720,selection_page
 from vine import (Vine,VinePlan,ResumablePageChange,delayed_click_check,
                   RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE)
 from spcoffee import coffee_bot as core
@@ -16,6 +16,8 @@ from PySide6.QtCore import QObject,Signal
 import pythoncom
 
 CONFIG=Path(__file__).resolve().parent/'spcoffee'/'config.json'
+# Bounds of the top-anchored selection panel on the 2560 x 1440 input canvas.
+CARD_LEFT,CARD_BOTTOM=1880,1100
 
 class CoffeeLog(logging.Handler):
     def __init__(self,notify):
@@ -47,9 +49,11 @@ class Bridge:
         self.last_frame=None
         self.last_background=None
         self.payment_check=None
+        self.unpaid_vine=False
         self.vine_report=None
         self.bg_clicked=False
         self.coffee_click=False
+        self.coffee_panel=False
         self.card_retry=None  # Optional predicate for a late card toggle.
 
     def valid(self):
@@ -86,8 +90,10 @@ class Bridge:
         if self.dims is not None and layout!=self.dims:
             raise core.AbortRequested('游戏画面布局变化，准备重新连接事务',final=False)
         self.dims=layout
+        native=img
         img=layout.frame(img)
-        if self.cursor_sync or self.vine_report is not None:
+        # A focus switch still needs the authorizing frame in message-only mode.
+        if self.coffee_click or self.cursor_sync or self.vine_report is not None:
             self.last_frame=img
             self.last_background=bg
         if time.monotonic()>=self.next_preview:
@@ -95,6 +101,16 @@ class Bridge:
             redact_preview_uid(pic)
             self.preview(pic)
             self.next_preview=time.monotonic()+.6
+        # On tall clients the ingredient cards are anchored to the top. The
+        # general HUD mapping otherwise samples the 雪顶 label as its marker.
+        # Keep the unmodified HUD frame for delayed_click_check and previews.
+        self.coffee_panel=False
+        if self.coffee_click and layout.vertical and len(layout.logical)==6 and selection_page(gray720(img)):
+            self.coffee_panel=True
+            h,w=img.shape[:2]
+            left,bottom=round(w*CARD_LEFT/2560),round(h*CARD_BOTTOM/1440)
+            img=img.copy()
+            img[:bottom,left:]=native[:bottom,left:]
         return img
 
     def grab(self):
@@ -112,6 +128,11 @@ class Bridge:
     def click(self,point,*,retry_check=None,entry_check=None):
         x,y=point
         pixel=(round(x*2560/self.config.baseline[0]),round(y*1440/self.config.baseline[1]))
+        if self.coffee_panel and pixel[0]>=CARD_LEFT and pixel[1]<CARD_BOTTOM:
+            # client_point will apply the normal HUD mapping once at send time.
+            height=self.dims.logical[-1]
+            logical_y=np.interp(pixel[1]*height/1440,self.dims.physical,self.dims.logical)
+            pixel=(pixel[0],round(logical_y*1440/height))
         result=self._input('click',pixel,retry_check=retry_check,entry_check=entry_check)
         self.stop.wait(.100 if self.coffee_click else .05)
         return result
@@ -249,6 +270,8 @@ class Bridge:
             return False
         seen=Seen('事务',move,pixel)
         opts=dict(background=self.background,cursor_sync=self.cursor_sync or coffee_retry,
+                  allow_covered_input=(self.background and self.cursor_sync and self.payment_check is None
+                                       and (coffee or (vine and self.unpaid_vine))),
                   refresh=refreshed,coffee_retry=coffee_retry,
                   coffee_click=self.coffee_click,card_retry=bool(self.card_retry),vine_entry=move=='menu')
         switching=(vine or coffee) and self.last_background is not None and self.last_background!=bg
@@ -417,8 +440,7 @@ class Coffee(QObject):
                         if self.stop.wait(.05):raise core.AbortRequested('事务已停止')
                         if w.GetForegroundWindow()==h:break
                 cfg=core.load_config(CONFIG)
-                # Coffee and race plans carry no cursor flag, so they follow the
-                # global setting. Vine passes its own value through the plan.
+                # Coffee follows the global setting. Vine has its own cursor flag.
                 sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
                 bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync)
                 v=None
@@ -429,8 +451,6 @@ class Coffee(QObject):
                             for key,value in vine_state.items():setattr(v,key,value)
                             v.resume_keep=bool(vine_state.get('round'))
                         return v.run()
-                    if isinstance(plan,RacePlan):
-                        return Race(bridge,self.event.emit,plan,Vision()).run()
                     # Only the coffee paths use the slower click cadence.
                     bridge.coffee_click=True
                     bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.exact_ten else None)

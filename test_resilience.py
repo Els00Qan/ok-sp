@@ -43,14 +43,14 @@ class RetryPolicy(TestCase):
     def test_stop_intent_is_structured_not_message_text(self):
         from spcoffee import coffee_bot as core
         final=[
-            core.AbortRequested('检测到手动输入，停止控马'),  # race.py:162
+            core.AbortRequested('检测到手动输入，已停止事务'),
             core.AbortRequested('本次事务超时，已停止'),
             core.AbortRequested('游戏窗口已关闭或更换，已停止事务'),
             core.AbortRequested('已停止红藤秘弈'),
         ]
         transient=[
             core.AbortRequested('游戏画面布局变化，准备重新连接事务',final=False),
-            core.AbortRequested('焦点变化，停止控马',final=False),
+            core.AbortRequested('焦点变化，暂停事务',final=False),
             core.AbortRequested('游戏已最小化，已暂停事务',final=False),
             core.AbortRequested('后台点击暂停 · 选牌状态变化',final=False),
         ]

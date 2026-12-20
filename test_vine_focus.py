@@ -54,6 +54,15 @@ class WindowFixture(TestCase):
 class CoffeeEntrySwitch(WindowFixture):
     point=(2156,1320)
 
+    def test_message_only_coffee_keeps_frame_for_focus_recheck(self):
+        self.assertIsNotNone(self.b.last_frame)
+        self.assertIs(self.b.last_background,False)
+        self.focus(2)
+        self.b.click(self.point,entry_check=self.guard)
+        self.move.assert_not_called()
+        self.send.assert_not_called()
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+
     def setUp(self):
         super().setUp()
         self.b.vine_report=None
@@ -62,6 +71,14 @@ class CoffeeEntrySwitch(WindowFixture):
         self.focus(1)
         self.b.raw()
         self.guard=Mock(return_value=True)
+
+    def test_covered_cafe_entry_with_sync_targets_game_only(self):
+        self.b.cursor_sync=True
+        self.win.WindowFromPoint.return_value=2
+        self.b.click(self.point,entry_check=self.guard)
+        self.send.assert_not_called()
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+        self.assertTrue(all(c.args[0]==1 for c in self.win.PostMessage.call_args_list))
 
     def test_temporary_overlay_before_press_rechecks_button(self):
         self.win.WindowFromPoint.side_effect=[2]+[1]*8
@@ -454,6 +471,15 @@ class FocusSwitch(WindowFixture):
         self.move.assert_not_called()
         self.send.assert_not_called()
         self.win.PostMessage.assert_not_called()
+
+    def test_unpaid_vine_with_overlay_never_sends_desktop_click(self):
+        self.focus(1)
+        self.b.raw()
+        self.b.unpaid_vine=True
+        self.win.WindowFromPoint.return_value=2
+        self.b.click(self.point)
+        self.send.assert_not_called()
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
 
     def test_other_foreground_only_tasks_keep_their_stop_policy(self):
         self.b.vine_report=None
