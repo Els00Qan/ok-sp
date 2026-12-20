@@ -2,6 +2,7 @@
 import unittest
 from unittest.mock import Mock, call, patch
 from pathlib import Path
+import daily_vision as dv
 from daily import Daily, Ledger, Route, RewardApproach, start_stage
 from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
@@ -234,6 +235,64 @@ class DailyTakeover(unittest.TestCase):
         r.send.assert_called_once_with('menu')
         r.enter.assert_not_called()
         r.select.assert_called_once()
+
+
+class BattlePass(unittest.TestCase):
+    def test_weekly_cap_toast_or_full_counter_only(self):
+        for toast,counter,expected in (
+                ('已达本周经验上限','',True),
+                ('','本周经验上限：12000/12000',True),
+                ('','本周经验上限:9800/12000',False),
+                ('','本周经验上限:0/0',False),
+                ('本周经验上限','',False),
+                ('','12000/12000',False)):
+            with self.subTest(toast=toast,counter=counter):
+                reader=Mock()
+                reader.words.side_effect=[[(toast,644,105)],[(counter,1026,176)]]
+                self.assertEqual(dv.pass_weekly_cap(None,reader),expected)
+
+    def route(self):
+        r=Route.__new__(Route)
+        r.plan=Plan()
+        r.book=Ledger(r.plan)
+        r.free=0
+        for name in ('note','menu','page','home','click','reader','attack','cam','gifts','stages'):
+            setattr(r,name,Mock())
+        r.stable=lambda read,*args:read(None)
+        return r
+
+    def test_cap_before_or_after_click_exits_and_continues(self):
+        for before in (True,False):
+            r=self.route()
+            r.page.side_effect=['world','pass_tasks','pass_tasks','pass_tasks']
+            with patch('daily.dv.scene',return_value='pass_tasks'), \
+                 patch('daily.dv.pass_weekly_cap',side_effect=[True] if before else [False,True]), \
+                 patch('daily.dv.red',return_value=True),patch('daily.dv.gray'), \
+                 patch('daily.dv.locate',return_value=(936,659)):
+                r.execute()
+            self.assertEqual(r.click.call_args_list,[] if before else [call(936,659)])
+            r.home.assert_called_once()
+            r.stages.assert_called_once()
+            self.assertEqual(r.free,0)
+
+    def test_cap_on_takeover_does_not_reopen_pass(self):
+        r=self.route()
+        r.page.return_value='pass_tasks'
+        with patch('daily.dv.scene',return_value='pass_tasks'),patch('daily.dv.pass_weekly_cap',return_value=True):
+            r.execute()
+        r.home.assert_called_once()
+        r.menu.assert_not_called()
+        r.stages.assert_called_once()
+
+    def test_normal_claim_still_checks_track(self):
+        r=self.route()
+        r.page.side_effect=['pass_tasks']*3+['pass_track']*2
+        with patch('daily.dv.pass_reward',side_effect=[(936,659),(),()]):
+            r.battle_pass()
+        self.assertEqual(r.free,1)
+        r.click.assert_called_once_with(936,659)
+        r.home.assert_called_once()
+        self.assertFalse(r.book.pass_capped)
 
 
 class Budgets(unittest.TestCase):
@@ -897,12 +956,40 @@ class WeeklyClaim(unittest.TestCase):
         self.assertEqual((r.book.confirmed,r.book.pending),(120,0))
         r.leave_detail.assert_called_once()
 
-    def test_weekly_marker_falls_back_to_large_bright_loop(self):
+    def test_weekly_world_return_reselects_only_for_another_paid_round(self):
+        for budget,resumed,selected in ((120,False,True),(120,False,False),(60,False,False),(120,True,False)):
+            with self.subTest(budget=budget,resumed=resumed,selected=selected):
+                r=Route.__new__(Route)
+                r.plan=Plan(group='重案回顾',name='永恒与瞬息',budget=budget)
+                r.book=Ledger(r.plan)
+                r.at_detail=True
+                r.reader=None
+                r.note=Mock()
+                r.click=Mock()
+                r.leave_detail=Mock()
+                r.stable=Mock(side_effect=[Bill(124,60,1,1),(643,650),'world'])
+                r.select=Mock(return_value=selected)
+                self.assertEqual(r.payout(resumed=resumed),selected)
+                self.assertFalse(r.at_detail)
+                self.assertEqual(r.select.call_count,int(budget==120 and not resumed))
+                r.leave_detail.assert_not_called()
+                self.assertEqual((r.book.confirmed,r.book.pending,r.book.remaining),(60,0,64))
+
+    def test_weekly_marker_rejects_bright_patches_and_finds_crossing_trails(self):
         import cv2
         import numpy as np
-        import daily_vision as dv
         img=np.zeros((720,1280,3),np.uint8)
-        cv2.ellipse(img,(400,210),(180,95),0,0,360,(255,255,255),-1)
+        white=(255,255,255)
+        cv2.ellipse(img,(955,210),(180,95),0,0,360,white,-1)
+        cv2.rectangle(img,(220,375),(600,480),white,-1)
+        cv2.circle(img,(650,250),68,white,-1)
+        cv2.ellipse(img,(400,210),(180,65),0,0,360,white,12)
+        self.assertIsNone(dv.weekly_marker(img))
+        img[120:300,180:600]=0
+        t=np.arange(0,2*np.pi,.01)
+        loop=np.column_stack((400+180*np.sin(t),210+48*np.sin(2*t))).astype(np.int32)
+        cv2.polylines(img,[loop],True,white,10)
+        self.assertIsNotNone(dv._weekly_blob(dv.gray(img)[:592]))
         point=dv.weekly_marker(img)
         self.assertIsNotNone(point)
         self.assertAlmostEqual(point[0],400,delta=12)

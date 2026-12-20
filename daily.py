@@ -56,6 +56,7 @@ class Ledger:
         self.leisure=0
         self.pending=0
         self.remaining=None
+        self.pass_capped=False
 
     @property
     def left(self):
@@ -451,7 +452,12 @@ class Route:
             self.click(593 if tab=='pass_tasks' else 532,43)
             self.wait(.40)
         self.page(tab)
-        return self.stable(lambda img:dv.pass_reward(img,tab),'侦探行令有红点，但未确认「一键收取」，请手动查看')
+        return self.stable(lambda img:dv.pass_reward(img,tab,self.reader),'侦探行令有红点，但未确认「一键收取」，请手动查看')
+
+    def close_capped_pass(self):
+        self.book.pass_capped=True
+        self.note('大月卡 · 已达本周经验上限，关闭侦探行令')
+        self.home()
 
     def pass_finish(self,tab):
         # 纪事 can grant experience directly or show a level-up overlay.
@@ -466,8 +472,11 @@ class Route:
                     self.click(640,555)
             else:
                 if state==tab:
-                    self.stable(lambda a:True if dv.pass_reward(a,tab)==() else None,
-                                '侦探行令领取状态未刷新，不再重复点击',5)
+                    def settled(img):
+                        status=dv.pass_reward(img,tab,self.reader)
+                        if status in ((),dv.PASS_CAPPED):return status
+                    if self.stable(settled,'侦探行令领取状态未刷新，不再重复点击',5)==dv.PASS_CAPPED:
+                        return dv.PASS_CAPPED
                 elif tab!='pass_tasks':
                     raise RuntimeError('行录页面已变化，请手动核对')
                 self.free+=1
@@ -475,14 +484,16 @@ class Route:
         raise RuntimeError('侦探行令结算未结束')
 
     def battle_pass(self):
+        if self.book.pass_capped:return
         self.note('大月卡 · 侦探行令 · 核对纪事')
         self.menu('pass')
         for tab in PASS:
             if tab=='pass_track':self.note('大月卡 · 侦探行令 · 核对行录等级奖励')
             point=self.pass_page(tab)
+            if point==dv.PASS_CAPPED:return self.close_capped_pass()
             if point:
                 self.click(*point)
-                self.pass_finish(tab)
+                if self.pass_finish(tab)==dv.PASS_CAPPED:return self.close_capped_pass()
         self.home()
 
     def collect_tiers(self):
@@ -854,10 +865,16 @@ class Route:
                 info=dv.detail(self.reader,a)
                 if info and info[0]==self.plan.name:return 'detail'
             state=self.stable(landed,'未确认周本结算返回',20)
+            self.at_detail=state=='detail'
             result=(self.plan.unit,self.book.pending//self.plan.unit)
             again=self.book.settle(result) and not resumed
             self.note('历练 · '+self.book.summary())
-            if not again and state=='detail':self.leave_detail()
+            if again and not self.at_detail:
+                self.note('重案回顾 · 结算已返回大世界，重新选择副本并核对体力')
+                return self.select()
+            if not again and self.at_detail:
+                self.leave_detail()
+                self.at_detail=False
             return again
         result=self.stable(lambda a:dv.receipt(self.reader,a),'未见历练结算，停止重复领取',18)
         # The x2 badge is close to reward-count digits and can false-match on
@@ -889,6 +906,12 @@ class Route:
                 # Never use the item currently selected by the player.
                 self.click(1182,41)
             elif stage in (*PASS,*EVENTS,'plan'):
+                if stage=='pass_tasks' and self.plan.rewards:
+                    def capped(img):
+                        if dv.scene(img)=='pass_tasks':return dv.pass_weekly_cap(img,self.reader)
+                    if self.stable(capped,'未能核对侦探行令纪事'):
+                        self.close_capped_pass()
+                        return 'world',False
                 self.home()
                 return 'world',False
             elif stage in ('estate_report','estate_team'):

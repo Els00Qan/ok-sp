@@ -1071,6 +1071,38 @@ class Takeover(TestCase):
         reader.words.side_effect=words
         self.assertEqual(bill(reader,a),(15,15,196))
 
+    def test_reward_adjusts_all_the_way_between_one_and_fifteen(self):
+        page=self.reward_page()
+        for start,target,options in ((1,15,dict(budget=75)),(15,1,dict(budget=5)),
+                                     (1,15,dict(shares=15)),(15,8,dict(budget=40))):
+            with self.subTest(start=start,target=target,options=options):
+                steps=abs(target-start)
+                step=1 if target>start else -1
+                b=Run(*([page]*(steps+1)),self.paid,claim=True,**options)
+                def words(img,x,y,*args,**kwargs):
+                    n=target if img is self.paid else start+step*len(b.clicks)
+                    value={(585,388):f'{n}/15',(590,481):str(n*5000),(865,608):str(n*5),
+                           (1150,26):f'{196-5*n if img is self.paid else 196}/300',
+                           (340,382):str(n*5000)}.get((x,y))
+                    return [(value,x,y)] if value else []
+                b.v.words.side_effect=words
+                self.assertEqual(b.settlement(),196-target*5)
+                self.assertEqual(b.spent,target*5)
+                self.assertEqual(b.clicks[:-1],[(753 if step>0 else 530,350)]*steps)
+                self.assertGreater(b.clicks[-1][0],840)
+        with self.assertRaises(ValueError):VinePlan(claim=True,shares=16)
+
+    def test_reward_adjustment_stops_if_last_step_skips_or_balance_changes(self):
+        page=self.reward_page()
+        for changed in ((13,15,196),(15,15,195),(15,16,196)):
+            b=Run(*([page]*15),claim=True,budget=75)
+            def read(v,img):
+                return changed if len(b.clicks)==14 else (1+len(b.clicks),15,196)
+            with patch('vine.bill',side_effect=read),self.assertRaisesRegex(core.BotError,'未按预期变化'):
+                b.settlement()
+            self.assertEqual(b.clicks,[(753,350)]*14)
+            self.assertEqual(b.spent,0)
+
     def test_new_reward_skip_then_enters_default_level(self):
         b=Run(self.reward_page(),self.choice_page(active=5,cleared=5),
               screen('begin','foe'),self.loss,rounds=2)

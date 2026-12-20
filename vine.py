@@ -21,6 +21,7 @@ from vine_vision import (counters,find,hand_size,informants,levels,lifted,match,
 @dataclass(frozen=True)
 class VinePlan:
     MAX_ROUNDS=99
+    MAX_SHARES=15
     rounds:int=1
     shop:bool=True
     shares:int=0
@@ -53,8 +54,8 @@ class VinePlan:
             raise ValueError(f'开局次数需为 0 至 {self.MAX_ROUNDS}')
         if type(self.budget)!=int or not 0<=self.budget<=300 or self.budget%5:
             raise ValueError('体力预算请填 5 至 300 的 5 的倍数')
-        if type(self.shares)!=int or not 0<=self.shares<=6:
-            raise ValueError('选择 0 至 6 份')
+        if type(self.shares)!=int or not 0<=self.shares<=self.MAX_SHARES:
+            raise ValueError(f'选择 0 至 {self.MAX_SHARES} 份')
         if self.claim!=bool(self.budget or self.shares or self.until_empty) or (self.advice and self.claim):
             raise ValueError('领取设置与体力预算不一致')
         if self.shares and (self.budget or self.until_empty):raise ValueError('按份数领取时需指定开局次数，不能同时指定总预算')
@@ -385,7 +386,7 @@ def bill(v,img,failed=False):
     if not pair or money is None:return None
     n,limit=pair
     # The updated page allows up to 15 reward shares (old pages capped at 6).
-    if not 1<=n<=limit<=30:return None
+    if not 1<=n<=limit<=VinePlan.MAX_SHARES:return None
     if digits(v,img,(590,481,689,505))!=str(n*5000):return None
     # The single digit 5 often disappears from the OCR detector.
     from vine_vision import BANK,corr
@@ -674,7 +675,6 @@ class Vine:
             self.click(*(point if point[0]<430 else (468,659)),.35)
             self.report('已选择跳过体力奖励')
             return
-        old=None
         cap=None if opt.until_empty else opt.budget or opt.rounds*opt.shares*5
         def read(a):return bill(self.v,a,failed) if failed else bill(self.v,a)
         def probe(a,g):
@@ -684,23 +684,21 @@ class Vine:
                 money=balance(self.v,a)
                 if money is not None and money<5:return 0,0,money
             return current
-        for _ in range(6):
-            current,img=self.wait(probe,'未核对到份数、费用、奖励和余额，未领取')
-            n,limit,money=current
-            if opt.until_empty and money<5:return money
-            if old:
-                expected=old[0]+(1 if old[0]<desired else -1)
-                require(current==(expected,*old[1:]),'份数或余额未按预期变化，未领取')
-            else:
-                available=money if cap is None else min(money,cap-self.spent)
-                desired=min(limit,available//5) if opt.auto_shares else opt.shares
-                require(1<=desired<=limit and money>=desired*5,'份数上限或空闲行程不足，未领取')
-            if n==desired:break
-            more=n<desired
+        reason='未核对到份数、费用、奖励和余额，未领取'
+        current,img=self.wait(probe,reason)
+        n,limit,money=current
+        if opt.until_empty and money<5:return money
+        available=money if cap is None else min(money,cap-self.spent)
+        desired=min(limit,available//5) if opt.auto_shares else opt.shares
+        require(1<=desired<=limit and available>=desired*5,'份数上限或空闲行程不足，未领取')
+        more=n<desired
+        for _ in range(abs(desired-n)):
             require(match(gray(img),'more' if more else 'less',.74),'未确认加减按钮，未领取')
             require(read(self.sample())==current,'账单变化，未调节份数')
             self.click(753 if more else 530,350,.27)
-            old=current
+            current,img=self.wait(probe,reason)
+            n+=1 if more else -1
+            require(current==(n,limit,money),'份数或余额未按预期变化，未领取')
         require(n==desired and (cap is None or self.spent+n*5<=cap),'超过本次领取上限')
         require(read(self.sample())==current,'账单变化，未领取')
         self.report(f'核对完成 · {n} 份 · 消耗 {n*5} 点 · {n*5000:,} 银币')

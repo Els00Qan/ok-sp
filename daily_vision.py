@@ -272,9 +272,21 @@ def menu_point(img,key,reader=None):
     h,w=t.shape
     return named_target(gray(img),reader,MENU_LABELS[key],t,(x-17,y-15,x+w+17,y+h+19),.74)
 
-def pass_reward(img,tab):
+PASS_CAPPED='pass_capped'
+
+def pass_weekly_cap(img,reader):
+    """On 纪事, the toast fades but the full counter and claim dots remain."""
+    toast=reader.words(img,546,90,734,121,.83,2)
+    if '已达本周经验上限' in ''.join(t for t,_,_ in toast):return True
+    rows=reader.words(img,926,158,1107,188,.83,2)
+    progress=''.join(t for t,_,_ in rows)
+    match=re.fullmatch(r'本周经验上限[:：]?([0-9]+)[/／]([0-9]+)',progress)
+    return bool(match and int(match[1])==int(match[2])>0)
+
+def pass_reward(img,tab,reader=None):
     # Ignore the nearby gold 解锁 and 等级购买 buttons and all individual items.
     if tab not in ('pass_tasks','pass_track') or scene(img)!=tab:return None
+    if tab=='pass_tasks' and reader is not None and pass_weekly_cap(img,reader):return PASS_CAPPED
     dot=red(img,615 if tab=='pass_tasks' else 555,18,9)
     if not dot:return ()
     return locate(gray(img),'pass_all',(814,630,1266,688),.84)
@@ -339,13 +351,7 @@ def weekly_marker(img):
 
 
 def _weekly_blob(g):
-    """Large bright ∞ fallback for close/overexposed frames.
-
-    When the loop fills the screen its thin trail shape no longer matches the
-    small templates (approach frames can score only ~0.40 while still being
-    clearly visible). A large, bright, upper-screen component is unambiguous in
-    the reward arena and is enough to turn toward it and resume template lock.
-    """
+    """Close-up ∞: a bright crossing with separated trails on both sides."""
     mask=(g>210).astype(np.uint8)
     n,labels,stats,cent=cv2.connectedComponentsWithStats(mask,8)
     best=None
@@ -355,6 +361,18 @@ def _weekly_blob(g):
         if y+h<=70:continue  # the performance overlay strip is not the loop
         cx,cy=cent[i]
         if cy>430:continue
+        if not 1.2<=w/h<=4.8 or area>.55*w*h:continue
+        component=labels[y:y+h,x:x+w]==i
+        if component[3*h//8:5*h//8,3*w//8:5*w//8].mean()<.18:continue
+        # Count columns with a dark gap between upper and lower light trails.
+        # A clipped loop can lose one wing at the edge of the frame.
+        def split(wing):
+            between=np.maximum.accumulate(wing,axis=0) & np.maximum.accumulate(wing[::-1],axis=0)[::-1]
+            return ((between & ~wing).sum(axis=0)>=.06*h).mean()
+        left=split(component[:,w//12:w//3])
+        right=split(component[:,2*w//3:11*w//12])
+        if max(left,right)<.45:continue
+        if (x>0 and left<.20) or (x+w<g.shape[1] and right<.20):continue
         if best is None or area>best[0]:best=(area,int(round(cx)),int(round(cy)))
     return best[1:] if best else None
 
