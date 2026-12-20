@@ -31,6 +31,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 [下载最新正式版](https://github.com/Els00Qan/ok-sp/releases/latest) · [迁移设置](使用说明.md#助手更新)
 
+- 双击先开启动器，再点击启动进入助手。主窗口打开后默认关闭启动器，可在「设置 → 应用启动器」调整。
 - 红藤秘弈新增可选的「孤行成长流（试验）」，默认仍为同色优先。改善补牌推演和末手决策。
 - 旅馆优化选卡、开战、过门与续订。改善后台战斗中断和历练战后找奖励点的问题。
 - 每日任务支持按培养目标跨副本刷材料。OK-Manager 可调用四个单项任务和已保存队列。
@@ -46,8 +47,8 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 | 文件 | 适用场景 | Description |
 | --- | --- | --- |
-| `*-http-update.exe` | **推荐初次安装。** 可用 GitHub 或 Mirror 酱更新。 | Recommended installer with GitHub and MirrorChyan updates. |
-| `*-setup-<版本>.exe` | 需要 PyAppify 启动器和 Git、pip 更新。 | Full installer with the PyAppify launcher. |
+| `*-setup-<版本>.exe` | **推荐使用 PyAppify 原生启动器。** 通过 Git 和 pip 更新。 | Full installer with the native PyAppify launcher. |
+| `*-http-update.exe` | 内置 OK-SP 启动页，支持 GitHub、Mirror 酱更新。 | OK-SP launcher with GitHub and MirrorChyan updates. |
 | `*-full-v<版本>.zip` | 便携版，完整解压后双击 `ok-sp/ok-sp.exe`。 | Extract the whole ZIP and run `ok-sp/ok-sp.exe`. |
 | `*-update.json` | 助手自动读取，无需下载。 | Update manifest, read automatically. |
 
@@ -79,7 +80,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 便携版和 HTTP 安装版由 [PyAppify](https://github.com/ok-oldking/pyappify) 打包，启动时在后台检查正式版。发现新版后，等任务结束并切回助手再提示。选择「下载并安装」后仍可继续使用助手。SHA-256 校验通过后，助手会等任务结束且窗口在前台时安装并重启，保留个人设置与日志。选择「稍后再说」可以继续使用当前版本。
 
-在「关于」页检查更新和选择可用版本。直接启动安装包时，可在「设置 → 应用启动器 → 版本管理」或更新提示中的「更新设置（CD-KEY）」选择更新来源并填写 Mirror 酱 CD-KEY。留空保留已保存的密钥，勾选清除才会删除本机保存的密钥。通过 PyAppify 启动器运行时，在启动器里管理版本。
+在「关于」页检查更新和选择可用版本。HTTP 安装版和便携版可在启动页点「更新设置」，也可在「设置 → 应用启动器 → 版本管理」或更新提示中的「更新设置（CD-KEY）」选择更新来源并填写 Mirror 酱 CD-KEY。留空保留已保存的密钥，勾选清除才会删除本机保存的密钥。通过 PyAppify 启动器运行时，在启动器里管理版本。
 
 「自动」允许在下载源之间切换。指定「Mirror 酱」后，检查版本无需密钥，下载需要有效密钥。遇到密钥失效、额度不足或下载失败时，可修改密钥、取消或选择「本次用 GitHub」。临时选择只用于此次更新。
 

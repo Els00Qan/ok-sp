@@ -89,6 +89,7 @@ class Panel(Shell):
         self.hotel_active=False
         self.buttons={}
         self.prev={}
+        self.packaged=PACKAGED
         self.cfgpath=CONFIG/'settings-standard.json'
         self.config_warning=''
         self.config_write_blocked=False
@@ -777,6 +778,8 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
+        if getattr(self,'startup_window',None):
+            self.startup_window.close()
         self.timer.stop()
         self.window_monitor.stop()
         self.suite.close()
@@ -930,6 +933,13 @@ if __name__=='__main__':
                 or not due(saved.mode,saved.anchor,datetime.now(),saved.last)):
             lock.unlock()
             sys.exit(0)
+    from package_launcher import PackageLauncher,needs_launcher
+    startup_window=None
+    if needs_launcher(PACKAGED,request,SCHEDULE_WAKE,sys.argv[1:]):
+        startup_window=PackageLauncher()
+        if not startup_window.choose_start():
+            lock.unlock()
+            sys.exit(0)
     win=Panel()
     if request and request.exit:
         try:sys.exit(run_managed(app,win,request))
@@ -942,6 +952,7 @@ if __name__=='__main__':
             lock.unlock()
         sys.exit(0)
     win.show()
+    if startup_window is not None:startup_window.attached(win)
     if win.config_warning and '--self-test' not in sys.argv and '--test' not in sys.argv:
         if win.config_corrupt_backup:
             answer=QMessageBox.question(win,"配置读取异常",win.config_warning+
