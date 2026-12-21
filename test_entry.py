@@ -55,6 +55,33 @@ class TestEntry(unittest.TestCase):
             self.assertFalse(classify(menu+tokens+[('验证码',640,387)]).point)
         for rows in (parts,menu,menu+parts[1:],menu[:-1]+parts):self.assertFalse(classify(rows).point)
 
+    def test_title_without_caption_requires_unobstructed_full_layout(self):
+        rows=[('适龄提示',1232,76),('公告',1237,181),('设置',1238,248),('白银之城',632,330),
+              ('登出',1238,314),('修复',1238,380),('退出',1238,664),('版本号：1.0.0.36',84,682)]
+        self.assertEqual(classify(rows),Cue('enter',(640,509)))
+        for i in range(1,len(rows)):
+            self.assertFalse(classify(rows[:i]+rows[i+1:]).point)
+            self.assertFalse(classify(rows[:i]+[(rows[i][0],1,1)]+rows[i+1:]).point)
+        for label in ('退出登录','保留登录记录','网络连接失败','一键登录','请选择','点击重试','正在加载','CLICK START'):
+            self.assertFalse(classify(rows+[(label,640,509)]).point,label)
+        self.assertFalse(classify(rows,launcher=True).point)
+
+    def test_title_rechecks_logo_after_full_frame_miss(self):
+        menu=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
+              ('退出',1238,664),('版本号:1.0.0.36',84,682)]
+        img=np.zeros((720,1280,3),np.uint8)
+        reader=Mock()
+        for logo,kind in [([], 'idle'),([('白银之城',630,330)],'enter'),([('白银城',630,330)],'idle')]:
+            reader.words.side_effect=[[],menu,[],[],logo]
+            self.assertEqual(entry.recognize(img,False,reader).kind,kind)
+        local=Mock(return_value=True)
+        self.assertFalse(classify(menu,read_title=lambda:[('START',728,508)],read_logo=local).point)
+        local.assert_not_called()
+        misread=menu+[('门银之城',631,332)]
+        self.assertFalse(classify(misread).point)
+        self.assertEqual(classify(misread,read_logo=local),Cue('enter',(640,509)))
+        local.assert_called_once_with()
+
     def test_local_caption_retry_requires_menu_and_complete_text(self):
         rows=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('CLICK',554,508),('START',728,508)]
         local=Mock(return_value=[('CLICKTOSTART',640,509)])
@@ -199,7 +226,7 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((6,4),s))
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
-               launch=True,starting=0):
+               launch=True,starting=0,sole=None):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
         if background is not None:task.plan=Mock(background=background,launch=launch)
@@ -228,6 +255,7 @@ class TestEntry(unittest.TestCase):
             stub('game_pids',side_effect=lambda:{21,22} if tick[0]<overlap else
                  ({10} if tick[0]<starting else ({game()} if game() else set())))
             stub('multiple_game_windows',return_value=multiple)
+            stub('sole_current_game',return_value=sole)
             stub('locate',side_effect=game)
             stub('launcher_window',side_effect=lambda _:state()[0])
             stub('is_launcher',return_value=True)
@@ -292,6 +320,30 @@ class TestEntry(unittest.TestCase):
         result,events,count=self.replay(trace,overlap=12,step=12)
         self.assertIn('未退出',result)
         self.assertEqual((events,count),([],0))
+
+    def test_sole_game_rejects_newer_client_and_minimized_window(self):
+        with patch('entry.locate',return_value=22),patch('entry.owner',side_effect=lambda h:(h,h)), \
+                patch('entry.psutil.Process') as process,patch('entry.w') as windows:
+            times={21:50,22:60}
+            windows.error=OSError
+            process.side_effect=lambda pid:Mock(create_time=lambda:times[pid])
+            windows.EnumWindows.side_effect=lambda add,_:[add(h,None) for h in (21,22)]
+            windows.GetClassName.return_value='UnrealWindow'
+            self.assertIsNone(entry.sole_current_game({21,22}))
+            windows.GetClassName.return_value='HiddenHelper'
+            self.assertEqual(entry.sole_current_game({21,22}),(22,22,60))
+            times[21]=70
+            self.assertIsNone(entry.sole_current_game({21,22}))
+            process.side_effect=entry.psutil.AccessDenied(21)
+            self.assertIsNone(entry.sole_current_game({21,22}))
+
+    def test_windowless_old_process_allows_only_verified_world(self):
+        self.assertEqual(self.replay([(22,Cue('world'))]*12,overlap=12,sole=(22,22,50)),
+                         (entry.READY,[],0))
+        for cue,sole in ((classify(TITLE),(22,22,50)),(Cue('world'),None),(Cue('world'),(21,21,50))):
+            result,events,n=self.replay([(22,cue)]*12,overlap=12,sole=sole,step=10)
+            self.assertIn('未退出',result)
+            self.assertEqual((events,n),([],0))
 
     def test_long_loading_has_a_limit(self):
         trace=[(10,classify(TITLE))]*3+[(10,Cue('loading'))]*15

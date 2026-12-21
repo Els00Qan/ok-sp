@@ -60,6 +60,7 @@ class Plan:
     background:bool=True
     cursor_sync:bool=True
     training:TrainingBatch|None=None
+    mouse_guard:bool=True
 
     @property
     def total_budget(self):

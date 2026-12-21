@@ -6,6 +6,25 @@ from actions import background_input, DEFAULTS, perform, BasicAttack
 from vision import Seen
 
 class Background(unittest.TestCase):
+    def test_hotel_recenter_balances_middle_button_on_cancel_without_desktop(self):
+        from actions import post_turn
+        with (patch('actions.w') as win,patch('actions.u') as user,patch('actions.time.sleep'),
+              patch('actions.win32api.SetCursorPos') as cursor,
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(123,456))):
+            win.GetForegroundWindow.return_value=20
+            cfg=dict(hotel=True,hotel_route=True,hotel_rescan=True)
+            for cancel in (False,True):
+                win.PostMessage.reset_mock()
+                checks=iter([True,True,not cancel]+[True]*12)
+                seen=Seen('复核门标','turn_right',(1688,400))
+                self.assertEqual(post_turn(10,'turn_right',seen,(720,1280),cfg,
+                                 checks.__next__,owner=(123,456)),not cancel)
+                self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
+                                 [wc.WM_ACTIVATEAPP,wc.WM_MBUTTONDOWN,wc.WM_MBUTTONUP,wc.WM_ACTIVATEAPP])
+            win.SetForegroundWindow.assert_not_called()
+            cursor.assert_not_called()
+            user.SendInput.assert_not_called()
+
     def test_scoped_yaw_releases_client_state_on_cancel_without_desktop_input(self):
         from actions import post_turn
         with (patch('actions.w') as win,patch('actions.u') as user,patch('actions.time.sleep'),

@@ -119,6 +119,34 @@ class Flow(unittest.TestCase):
             self.assertIsNone(q.handoff)
             return new.call_args.args
 
+    def test_paid_coffee_keeps_reserve_and_tracks_more_than_15_rounds(self):
+        q,p=self.q,self.p
+        q.j.order=['coffee']
+        q.j.paid=True
+        p.cafe_claim.setChecked(True)
+        p.cafe_mode.setCurrentIndex(1)
+        p.cafe_reserve.setValue(30)
+        self.assertTrue(q.start())
+        plan=self.coffee.call_args.args[1]
+        self.assertEqual((plan.rounds,plan.reserve,plan.budget),(None,30,270))
+        q.ledger.checkpoint('完成第101局')
+        self.assertEqual(q.ledger.rounds,101)
+        self.assertEqual(Journal(q.j.path.parent).accounts.rows['coffee']['options']['reserve'],30)
+        p.coffee_done('已核对 101 局')
+
+    def test_paid_vine_uses_available_leisure_and_guard_by_default(self):
+        q,p=self.q,self.p
+        q.j.order=['vine']
+        q.j.paid=True
+        p.vine_claim.setChecked(True)
+        p.vine_rounds.setValue(0)
+        self.assertTrue(q.start())
+        plan=self.coffee.call_args.args[1]
+        self.assertTrue(plan.auto_shares)
+        self.assertEqual((plan.budget,plan.max_starts),(300,60))
+        self.assertTrue(self.coffee.call_args.kwargs['mouse_guard'])
+        p.coffee_done('空闲行程剩余 2 点，不足 5 点，已停止 · 已开局 1 次 · 通关 1 次 · 消耗 10/300 点空闲行程')
+
     def test_four_tasks_use_exit_pages_and_hotel_navigation(self):
         p,q=self.p,self.q
         for name in ('hotel_start','hotel_route','hotel_return'):p.buttons[name].setChecked(True)
@@ -324,6 +352,7 @@ class ExitPages(unittest.TestCase):
                 (dialog(),'coffee',('confirm_skip',(745,443))),
                 (world_frame(),'coffee',('world',())),
                 (screen('success','received','retry','leave'),'vine',('receipt',(467,659))),
+                (screen('loss','received','retry','leave'),'vine',('receipt',(467,659))),
                 (screen('game_title','difficulty','start'),'vine',('selection',())),
                 (screen('success','chest','claim','skip'),'vine',None)]:
             if frame.ndim==2:frame=np.repeat(frame[:,:,None],3,axis=2)

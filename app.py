@@ -25,7 +25,7 @@ from entry import AUTH,STOP
 import launcher_ui
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
-from affairs import Plan
+from affairs import Plan, COFFEE_ESTIMATE, LEISURE_CAP, ACTIVITY_CAP
 from panel_kit import Shell
 import psutil
 from PySide6.QtCore import Qt,QTimer,Signal,QLockFile
@@ -41,14 +41,23 @@ import resilience
 def close_startup_launcher():
     """Ask only the PyAppify window that launched this installation to close."""
     import pyappify
-    pid=pyappify.pid
-    if not PACKAGED or not pid or not pyappify.pyappify_executable or pyappify.is_package_install():
+    if not PACKAGED:
+        return
+    package=pyappify.is_package_install()
+    if package:
+        try:
+            pid=int(os.environ.pop('OKSP_NATIVE_PARENT','0'))
+        except ValueError:
+            return
+    else:
+        pid=pyappify.pid
+    if not pid or (not package and not pyappify.pyappify_executable):
         return
     try:
         parent=psutil.Process().parent()
         expected=(ROOT.parents[3]/'ok-sp.exe').resolve()
         if (not parent or parent.pid!=pid or Path(parent.exe()).resolve()!=expected
-                or Path(pyappify.pyappify_executable).resolve()!=expected):
+                or (not package and Path(pyappify.pyappify_executable).resolve()!=expected)):
             return
         # The launcher can be hidden in the tray. Ignore owned dialogs and WebView helpers.
         windows=[]
@@ -75,7 +84,7 @@ class Panel(Shell):
         self.session=session
         self.session_root=ROOT if session else CONFIG
         self.next_session=None
-        icon_path=ROOT/'icons/ok-sp.ico'
+        icon_path=ROOT/'icons/icon.ico'
         self.brand_icon=QIcon(str(icon_path)) if icon_path.is_file() else None
         self.setWindowTitle("OK-SP  ·  白银之城助手  ·  标准版"+(' · '+session if session else ''))
         self.worker=Worker()
@@ -94,7 +103,7 @@ class Panel(Shell):
         self.config_warning=''
         self.config_write_blocked=False
         self.config_corrupt_backup=None
-        cfg=dict(DEFAULTS,theme='dark',launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
+        cfg=dict(DEFAULTS,theme='dark',mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  close_launcher_after_start=True,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
@@ -350,7 +359,7 @@ class Panel(Shell):
                  daily_rewards=self.daily_rewards.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
-                 cursor_sync=self.cursor_sync,
+                 cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
@@ -459,7 +468,7 @@ class Panel(Shell):
             exit_after=bool(cli and cli.close_game) if self.suite.running else self.daily_exit.isChecked()
             plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=dispatch or self.daily_estate.isChecked(),
                            rewards=self.daily_rewards.isChecked(),
-                           coffee=allowed('leisure',10) and self.daily_coffee.isChecked(),
+                           coffee=allowed('leisure',ACTIVITY_CAP) and self.daily_coffee.isChecked(),
                            consumable=allowed('item',1) and self.daily_food.isChecked(),
                            exit_after=exit_after,monthly_prompt=self.monthly_prompt.isChecked(),
                            group=DEFAULT_GROUP if mixed else self.daily_group.currentText(),
@@ -469,9 +478,10 @@ class Panel(Shell):
                            auto_combat=self.daily_auto_combat.isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
-                           dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync)
+                           dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard)
             if plan.budget and (goals.enabled or goals.needs_recheck):
-                plan=goals.apply(plan)
+                fixed=(self.daily_group.currentText(),self.daily_name.currentData())
+                plan=goals.apply(plan,fallback=fixed)
                 self.note('培养目标 · '+(f'首个副本 {plan.name} · 合计上限 {plan.total_budget} 点' if plan.budget else '请核对库存、剩余次数和预算，已跳过历练'))
         except ValueError as exc:
             self.entry_note(str(exc))
@@ -491,7 +501,7 @@ class Panel(Shell):
             (plan.launch,'检查游戏并登录'),(plan.budget,f'历练合计上限 {plan.total_budget} 点' if plan.training else f'历练上限 {plan.budget} 点'),
             (plan.estate,'一键派遣'),(plan.rewards,'日常领奖')) if enabled))
         folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
-        self.goal_active=bool(plan.budget and goals.enabled)
+        self.goal_active=bool(plan.training)
         self.daily_goals=goals
         self.daily.account_locked=self.suite.account_mode
         self.suite.goals.page.setEnabled(False)
@@ -565,31 +575,22 @@ class Panel(Shell):
 
     def cafe_hint(self,*_):
         claim=self.cafe_claim.isChecked()
-        self.budget.setEnabled(claim and not self.brewing and not self.entering)
+        self.cafe_reserve.setEnabled(claim and not self.brewing and not self.entering)
         if not claim:
-            count=self.rounds.value()
-            replay='中途成功则跳过奖励，失败则退出重开。' if count>1 else ''
-            self.fee_hint.setText(f'制作 {count} 局，{replay}从待领奖页启动会跳过旧奖励。最后停在结算页，不消耗空闲行程。')
+            self.fee_hint.setText('只制作 1 局。从待领奖页启动会跳过旧奖励。最后停在结算页，不消耗空闲行程。')
             return
         peak=self.cafe_mode.currentData()=='peak'
-        self.budget.setMinimum(2 if peak else 20)
-        self.budget.setSingleStep(2 if peak else 20)
-        self.fee_hint.setText(('每份消耗 2 点，按剩余预算减份。' if peak else '每局消耗 20 点，自动选择末关。')+'核对本次预算后点「开始制作」。')
+        price=(f'峰值每局预计消耗 {COFFEE_ESTIMATE} 点，按结算份数每份 2 点核对，必要时减份。'
+               if peak else '日常末关每局消耗 20 点。')
+        self.fee_hint.setText(price+f'保留 {self.cafe_reserve.value()} 点空闲行程后，不足 {COFFEE_ESTIMATE} 点不开新局。')
 
     def vine_hint(self,*_):
         paid=self.vine_claim.isChecked()
         rounds=self.vine_rounds.value()
-        self.vine_budget.setEnabled(paid and rounds>0 and not self.brewing)
-        self.vine_rounds.setEnabled(not self.brewing)
-        total=self.vine_budget.value()
+        self.vine_rounds.setEnabled(not paid and not self.brewing)
         if paid:
             retry='失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。'
-            if rounds==0:
-                self.vine_fee.setText('开局次数为 0，忽略体力预算。胜负都领，空闲行程不足 5 点时自动暂停。'+retry)
-                return
-            text=(f'本次最多消耗 {total} 点空闲行程，最多 {total//5} 份。不限制开局次数，余额不足一份时停止。'+retry
-                  if total%5==0 else '体力预算必须为 5 的倍数，请调整后再开始。')
-            self.vine_fee.setText(text)
+            self.vine_fee.setText('胜负都领，每份 5 点空闲行程。最后一局自动调低份数，剩余不足 5 点时停止。'+retry)
             return
         count=rounds or VinePlan.MAX_ROUNDS
         fee='输赢都算一次，跳过体力奖励，消耗 0 点空闲行程。'
@@ -601,11 +602,12 @@ class Panel(Shell):
             self.coffee.stop.set()
             return
         paid=self.vine_claim.isChecked() and not advice
-        rounds=1 if advice else self.vine_rounds.value()
-        budget=self.vine_budget.value() if paid and rounds else 0
+        rounds=1 if advice else 0 if paid else self.vine_rounds.value()
+        budget=0
         mode=self.vine_mode.currentData()
         if self.suite.launching:
-            budget=self.suite.limit('vine',budget)
+            # Explicit command limits and the shared queue ledger still apply.
+            budget=self.suite.limit('vine',LEISURE_CAP if paid else 0)
             paid=bool(budget)
             settings=self.suite.ledger.settings
             rounds,mode=settings['rounds'],settings['mode']
@@ -623,7 +625,7 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.rounds,self.budget,self.cafe_mode,*self.buttons.values()]
+        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
         return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
@@ -656,21 +658,24 @@ class Panel(Shell):
                          else "等待游戏画面 · F8 可随时停止")
         if vine:
             plan=vine
-            plan_text=('忽略体力预算 · 胜负都领 · 不足 5 点暂停' if vine.until_empty else
+            plan_text=('按余额自动调节份数 · 胜负都领 · 空闲行程不足 5 点停止' if vine.until_empty else
                        f'体力预算 {vine.budget} 点 · 胜负都领' if vine.budget else
                        f'最多开局 {vine.max_starts} 次 · 不消耗体力')
             self.note('仅分析当前手牌' if vine.advice else
                       f'红藤秘弈 · {self.vine_mode.currentText()} · {plan_text}')
         else:
-            budget=self.suite.limit('coffee',self.budget.value() if self.cafe_claim.isChecked() else 0)
+            budget=self.suite.limit('coffee',LEISURE_CAP if self.cafe_claim.isChecked() else 0)
             settings=self.suite.ledger.settings if self.suite.launching else {}
-            plan=Plan(settings.get('mode',self.cafe_mode.currentData()),settings.get('rounds',self.rounds.value()),budget,
-                      retry_cursor=self.cafe_entry_restore.isChecked())
-            fee=f'体力上限 {budget} 点' if budget else '不领取奖励'
+            by_balance=bool(budget) or ('reserve' in settings and self.suite.spending)
+            reserve=settings.get('reserve',self.cafe_reserve.value()) if by_balance else 0
+            rounds=settings.get('rounds') or (None if by_balance else 1)
+            plan=Plan(settings.get('mode',self.cafe_mode.currentData()),rounds,budget,
+                      retry_cursor=self.cafe_entry_restore.isChecked(),reserve=reserve)
+            fee=f'保留 {reserve} 点空闲行程' if by_balance else '不领取奖励'
             title=self.cafe_mode.itemText(self.cafe_mode.findData(plan.mode))
-            self.note(f'{title} · 最多 {plan.rounds} 局 · {fee}')
+            self.note(f'{title} · {fee}')
         self.coffee.ledger=self.suite.ledger if self.suite.launching else None
-        self.coffee.start(self.buttons["background"].isChecked(),plan,self.cursor_sync)
+        self.coffee.start(self.buttons["background"].isChecked(),plan,self.cursor_sync,mouse_guard=self.mouse_guard)
 
     def coffee_note(self,text):
         self.note(text)
@@ -778,8 +783,6 @@ class Panel(Shell):
         if self.updates.installing:
             event.ignore()
             return
-        if getattr(self,'startup_window',None):
-            self.startup_window.close()
         self.timer.stop()
         self.window_monitor.stop()
         self.suite.close()
@@ -914,6 +917,7 @@ if __name__=='__main__':
     if PACKAGED:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('OKSP.Standard')
     app=QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(ROOT/'icons/icon.ico')))
     lock=QLockFile(str(RUNTIME/'app.lock'))
     if not lock.tryLock(50):
         if request:
@@ -929,15 +933,8 @@ if __name__=='__main__':
         from windows_schedule import token
         from datetime import datetime
         saved=Journal(RUNTIME/'automation')
-        if (saved.blocked or saved.pending or token(saved.mode,saved.anchor)!=SCHEDULE_WAKE
-                or not due(saved.mode,saved.anchor,datetime.now(),saved.last)):
-            lock.unlock()
-            sys.exit(0)
-    from package_launcher import PackageLauncher,needs_launcher
-    startup_window=None
-    if needs_launcher(PACKAGED,request,SCHEDULE_WAKE,sys.argv[1:]):
-        startup_window=PackageLauncher()
-        if not startup_window.choose_start():
+        if (saved.blocked or saved.pending or token(saved.mode,saved.anchor,saved.weekdays)!=SCHEDULE_WAKE
+                or not due(saved.mode,saved.anchor,datetime.now(),saved.last,saved.weekdays)):
             lock.unlock()
             sys.exit(0)
     win=Panel()
@@ -952,7 +949,6 @@ if __name__=='__main__':
             lock.unlock()
         sys.exit(0)
     win.show()
-    if startup_window is not None:startup_window.attached(win)
     if win.config_warning and '--self-test' not in sys.argv and '--test' not in sys.argv:
         if win.config_corrupt_backup:
             answer=QMessageBox.question(win,"配置读取异常",win.config_warning+
@@ -979,8 +975,12 @@ if __name__=='__main__':
                 if win.close_launcher_after_start.isChecked() and win.worker.thread.is_alive():
                     close_startup_launcher()
             QTimer.singleShot(2000,finish_startup)
-        launcher_ui.choose_launcher(win,first=True)
-        QTimer.singleShot(1600,win.updates.startup)
+        if PACKAGED and not request and os.environ.pop('OKSP_OPEN_UPDATES','')=='1':
+            win.switchTo(win.pages['about'])
+            QTimer.singleShot(0,win.updates.manage_versions)
+        else:
+            launcher_ui.choose_launcher(win,first=True)
+            QTimer.singleShot(1600,win.updates.startup)
     if '--test' in sys.argv:
         def finish():
             print(win.status.text(),win.worker.thread.is_alive(),win.size())

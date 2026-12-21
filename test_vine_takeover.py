@@ -31,7 +31,7 @@ class Run(Vine):
     def pause(self,t):
         pass
 
-    def click(self,x,y,delay=.19):
+    def click(self,x,y,delay=.19,**kwargs):
         self.clicks.append((x,y))
         if len(self.frames)==1:raise AssertionError(('unexpected click',self.clicks))
         self.frames.pop(0)
@@ -87,7 +87,7 @@ class ExchangeGuideTests(TestCase):
                 super().__init__(*screens,**options)
                 self.raised=False
 
-            def click(self,x,y,delay=.19):
+            def click(self,x,y,delay=.19,**kwargs):
                 if (x,y)==(639,647) and not self.raised:
                     self.raised=True
                     self.frames[0]=loss
@@ -118,7 +118,7 @@ class ExchangeGuideTests(TestCase):
                 self.click_calls=[]
                 self.play_calls=0
 
-            def click(self,x,y,delay=.19):
+            def click(self,x,y,delay=.19,**kwargs):
                 self.click_calls.append((x,y))
                 if (x,y)==(96,38):
                     self.frames[0]=rules
@@ -295,6 +295,29 @@ class StampSelection(TestCase):
                 b.select_stamp('moon',self.cards,(2,))
             self.assertFalse(b.clicks)
 
+    def test_dimmed_quill_details_only_tap_empty_felt(self):
+        for sort in ('table','table_suit'):
+            popup=screen(sort,'hand8','quill_use','use')
+            self.assertEqual(stage(gray(popup)),'stamp_popup')
+            self.assertEqual(stage(gray(screen(sort,'hand8','quill_use'))),'table')
+            b=TimedRun(popup,popup,self.table)
+            b.dismiss_overlay('stamp_popup')
+            self.assertEqual(b.clicks,[(700,347),(416,368)])
+            b.dismiss_overlay('stamp_popup')
+            self.assertEqual(len(b.clicks),2)
+            b=TimedRun(popup,self.table)
+            b.dismiss_overlay('stamp_popup')
+            self.assertEqual(b.clicks,[(700,347)])
+
+    def test_details_opened_during_selection_cancel_stale_click(self):
+        popup=screen('table','hand8','quill_use','use')
+        b=TimedRun(popup)
+        with self.assertRaises(ResumablePageChange):b.set_selection(self.cards,(),(1,))
+        self.assertFalse(b.clicks)
+        b=TimedRun(popup,popup,popup)
+        with self.assertRaisesRegex(core.AbortRequested,'未使用或出售'):b.dismiss_overlay('stamp_popup')
+        self.assertEqual(b.clicks,[(700,347),(416,368)])
+
     def test_timeout_cancels_once_and_skips_seal_only_after_same_round(self):
         from vine_rules import Choice
         popup=screen('moon_use','use')
@@ -312,7 +335,7 @@ class StampSelection(TestCase):
                         b.stamp('moon',1099,Choice('转色',(2,),0),self.cards)
                     self.assertFalse(b.skipped_seals)
             self.assertEqual(b.clicks,[(1099,177),(1099,268),(positions()[2]+36,557),(471,659)])
-            self.assertEqual(sum('3.5' in note for note in b.log),1)
+            self.assertEqual(sum('0.6' in note for note in b.log),1)
             self.assertFalse(b.marks)
 
     def test_delayed_confirmation_needs_same_slot_suit_and_enabled_button(self):
@@ -429,19 +452,19 @@ class RecognitionRecovery(TestCase):
         b.confirm_stamp('quill',self.cards,(1,2))
         self.assertEqual(b.marks,self.marks.return_value)
         self.assertFalse(b.skipped_seals or b.clicks)
-        self.assertFalse(any('3.5' in note for note in b.log))
+        self.assertFalse(any('0.6' in note for note in b.log))
 
     def test_delayed_marks_require_both_targets_and_two_fresh_frames(self):
         b=self.table()
         pauses=[]
         def settle(t):
-            if t!=3.5:return
+            if t!=0.6:return
             pauses.append(t)
             both={'JR':'quill','JG':'quill'}
             self.marks.side_effect=iter([both,{'JR':'quill'},both,both])
         b.pause=settle
         b.confirm_stamp('quill',self.cards,(1,2))
-        self.assertEqual(pauses,[3.5])
+        self.assertEqual(pauses,[0.6])
         self.assertEqual(list(self.marks.side_effect),[])
         self.assertEqual(b.marks,{'JR':'quill','JG':'quill'})
         self.assertFalse(b.clicks)
@@ -478,7 +501,7 @@ class RecognitionRecovery(TestCase):
         with self.assertRaisesRegex(core.BotError,'未确认印章'):
             b.confirm_stamp('quill',self.cards,(1,2))
         self.assertFalse(b.marks or b.skipped_seals or b.clicks)
-        self.assertEqual(sum('3.5' in note for note in b.log),1)
+        self.assertEqual(sum('0.6' in note for note in b.log),1)
 
     def test_converted_hand_may_be_reordered(self):
         b=self.table()
@@ -503,7 +526,7 @@ class RecognitionRecovery(TestCase):
         b=self.table()
         b.last_play=(self.nums,self.cards)
         def settle(t):
-            if t==3.5:b.frames=[screen('shop','next')]
+            if t==0.6:b.frames=[screen('shop','next')]
         b.pause=settle
         b.play(self.a)
         self.assertFalse(b.clicks)
@@ -527,7 +550,7 @@ class RecognitionRecovery(TestCase):
     def test_f8_during_wait_never_restarts(self):
         b=self.table()
         def stop(t):
-            if t==3.5:raise core.AbortRequested('F8')
+            if t==0.6:raise core.AbortRequested('F8')
         b.pause=stop
         with self.assertRaises(core.AbortRequested):
             b.confirm_stamp('quill',self.cards,(1,2))
@@ -539,7 +562,7 @@ class RecognitionRecovery(TestCase):
         b=TimedRun(before,screen(),claim=True,rounds=0)
         b.v.words.return_value=[('5000',0,0)]
         def settle(t):
-            if t==3.5:b.frames=[receipt]
+            if t==0.6:b.frames=[receipt]
         b.pause=settle
         with patch('vine.bill',return_value=(1,6,5)),patch('vine.balance',return_value=0):
             self.assertEqual(b.settlement(),0)
@@ -572,7 +595,7 @@ class SelectionRecovery(TestCase):
         b=TimedRun(before,hover,six,eight)
         attempts=[]
         click=b.click
-        def record(x,y,delay):
+        def record(x,y,delay,**kwargs):
             attempts.append(bool(b.b.card_retry))
             if b.b.card_retry:
                 self.assertFalse(b.b.card_retry(hover))
@@ -689,6 +712,22 @@ class ShopRecovery(TestCase):
         self.loss=screen('loss','loss_info','loss_continue')
         self.crown=('储君之冠',945,318,5)
 
+    def test_next_retry_only_on_same_shop(self):
+        self.shop[29:55,237:253]=220
+        b=TimedRun(self.shop,self.shop,self.begin,shop=False)
+        b.shop(self.shop)
+        self.assertEqual(b.clicks,[(802,646)]*2)
+        self.assertIn('已进入下一回合',b.log[-1])
+
+    def test_next_never_retries_after_balance_change(self):
+        self.shop[29:55,237:253]=220
+        changed=self.shop.copy()
+        changed[29:55,237:253]=0
+        b=TimedRun(self.shop,changed,shop=False)
+        with self.assertRaises(core.AbortRequested) as stopped:b.shop(self.shop)
+        self.assertTrue(stopped.exception.final)
+        self.assertEqual(b.clicks,[(802,646)])
+
     def test_unconfirmed_purchase_does_not_repeat_or_end_game(self):
         for remaining in (5,3,None):
             b=TimedRun(self.shop,self.shop,self.begin,self.loss)
@@ -717,7 +756,8 @@ class ShopRecovery(TestCase):
         self.assertEqual(pick.call_count,2)
         self.assertEqual(b.owned,{'储君之冠'})
         self.assertEqual(b.clicks,[(945,318),(802,646)])
-        self.assertIn('商品位已空',b.log[-1])
+        self.assertTrue(any('商品位已空' in s for s in b.log))
+        self.assertIn('已进入下一回合',b.log[-1])
 
     def test_balance_confirmed_can_make_a_different_purchase(self):
         b=TimedRun(self.shop,self.shop,self.shop,self.begin)
@@ -810,7 +850,7 @@ class DelayedClick(TestCase):
         changed[629:664,595:684]=240
         self.b.raw=Mock(side_effect=[changed]*4+[old,changed,old,old])
         self.b.click((1278,1294))
-        self.b.stop.wait.assert_any_call(3.5)
+        self.b.stop.wait.assert_any_call(0.6)
         self.assertEqual(self.b.raw.call_count,8)
         self.assertEqual(self.sent,[(1278,1294)])
         self.assertEqual(self.b.vine_report.call_count,2)
@@ -1037,7 +1077,8 @@ class Takeover(TestCase):
         with patch('vine.bill',return_value=(1,6,5)),patch('vine.balance',return_value=0):
             b.run()
         self.assertEqual((b.started,b.done,b.spent),(1,1,5))
-        self.assertEqual(b.clicks,[(466,646),(808,659),(467,659)])
+        # The last affordable share stops on the verified receipt.
+        self.assertEqual(b.clicks,[(466,646),(808,659)])
 
     def choice_page(self,active=4,cleared=4,locked_from=6):
         from vine_route import level_y
@@ -1067,6 +1108,22 @@ class Takeover(TestCase):
         x,y=b.clicks[0]
         self.assertTrue(370<=x<=415 and 645<=y<=675)
         self.assertIn('已选择跳过体力奖励',b.log[-1])
+
+    def test_two_button_eight_shares_use_ticket_location_and_require_matching_cost(self):
+        import affairs
+        from vine import bill
+        a=self.claim.copy()
+        paste(a,BANK['fee'][:,:,None],744,614)
+        paste(a,affairs.T['ticket'][:,:,None],812,615)
+        values={585:'8/8',1150:'247/300',590:'40000',828:'40'}
+        v=Mock()
+        v.words.side_effect=lambda img,x,y,*args:[(values[x],x,y)] if x in values else []
+        self.assertEqual(bill(v,a),(8,8,247))
+        values[828]='45'
+        self.assertIsNone(bill(v,a))
+        values[828]='40'
+        values[590]='45000'
+        self.assertIsNone(bill(v,a))
 
     def test_new_reward_page_reads_15_shares_75_cost_and_196_free_time(self):
         from vine import bill
@@ -1194,7 +1251,7 @@ class Takeover(TestCase):
                 if duration==21:
                     b.run()
                     self.assertEqual(b.clicks,[(466,646),(468,659),(467,659)])
-                    self.assertFalse(any('3.5' in note for note in b.log))
+                    self.assertFalse(any('0.6' in note for note in b.log))
                 else:
                     with self.assertRaisesRegex(core.BotError,'不重复点击'):b.run()
                     self.assertEqual(b.clicks,[(466,646)])
@@ -1265,7 +1322,8 @@ class Takeover(TestCase):
         self.assertEqual(VinePlan(rounds=0).max_starts,99)
         self.assertEqual(VinePlan(rounds=1,claim=True,budget=20).max_starts,4)
         self.assertIsNone(VinePlan(rounds=0,claim=True,budget=5).max_starts)
-        for args in (dict(claim=True),dict(rounds=0,budget=5),dict(rounds=0,claim=True,shares=1),
+        self.assertTrue(VinePlan(claim=True).until_empty)
+        for args in (dict(rounds=0,budget=5),dict(rounds=0,claim=True,shares=1),
                      dict(rounds=0,claim=True,advice=True)):
             with self.assertRaises(ValueError):VinePlan(**args)
 
@@ -1284,7 +1342,7 @@ class Takeover(TestCase):
             with self.subTest(page=stage(gray(page))):
                 b=Run(page,claim=True,rounds=0)
                 with patch('vine.balance',return_value=4),patch('vine.bill',return_value=None):
-                    self.assertIn('不足 5 点，已暂停',b.run())
+                    self.assertIn('不足 5 点，已停止',b.run())
                 self.assertEqual((b.spent,b.clicks),(0,[]))
                 b=Run(page,claim=True,rounds=0)
                 with patch('vine.balance',return_value=None),patch('vine.bill',return_value=None):
@@ -1305,16 +1363,28 @@ class Takeover(TestCase):
              patch('vine.balance',side_effect=lambda v,a:7 if a is self.paid else 2), \
              patch('vine.read_hand',return_value=tuple('ABCDEFGH')):
             result=b.run()
-        self.assertIn('剩余 2 点，不足 5 点，已暂停',result)
+        self.assertIn('剩余 2 点，不足 5 点，已停止',result)
         self.assertIn('消耗 15 点',result)
         self.assertEqual((b.started,b.done,b.spent),(2,1,15))
         self.assertEqual(b.clicks,[(808,659),(810,659),(1,1),(872,659)])
+
+    def test_low_balance_adjusts_eight_to_two_and_stops_after_receipt(self):
+        from task_plan import success
+        page=self.reward_page()
+        for budget in (0,300):
+            b=Run(*([page]*7),self.paid,claim=True,rounds=7,budget=budget)
+            b.v.words.return_value=[('10000',0,0)]
+            with patch('vine.bill',side_effect=lambda *_:(8-len(b.clicks),8,12)),patch('vine.balance',return_value=2):
+                result=b.run()
+            self.assertEqual(b.clicks[:-1],[(530,350)]*6)
+            self.assertEqual((b.started,b.spent),(1,10))
+            self.assertTrue(success('vine',result))
 
     def test_zero_paid_last_share_stays_at_receipt(self):
         b=Run(self.claim,self.paid,rounds=0,claim=True,advance=True)
         b.v.words.return_value=[('5000',0,0)]
         with patch('vine.bill',return_value=(1,6,5)),patch('vine.balance',return_value=0):
-            self.assertIn('剩余 0 点，不足 5 点，已暂停',b.run())
+            self.assertIn('剩余 0 点，不足 5 点，已停止',b.run())
         self.assertEqual((b.started,b.spent,b.clicks),(1,5,[(808,659)]))
 
     def test_paid_positive_rounds_keep_budget(self):

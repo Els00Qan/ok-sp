@@ -104,10 +104,21 @@ class Chest:
 
     def reset_room(self):
         self.floor=None
+        self.last_aim=None
+        self.blocked_turns=0
+        self.scans=self.widen_steps=0
+        self.strafe_x=None
+        self.last_marker=None
+        self.obscured_steps=0
+        self.still_strafes=self.bypasses=0
         self.turns=self.steps=0
         self.phase=''
         self.at=self.until=0
         self.interrupt()
+
+    @property
+    def final_room(self):
+        return self.floor in ('8/8','12/12')
 
     def interrupt(self):
         self.last=self.pending=None
@@ -160,7 +171,24 @@ class Chest:
             self.phase=name
             self.until=now+.75
         elif name=='dismiss':self.phase='dismiss'
-        elif name=='walk':self.steps+=1
+        elif name in ('walk','strafe','widen','bypass','uncover'):
+            self.steps+=1
+            if name=='uncover':self.obscured_steps+=1
+            if name=='widen':self.widen_steps+=1
+            if name=='strafe':
+                stuck=self.strafe_x is not None and abs(self.strafe_x-self.aim)<8
+                self.still_strafes=self.still_strafes+1 if stuck else 0
+                self.strafe_x=self.aim
+            else:
+                self.strafe_x=None
+                self.still_strafes=0
+            if name=='bypass':self.bypasses+=1
+        elif name=='scan':
+            self.scans+=1
+            self.turns+=1
+        elif name=='align':
+            self.turns+=1
+            self.last_aim=self.aim
         else:self.turns+=1
 
     def observe(self,v,img,g,stage,cfg,now):
@@ -213,14 +241,48 @@ class Chest:
             self.floor=progress
             self.at=now
             self.search_started=now
-        if self.turns>=72 or self.steps>=34 or now-self.search_started>70:
+        if self.turns>=72 or self.steps-self.widen_steps>=34 or now-self.search_started>70:
             return self.stop('未能靠近宝箱，未消耗体力')
         if chest_prompt(v,img):
             return self.confirm('open','查看领取费用','F',(632,375))
         target=marker(v,img)
+        if not target and self.final_room and cfg.get('background'):
+            # The character can obscure the label while approaching. The
+            # floating gift guides movement only, never an interaction.
+            from hotel import T
+            from vision import locate
+            icon=locate(g,T['lodging_icon'],(8,45,1272,342),.78)
+            if icon:target=(icon[0],icon[1]+20)
         if not target:
+            self.last_aim=None
+            self.blocked_turns=0
+            # The character can hide both the caption and icon. A short
+            # sidestep clears the silhouette without undoing the approach.
+            if self.last_marker and self.obscured_steps<2 and self.final_room and cfg.get('background'):
+                x,y=self.last_marker
+                return self.confirm('uncover','侧移避开角色遮挡','left' if x<585 else 'right',(x,y))
+            # No save/re-enter at the end. Widen the view in short steps,
+            # and require the interaction prompt as usual before opening.
+            if cfg.get('background') and stage=='finish' and self.final_room and self.scans>=2:
+                if self.widen_steps>=40:return self.stop('未找到通关宝箱，请手动对准，未退房')
+                move='back' if self.widen_steps<14 else 'left' if self.widen_steps<24 else 'right'
+                return self.confirm('widen','调整位置寻找通关宝箱',move,(640,360))
             return self.confirm('scan','寻找住宿激励','turn_right',(844,180))
+        self.scans=0
         x,y=target
-        if abs(x-585)>56:
+        self.last_marker=target
+        self.obscured_steps=0
+        if self.last_aim is not None:
+            old=self.last_aim
+            self.last_aim=None
+            self.blocked_turns=self.blocked_turns+1 if abs(x-old)<8 else 0
+        if abs(x-585)>(85 if cfg.get('background') and self.final_room else 56):
+            if cfg.get('background') and (self.final_room or self.blocked_turns>=2):
+                self.aim=x
+                if self.final_room and self.still_strafes>=2 and abs(x-self.strafe_x)<8:
+                    if self.bypasses>=5:return self.stop('侧移受阻，请手动对准通关宝箱，未退房')
+                    return self.confirm('bypass','侧移受阻，向前绕开障碍','near',target)
+                return self.confirm('strafe','侧移对准宝箱','left' if x<585 else 'right',target)
+            self.aim=x
             return self.confirm('align','对准宝箱','turn_left' if x<585 else 'turn_right',(640+x-585,y))
         return self.confirm('walk','靠近宝箱','near',(x,y))

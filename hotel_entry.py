@@ -78,14 +78,24 @@ def open_tile(route, state):
             return ()
         return hotel_tab(a, route.reader)
     point = route.stable(check, '未确认顶部希尔伯特旅馆标签')
-    if point:
-        route.note('已核对旅馆标签，切换到旅馆')
-        route.send('click', point, 1.2,hotel_button=check)
+    for attempt in range(3):
+        if not point:break
+        route.note('已核对旅馆标签，切换到旅馆' if not attempt else '仍在原标签，重新核对后补点旅馆')
+        route.send('click',point,1.2,hotel_button=check)
+        if attempt==2:break
+        fresh=route.stable(check,'未确认旅馆标签或入口卡片')
+        if fresh!=point:break
     tile = route.stable(lambda a: hotel_tile(a, route.reader), '未确认旅馆入口卡片')
     route.note('打开旅馆入口卡片')
-    route.send('click', tile, 1.4,hotel_button=lambda a:hotel_tile(a,route.reader))
+    for attempt in range(3):
+        route.send('click',tile,1.4,hotel_button=lambda a:hotel_tile(a,route.reader))
+        if dv.navigation(route.frame()) not in F2:break
+        if attempt==2:break
+        fresh=route.stable(lambda a:hotel_tile(a,route.reader),'旅馆卡片已变化，停止补点')
+        if fresh!=tile:break
+        route.note('旅馆入口卡片仍在，复核后补点')
     if dv.navigation(route.frame()) in F2:
-        raise RuntimeError('待办事项仍在，未重复点击')
+        raise RuntimeError('待办事项仍在，已停止点击入口')
     route.note('已离开待办事项，等待传送到旅馆入口')
 
 

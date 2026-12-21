@@ -120,6 +120,8 @@ def next_task(route,coffee,item):
     # Start where the player left the list. Seek its top, then scan down.
     direction='scroll_up'
     previous=None
+    targets=['精力']+(['空闲行程'] if coffee else [])+(['消耗品'] if item else [])
+    visited=set()
     for step in range(30):
         page=route.stable(read,'城中漫游任务列表未稳定')
         if not 0<=page.score<100 or (score is not None and page.score!=score):return ''
@@ -136,12 +138,15 @@ def next_task(route,coffee,item):
             return 'item'
         if (not coffee or seen.get('leisure')==10) and (
                 not item or seen.get('item')==1):return ''
-        if page.position==previous:
+        if page.position==previous or (direction,page.position) in visited:
             if direction=='scroll_down':break
             direction='scroll_down'
         if step==14:direction='scroll_down'
+        if not step:route.note(f'城中漫游 · 活跃 {score}/100，滚动核对'+ '、'.join(targets)+'任务')
+        visited.add((direction,page.position))
         previous=page.position
         route.send(direction,(735,401),.32)
+    route.note('城中漫游 · 未核对到可补活跃任务，停止滚动')
     return ''
 
 
@@ -259,24 +264,26 @@ def use_food(route):
 
 def run_coffee(route):
     """Run on the daily thread and share its stop event and game window."""
-    from affairs import Affairs,CafeBot,Plan,screen_name,gray720,click720
+    from affairs import Affairs,CafeBot,Plan,screen_name,gray720,click720,ACTIVITY_CAP
     from coffee import Bridge,CONFIG,core
     cfg=core.load_config(CONFIG)
     route.cam.close()
-    bridge=Bridge(route.h,cfg,route.stop,route.plan.background,lambda _:None,cursor_sync=route.plan.cursor_sync)
+    bridge=Bridge(route.h,cfg,route.stop,route.plan.background,lambda _:None,cursor_sync=route.plan.cursor_sync,
+                  mouse_guard=route.plan.mouse_guard)
     old_stop=core.esc_pressed
     try:
         core.esc_pressed=lambda:not route.valid()
         bridge.coffee_click=True
-        bot=CafeBot(cfg)
+        bot=CafeBot(cfg,retry_cursor=route.plan.cursor_sync)
         bot.screen=bot.input=bridge
-        task=Affairs(bridge,bot,route.note,Plan('peak',1,10,exact_ten=True),route.reader)
+        task=Affairs(bridge,bot,route.note,Plan('peak',1,ACTIVITY_CAP,daily_activity=True,
+                                              retry_cursor=route.plan.cursor_sync),route.reader)
         # Affairs owns the actual claim click and verifies both coins and balance.
         task.ledger=resource_ledger(route)
         try:
             route.note(task.run())
         finally:
-            if task.spent==10:
+            if 10<=task.spent<=ACTIVITY_CAP:
                 route.book.leisure=task.spent
                 checkpoint(route,'coffee')
         # The reward page's exit returns to the business menu first.

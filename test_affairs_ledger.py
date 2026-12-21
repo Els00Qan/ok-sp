@@ -19,17 +19,79 @@ class TestAffairsLedger(unittest.TestCase):
 
     def cafe(self,plan,cap=0):
         task=Affairs(Mock(),Mock(),Mock(),plan,Mock())
-        task.ledger=self.ledger('daily' if plan.exact_ten else 'coffee',cap)
+        task.ledger=self.ledger('daily' if plan.daily_activity else 'coffee',cap)
         task.read_bill=Mock(return_value=Bill(42,5,5,10,10000,True))
         return task
+
+    def test_unconfirmed_vine_receipt_is_final_without_queue(self):
+        t=Run(screen('success','chest','claim','skip'),screen(),claim=True)
+        with patch('vine.bill',return_value=(2,2,10)),self.assertRaises(LeisureLedgerError) as err:
+            t.settlement()
+        self.assertFalse(should_retry(err.exception))
+        self.assertEqual(t.clicks,[(808,659)])
+
+    def test_peak_stops_on_two_consecutive_failed_sessions(self):
+        t=self.cafe(Plan('peak',None,300),300)
+        t.enter=Mock(return_value='peak')
+        t.finish_session=Mock(return_value=('failed',None))
+        t.run()
+        self.assertEqual(t.enter.call_count,2)
+        t.read_bill.assert_not_called()
+
+    def test_peak_reserve_estimate_is_not_the_actual_debit(self):
+        for balance,amount in ((52,22),(50,20),(50,2)):
+            t=self.cafe(Plan('peak',None,300,reserve=30),270)
+            self.assertEqual(t.start_cost,20)
+            t.read_bill.return_value=Bill(balance,amount//2,11,amount,amount*1000,True)
+            t.pay_and_verify=Mock(return_value=balance-amount)
+            with patch('affairs.click720'):
+                self.assertEqual(t.collect(),balance-amount)
+            self.assertEqual(t.ledger.spent('leisure'),amount)
+
+    def test_peak_reserve_trims_to_confirmed_ten_shares(self):
+        t=self.cafe(Plan('peak',None,300,reserve=30),270)
+        t.read_bill.side_effect=[Bill(50,11,11,22,22000,True),Bill(50,10,11,20,20000,True)]
+        t.pay_and_verify=Mock(return_value=30)
+        with patch('affairs.click720') as clicked:self.assertEqual(t.collect(),30)
+        self.assertEqual(clicked.call_args_list[0].args[1:],(530,350))
+        self.assertEqual(t.ledger.spent('leisure'),20)
+        t.read_bill.side_effect=[Bill(31,1,1,2,2000,False)]
+        with self.assertRaises(LeisureLedgerError):t.collect()
+        t.pay_and_verify.assert_called_once()
+
+    def test_reserve_stops_before_start_and_after_receipt_without_round_limit(self):
+        t=self.cafe(Plan('peak',None,300,reserve=30),270)
+        with patch('affairs.balance',return_value=49),patch('affairs.color720'):
+            self.assertEqual(t.start_menu('peak',None),'insufficient')
+        t.enter=Mock(return_value='claim')
+        t.wait=Mock()
+        t.read_bill.side_effect=[Bill(b,1,1,2,2000,False) for b in range(80,49,-2)]
+        t.pay_and_verify=Mock(side_effect=lambda b:b.balance-b.cost)
+        with patch('affairs.click720'):t.run()
+        self.assertEqual((t.done,t.spent,t.enter.call_count),(16,32,16))
+
+    def test_small_remaining_queue_cap_never_starts_an_unpaid_run(self):
+        from task_plan import success
+        for n in (0,1,19):
+            t=self.cafe(Plan('peak',None,n,reserve=300-n),n)
+            t.enter=Mock()
+            self.assertTrue(success('coffee',t.run()))
+            t.enter.assert_not_called()
+
+    def test_unclear_manual_receipt_never_retries(self):
+        t=self.cafe(Plan('peak',None,300))
+        t.ledger=None
+        t.pay_and_verify=Mock(side_effect=RuntimeError('未确认到账'))
+        with self.assertRaises(LeisureLedgerError) as error:t.collect()
+        self.assertFalse(should_retry(error.exception))
 
     def test_coffee_receipt_precedes_commit_and_exit(self):
         for exact in (True,False):
             with self.subTest(exact=exact):
-                t=self.cafe(Plan('peak',1,10,exact_ten=exact),10)
+                t=self.cafe(Plan('peak',1,10,daily_activity=exact),10)
                 t.bridge.grab.return_value=screen()
                 events=[]
-                def click(_,x,y):
+                def click(_,x,y,**kwargs):
                     events.append((x,t.ledger.pending,t.ledger.spent('leisure'),t.ledger.rounds))
                 with patch('affairs.click720',click),patch('affairs.screen_name',return_value='receipt'), \
                      patch('affairs.balance',return_value=32),patch('affairs.digits',return_value='10000'):
@@ -55,8 +117,8 @@ class TestAffairsLedger(unittest.TestCase):
         self.assertFalse(should_retry(exc.exception))
         self.assertIsNone(t.ledger.pending)
 
-    def test_daily_without_queue_does_not_repeat_unverified_exact_ten(self):
-        t=self.cafe(Plan('peak',1,10,exact_ten=True))
+    def test_daily_without_queue_does_not_repeat_unverified_daily_activity(self):
+        t=self.cafe(Plan('peak',1,10,daily_activity=True))
         t.ledger=None
         t.pay_and_verify=Mock(side_effect=TimeoutError('receipt'))
         with self.assertRaises(RuntimeError) as exc:t.collect()
@@ -147,9 +209,9 @@ class TestAffairsLedger(unittest.TestCase):
                 t.v.words.return_value=[('10000',0,0)]
                 before=[]
                 click=t.click
-                def record(*args):
+                def record(*args,**kwargs):
                     before.append(t.ledger.pending)
-                    click(*args)
+                    click(*args,**kwargs)
                 t.click=record
                 with patch('vine.bill',return_value=(2,6,30)),patch('vine.balance',return_value=20):
                     t.run()

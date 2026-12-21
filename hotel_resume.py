@@ -103,6 +103,7 @@ def renew(v,img,context):
 class DoorRecovery:
     def __init__(self):
         self.used=set()
+        self.repeated=set()
         self.retry=StayRetry()
         self.menu_retry=StayRetry()
         self.weekly_closed=False
@@ -153,7 +154,11 @@ class DoorRecovery:
                 self.extended=True
         timeout=(CROSSING_LIMIT if self.extended else CROSSING_TIMEOUT) if self.crossing else SEARCH_TIMEOUT
         if now-self.since<timeout:return
-        if floor in self.used:return self.stop('本层已尝试恢复，仍未过门，请手动过门')
+        # After a successful renewal the camera may finally show the exit.
+        # Permit one more reset for a failed crossing, never loop on a blind search.
+        if floor in self.repeated:return self.stop('本层已恢复两次，仍未过门，请手动过门')
+        if floor in self.used and not self.crossing:
+            return self.stop('本层恢复后仍未找到门，请手动过门')
         # Use the actual registered difficulty, never a preference. When
         # taking over mid-run require two consecutive room readings.
         current=entry or (room_context(reader,img) if reader is not None else None)
@@ -210,6 +215,7 @@ class DoorRecovery:
         first=key!=self.phase
         if key=='pause':
             self.retry=StayRetry()
+            if self.floor in self.used:self.repeated.add(self.floor)
             self.used.add(self.floor)
             self.context=None
         if key in ('save','tier'):

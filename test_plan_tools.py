@@ -53,6 +53,11 @@ class Cycles(TestCase):
         self.assertTrue(Journal(self.folder).blocked)
 
     def test_trigger_definitions_never_elevate_or_catch_up(self):
+        at=datetime(2099,1,4,10,5)
+        task=definition(Mock(),'user',Path('A B'),Path('pythonw.exe'),'每周',at,(0,2,6))
+        self.assertEqual(task.Triggers.Create.return_value.DaysOfWeek,11)
+        self.assertNotEqual(token('每周',at),token('每周',at,(0,2,6)))
+        self.assertIn(token('每周',at,(0,2,6)),task.Actions.Create.return_value.Arguments)
         for mode,kind in [('每天',2),('每周',3),('仅一次',1)]:
             at=datetime(2099,1,4,10,5)
             service=Mock()
@@ -128,13 +133,13 @@ class PlanUI(TestCase):
         q.plans.store('同名',q.plans.snapshot())
         self.assertTrue(q.plans.path('同名').is_file())
         self.assertEqual(q.plans.folder.parent,q.j.path.parent)
-        p.rounds.setValue(4)
+        p.cafe_reserve.setValue(40)
         q.mode.setCurrentIndex(1)
         q.save()
-        p.rounds.setValue(1)
+        p.cafe_reserve.setValue(0)
         j=Journal(q.j.path.parent)
         q.plans.restore_temporary(j.timed_options)
-        self.assertEqual(p.rounds.value(),4)
+        self.assertEqual(p.cafe_reserve.value(),40)
         self.assertFalse(j.blocked)
 
     def test_timed_trigger_restores_options_once_and_respects_spending_opt_out(self):
@@ -145,16 +150,16 @@ class PlanUI(TestCase):
         q.mode.setCurrentIndex(1)
         at=datetime(2026,12,21,9,27)
         q.when.setDateTime(QDateTime(at))
-        p.rounds.setValue(3)
+        p.cafe_reserve.setValue(30)
         p.cafe_claim.setChecked(True)
         q.save()
-        p.rounds.setValue(1)
+        p.cafe_reserve.setValue(0)
         q.ready=True
         with patch('automation_ui.datetime') as clock,patch.object(p.updates,'busy',return_value=False):
             clock.now.return_value=at
             q.tick(0)
             self.coffee.assert_called_once()
-            self.assertEqual(p.rounds.value(),3)
+            self.assertEqual(p.cafe_reserve.value(),30)
             self.assertEqual(self.coffee.call_args.args[1].budget,0)
             p.coffee_done('已完成 3 局')
             q.tick(0)
@@ -190,13 +195,23 @@ class PlanUI(TestCase):
             q.plans.csv()
         self.assertEqual(len(path.read_text('utf-8-sig').splitlines()),3)
 
-    def test_peak_mode_shared_plan_accepts_two_point_units(self):
+    def test_legacy_vine_cap_must_not_authorize_full_balance(self):
         t=self.q.plans
         data=t.snapshot()
-        data['widgets'].update(cafe_mode='peak',cafe_claim=True,budget=6)
+        data['widgets'].update(vine_budget=5,vine_rounds=2,vine_claim=True)
+        t.activate(data,restore=True)
+        self.assertFalse(self.p.vine_claim.isChecked())
+        self.assertNotIn('vine_budget',t.snapshot()['widgets'])
+
+    def test_legacy_coffee_budget_never_enables_balance_spending(self):
+        t=self.q.plans
+        data=t.snapshot()
+        data['widgets'].pop('cafe_reserve')
+        data['widgets'].update(cafe_mode='peak',cafe_claim=True,budget=6,rounds=2)
         data['widgets']=dict(sorted(data['widgets'].items()))
         t.activate(data,restore=True)
-        self.assertEqual(self.p.budget.value(),6)
+        self.assertEqual(self.p.cafe_reserve.value(),0)
+        self.assertFalse(self.p.cafe_claim.isChecked())
         self.assertEqual(self.p.cafe_mode.currentData(),'peak')
         data['widgets']['cafe_mode']='daily'
         with self.assertRaises(ValueError):t.activate(data)

@@ -322,6 +322,21 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(h.recovery.watch(2,True,27).action)
         self.assertTrue(h.recovery.halted)
 
+    def test_second_reset_only_after_a_verified_crossing_and_never_a_third(self):
+        r=DoorRecovery()
+        for attempt,start in enumerate((0,60),1):
+            r.watch(3,True,start,approaching=True)
+            self.assertFalse(r.watch(3,True,start+20).action)
+            self.assertEqual(r.watch(3,True,start+21).action,'menu')
+            self.assertFalse(r.repeated)
+            r.record(start+21)
+            r.phase=''
+            r.interrupt()
+        self.assertEqual(r.repeated,{3})
+        r.watch(3,True,120,approaching=True)
+        self.assertFalse(r.watch(3,True,141).action)
+        self.assertTrue(r.halted)
+
     def test_recovery_renew_retries_same_stay_twice_without_extending_deadline(self):
         r=DoorRecovery()
         r.context=self.context

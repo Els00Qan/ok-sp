@@ -152,6 +152,34 @@ def door_handle(img):
             return centre
 
 
+def supply_opening(img):
+    """Locate the shop between its two wall lamps when the crest is above the frame."""
+    hsv=cv2.cvtColor(img[:600],cv2.COLOR_BGR2HSV)
+    lights=cv2.inRange(hsv[75:260],(9,10,231),(38,175,255))
+    lamps=[(int(x+w//2),int(y+75+h//2)) for x,y,w,h,a in
+           cv2.connectedComponentsWithStats(lights)[2][1:]
+           if 15<=w<=50 and 12<=h<=46 and a>120]
+    if not lamps:return
+    # The avatar can mask either end of the sill. Measure the centre from
+    # the lamps, not the visible sliver of gold beside the player's feet.
+    gold=cv2.inRange(hsv,(14,65,165),(26,177,255))
+    wood=cv2.inRange(hsv,(2,115,15),(20,255,153))
+    hits=[]
+    for left,y in lamps:
+        for right,v in lamps:
+            span=right-left
+            if not 320<=span<=710 or abs(v-y)>24:continue
+            cx,cy=(left+right)//2,(y+v)//2
+            sill=cy+round(span*.63)
+            if not 412<=sill<=575:continue
+            half=span//6
+            if np.count_nonzero(gold[sill-42:sill+42,cx-half:cx+half])<400:continue
+            if (wood[cy-24:cy+8,cx-half:cx+half]>0).mean()<.24:continue
+            if (wood[cy+22:cy+155,cx-span//3:cx-half]>0).mean()<.55:continue
+            hits.append(cx)
+    if len(hits)==1:return hits[0]
+
+
 def front_opening(img):
     """Close open door seen straight on, with the avatar hiding the sill."""
     hsv=cv2.cvtColor(img[:399,:860],cv2.COLOR_BGR2HSV)
@@ -507,6 +535,21 @@ def doorway(img,g,reader=None,*,hint=None,focus=''):
     return kind,x,y
 
 
+def nearby_battle(g,kind,x,y):
+    # Near the lodging chest the sword can grow beyond the 11–18 px
+    # distant templates. Require both the glyph and its own caption.
+    if not (44<=x<g.shape[1]-44 and 26<=y<g.shape[0]-70):return False
+    roi=g[y-26:y+27,x-26:x+27]
+    for _,patch in BATTLE_MARKERS:
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,patch,cv2.TM_CCOEFF_NORMED))
+        if score<.82:continue
+        size=len(patch)
+        dx,dy=u+size//2-26,v+size//2-26
+        if abs(dx)<=5 and abs(dy)<=5 and battle_caption(g,x+dx,y+dy,size)==kind:
+            return True
+    return False
+
+
 def combat_target(target,img,g,reader,floor):
     """Filter before walking. A distant event can hide a second sword."""
     if not target:return None
@@ -526,8 +569,9 @@ def combat_target(target,img,g,reader,floor):
             # The chest floats below the sword after an elite fight. Require
             # the independent sword + caption match before walking past it.
             if any('住宿激励' in t and abs(u-x)<55 for t,u,_ in labels):
-                sword=distant_battle(g)
-                if not sword or sword[0]!=kind or abs(sword[1]-x)>8 or abs(sword[2]-y)>8:return None
+                if not nearby_battle(g,kind,x,y):
+                    sword=distant_battle(g)
+                    if not sword or sword[0]!=kind or abs(sword[1]-x)>8 or abs(sword[2]-y)>8:return None
         return target
     if reader is None:return None
     options=[]
@@ -865,6 +909,7 @@ class Route:
         self.supply_view=None
         self.search_view=None
         self.static_views=0
+        self.recenter_due=False
         self.pending=None
         self.waiting=''
         self.cross_until=0.
@@ -883,6 +928,7 @@ class Route:
         self.realignments=0
         self.search_view=None
         self.static_views=self.reframes=0
+        self.recenter_due=False
         self.door_hint=None
         self.supply_view=None
         self.inside_shop=False
@@ -978,6 +1024,15 @@ class Route:
         # A golden threshold is shared by all doors. It can only complete
         # a verified approach, never decide which room to enter.
         geometry=self.inside_shop or (self.approaching and self.focus_kind in ('normal','hard','final','supply'))
+        if (self.background and floor in (3,9) and not self.vendor and not self.inside_shop
+                and self.focus_kind in ('','supply') and now>=self.recover_at and self.leaf_steps<3):
+            centre=supply_opening(img)
+            if centre is not None:
+                if 390<=centre<=555:
+                    return self.propose('leaf_walk','直穿补给商店门槛',(centre,80),'walk')
+                if 190<centre<390:
+                    return self.propose('leaf_diagonal','斜穿金色门槛',(centre,460),'walk')
+                return self.align_threshold(centre,465,75)
         if geometry and self.background and self.leaf_steps<3 and now>=self.recover_at:
             # The door crest still gives a more accurate bearing than a
             # partial reflection until the caption scrolls off the screen.
@@ -1148,13 +1203,16 @@ class Route:
                         self.static_views=self.static_views+1 if still else 0
                     self.search_view=(self.searches,view)
                     if self.static_views>=2 and view.std()>9:
-                        if self.reframes>=12:return self.wait('后台转向无响应，请手动对准门标')
-                        side='left' if self.reframes<4 else 'right'
+                        if self.reframes>=4:return self.wait('后台转向无响应，等待找门恢复')
+                        side='left' if self.reframes<2 else 'right'
                         return self.propose('reframe','侧移寻找门标',(640,360),side)
-                return self.propose('search','转动视角寻找门标',(844,200),'turn_right')
+                    if self.recenter_due:
+                        return self.propose('recenter','尝试中键回正后复核门标',(844,200),'turn_right')
+                return self.propose('search','尝试转动视角寻找门标',(844,200),'turn_right')
             return self.wait('等待清晰的房门标记')
         self.lost_at=None
         kind,x,y=target
+        self.recenter_due=False
         self.search_view=None
         self.static_views=0
         self.cross_until=0.
@@ -1361,8 +1419,16 @@ class Route:
             elif name=='uncover':
                 self.after=None
                 self.align_steps+=1
-            elif name=='search':self.searches+=1
-            elif name=='reframe':self.reframes+=1
+            elif name in ('search','recenter'):
+                self.searches+=1
+                self.recenter_due=False
+            elif name=='reframe':
+                self.reframes+=1
+                self.recenter_due=True
+                # A strafe invalidates the previous scenery. Probe yaw again
+                # before deciding the camera is still stuck.
+                self.static_views=0
+                self.search_view=None
             elif name in ('leaf_clear','leaf_walk','leaf_diagonal'):
                 self.leaf_steps+=1
                 self.after=None
@@ -1405,6 +1471,8 @@ class Route:
         elif name=='card_f':
             # F -> long wait for the page to finish before the next click.
             self.until=now+CARD_F_DELAY
+        elif name=='recenter':
+            self.until=now+1.
         elif move.startswith('turn_'):
             self.until=now+(.12 if name=='search' else .16)
         elif self.background and move in ('left','right','back'):

@@ -136,6 +136,14 @@ class Vision:
         from onnxocr.onnx_paddleocr import ONNXPaddleOcr
         self.ocr = ONNXPaddleOcr(use_openvino=True, use_angle_cls=False, det_limit_side_len=960)
 
+    def read_digits(self,roi):
+        """Read an already localized number. The detector often skips one digit."""
+        if roi.size==0:return ''
+        rows=self.ocr.ocr(np.ascontiguousarray(roi),det=False,cls=False)[0] or []
+        if len(rows)!=1:return ''
+        text,confidence=rows[0]
+        return text if confidence>=.95 and re.fullmatch('[0-9]+',text) else ''
+
     def words(self, img, x, y, r, b, threshold=.83, scale=1.):
         roi = img[y:b,x:r]
         if roi.ndim==2:

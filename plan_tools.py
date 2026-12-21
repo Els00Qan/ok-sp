@@ -19,10 +19,30 @@ from daily_vision import GROUPS, TIER
 SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat '
           'daily_coffee daily_food vine_enter vine_retry vine_claim cafe_claim').split()
 BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_return hotel_claim hotel_double'.split()
-NUMBERS='delay hotel_delay hotel_budget rounds budget vine_budget vine_rounds'.split()
+NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds'.split()
 COMBOS='hotel_drops cafe_mode vine_mode vine_strategy'.split()
-TEMPORARY='cafe_claim cafe_mode rounds budget vine_claim vine_mode vine_rounds vine_budget vine_retry'.split()
+TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
 LIMIT=524288
+
+
+def migrate_coffee(values):
+    if isinstance(values,dict) and 'vine_budget' in values:
+        values=values.copy()
+        old=values.pop('vine_budget')
+        if type(old)!=int or not 5<=old<=300 or old%5 or type(values.get('vine_claim'))!=bool:
+            raise ValueError('旧版红藤设置无效')
+        # Never promote a previously capped plan to spending the entire balance.
+        if values.get('vine_rounds')!=0:values['vine_claim']=False
+    # A legacy spending cap cannot be interpreted as an amount to keep.
+    if isinstance(values,dict) and {'rounds','budget'}<=values.keys() and 'cafe_reserve' not in values:
+        values=values.copy()
+        rounds,budget=values.pop('rounds'),values.pop('budget')
+        unit=2 if values.get('cafe_mode')=='peak' else 20
+        if (type(rounds)!=int or not 1<=rounds<=15 or type(budget)!=int
+                or not unit<=budget<=300 or budget%unit or type(values.get('cafe_claim'))!=bool):
+            raise ValueError('旧版咖啡设置无效')
+        values.update(cafe_reserve=0,cafe_claim=False)
+    return values
 
 
 def validate_name(name):
@@ -166,8 +186,6 @@ class PlanTools:
 
     def set_widgets(self,data,*,apply=False):
         flags,numbers,combos=self.controls()
-        # A peak coffee order costs 2, daily costs 20. Apply mode before amount,
-        # regardless of the JSON key order or the previous mode's minimum.
         for k in sorted(data,key=lambda name:name in numbers):
             v=data[k]
             if k in flags:
@@ -175,16 +193,10 @@ class PlanTools:
                 if apply:flags[k].setChecked(v)
             elif k in numbers:
                 widget=numbers[k]
-                coffee_unit=2 if data.get('cafe_mode')=='peak' else 20
-                minimum=coffee_unit if k=='budget' else widget.minimum()
-                if type(v)!=int or not minimum<=v<=widget.maximum():raise ValueError('数值超出范围')
-                unit={'hotel_budget':60,'vine_budget':5,'budget':coffee_unit}.get(k,1)
+                if type(v)!=int or not widget.minimum()<=v<=widget.maximum():raise ValueError('数值超出范围')
+                unit=60 if k=='hotel_budget' else 1
                 if v%unit:raise ValueError('预算必须按整份填写')
-                if apply:
-                    if k=='budget':
-                        widget.setMinimum(coffee_unit)
-                        widget.setSingleStep(coffee_unit)
-                    widget.setValue(v)
+                if apply:widget.setValue(v)
             elif k in combos:
                 index=checked_combo(combos[k],v)
                 if apply:combos[k].setCurrentIndex(index)
@@ -192,6 +204,7 @@ class PlanTools:
 
     def restore_temporary(self,data):
         if not data:return
+        data=migrate_coffee(data)
         if not isinstance(data,dict) or set(data)!=set(TEMPORARY):raise ValueError('计划设置不完整')
         self.set_widgets(data)
         self.set_widgets(data,apply=True)
@@ -215,7 +228,8 @@ class PlanTools:
         if (not isinstance(order,list) or not order or len(order)>4 or any(k not in TASKS for k in order)
                 or len(set(order))!=len(order)):raise ValueError('队列顺序无效')
         settings(data['cycles'])
-        values=data['widgets']
+        values=migrate_coffee(data['widgets'])
+        if values is not data['widgets']:data=dict(data,widgets=values)
         if not isinstance(values,dict) or values.keys()!=self.widgets().keys():raise ValueError('任务设置不完整')
         self.set_widgets(values)
         if (not any(data['daily'] in names for names in GROUPS.values()) or type(data['tier'])!=int
@@ -289,7 +303,7 @@ class PlanTools:
 
     def activate(self,data,*,restore=False):
         self.available()
-        self.check(data)
+        data=self.check(data)
         q=self.q
         p=q.p
         if data['route'] is not None:
@@ -332,7 +346,7 @@ class PlanTools:
             f'将使用 Windows 任务计划程序打开此助手。\n{q.j.mode} · {q.j.anchor:%Y-%m-%d %H:%M}\n'
             '仅在当前用户登录时启动，并按已保存的队列与消费设置执行。确认注册？')
         if self.confirm('Windows 定时启动',msg):
-            try:self.wininfo.setText(manage(q.j.mode,q.j.anchor,remove))
+            try:self.wininfo.setText(manage(q.j.mode,q.j.anchor,remove,q.j.weekdays))
             except Exception as exc:self.wininfo.setText('操作失败 · '+str(exc))
 
     def csv(self):

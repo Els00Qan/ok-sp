@@ -853,20 +853,38 @@ class HotelRecovery(unittest.TestCase):
                 r.record(s.action,i+.4)
             for t in (5,5.25):self.assertFalse(r.observe(self.img,draw('floor3'),'doors',t).action)
 
+    def test_shop_opening_requires_lamps_wood_sill_and_supply_floor(self):
+        from hotel_route import supply_opening
+        hsv=np.zeros_like(self.img)
+        hsv[126:158,330:530]=(10,170,80)
+        hsv[172:305,235:328]=(10,170,80)
+        for x in (136,724):cv2.circle(hsv,(x,150),15,(20,80,250),-1)
+        self.assertIsNone(supply_opening(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)))
+        hsv[508:540,341:375]=(20,110,210)
+        img=cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)
+        self.assertEqual(supply_opening(img),430)
+        r=self.hotel.route
+        r.background=True
+        for t in (1.,1.2):self.assertNotEqual(r.observe(img,draw('floor2'),'doors',t).action,'walk')
+        self.assertFalse(r.observe(img,draw('floor3'),'doors',2.).action)
+        self.assertEqual(r.observe(img,draw('floor3'),'doors',2.2).action,'walk')
+        self.assertEqual(r.pending,'leaf_walk')
+
     def test_background_still_camera_reframes_only_after_sent_turns(self):
         r=self.hotel.route
         r.background=True
         g=draw('floor3')
         g[230:430,820:1210]=95
         with patch('hotel_route.doorway',return_value=None),patch('hotel_route.threshold_center',return_value=None):
-            for i,expected in enumerate(('turn_right','turn_right','left','left')):
-                for t in (i,i+.15):s=r.observe(self.img,g,'doors',t)
+            for i,expected in enumerate(('turn_right','turn_right','left','turn_right','turn_right')):
+                for t in (i*1.4,i*1.4+.15):s=r.observe(self.img,g,'doors',t)
                 self.assertEqual(s.action,expected)
-                r.record(s.action,i+.2)
-            r.reframes=12
-            self.assertFalse(r.observe(self.img,g,'doors',5.).action)
+                self.assertEqual(r.pending,('search','search','reframe','recenter','search')[i])
+                r.record(s.action,i*1.4+.2)
+            r.reframes=4
+            self.assertFalse(r.observe(self.img,g,'doors',7.).action)
             r.interrupt()
-            for t in (6.,6.2):s=r.observe(self.img,g,'doors',t)
+            for t in (8.,8.2):s=r.observe(self.img,g,'doors',t)
             self.assertEqual(s.action,'turn_right')
 
     def test_door_under_wall_lamp_needs_both_dim_hud_anchors(self):
@@ -1094,6 +1112,19 @@ class HotelRecovery(unittest.TestCase):
         self.reader.words.return_value=[('7/12',50,111)]
         self.assertIsNone(combat_target(('final',319,150),self.img,g,self.reader,7))
 
+    def test_approaching_sword_beside_chest_outgrows_distant_templates(self):
+        from hotel_route import combat_target
+        self.reader.words.return_value=[('住宿激励',630,324)]
+        g=draw('floor5')
+        target=('normal',674,276)
+        g[266:287,664:685]=cv2.resize(T['normal_small'],(21,21))
+        with patch('hotel_route.distant_battle',return_value=None):
+            self.assertIsNone(combat_target(target,self.img,g,self.reader,5))
+            g[292:307,661:687]=T['battle_text']
+            self.assertEqual(combat_target(target,self.img,g,self.reader,5),target)
+            self.reader.words.return_value.append(('无限战斗',674,297))
+            self.assertIsNone(combat_target(target,self.img,g,self.reader,5))
+
     def test_chest_text_requires_independent_sword_at_same_position(self):
         from hotel_route import combat_target
         self.reader.words.return_value=[('住宿激励',638,331)]
@@ -1242,6 +1273,21 @@ class HotelRecovery(unittest.TestCase):
 
 
 class HotelSetupTests(unittest.TestCase):
+    def test_hotel_tab_retry_is_bounded_and_rechecks_tile(self):
+        from hotel_entry import open_tile,F2
+        tab,tile=(700,80),(600,400)
+        route=Mock()
+        route.stable.side_effect=[tab,tab,(),tile,tile]
+        with patch('hotel_entry.dv.navigation',side_effect=[next(iter(F2)),'world','world']):
+            open_tile(route,next(iter(F2)))
+        self.assertEqual([c.args[1] for c in route.send.call_args_list],[tab,tab,tile,tile])
+        route.reset_mock()
+        route.stable.side_effect=[(),tile,tile,tile]
+        with patch('hotel_entry.dv.navigation',return_value=next(iter(F2))):
+            with self.assertRaisesRegex(RuntimeError,'停止点击'):
+                open_tile(route,next(iter(F2)))
+        self.assertEqual(route.send.call_count,3)
+
     def test_desk_requires_both_key_and_correct_hotel(self):
         from hotel_entry import interaction
         img=np.zeros((720,1280,3),np.uint8)
@@ -1454,6 +1500,53 @@ class HotelRewards(unittest.TestCase):
         seen=self.frame('doors',.3,True)
         self.assertEqual(seen.action,'F')
         self.hotel.record(seen,.3)
+
+    def test_static_reward_marker_in_background_uses_strafe(self):
+        self.cfg['background']=True
+        with patch('hotel_chest.marker',return_value=(380,160)):
+            for i,move in enumerate(('turn_left','turn_left','left')):
+                self.assertFalse(self.frame('doors',i).action)
+                seen=self.frame('doors',i+.3)
+                self.assertEqual(seen.action,move)
+                self.hotel.record(seen,i+.3)
+        self.assertFalse(self.hotel.chest.spent)
+
+    def test_missing_reward_marker_needs_confirmed_door_objective_to_resume(self):
+        self.cfg['background']=True
+        self.hotel.route.background=True
+        with patch('hotel_chest.marker',return_value=None),patch('hotel.door_objective',return_value=True):
+            for i in range(2):
+                self.assertFalse(self.frame('doors',i).action)
+                seen=self.frame('doors',i+.3)
+                self.assertEqual(seen.action,'turn_right')
+                self.hotel.record(seen,i+.3)
+            self.frame('doors',2)
+            self.frame('doors',13)
+            self.assertEqual(self.frame('doors',13.3).action,'menu')
+            self.assertNotEqual(self.frame('finish',14).action,'menu')
+
+    def test_final_chest_marker_obscured_only_two_sidesteps_without_prompt(self):
+        self.cfg['background']=True
+        self.words[19]=[('12/12',61,110)]
+        with patch('hotel_chest.marker',side_effect=[(390,140)]*2+[None]*6):
+            for i,move in enumerate(('left','left','left','turn_right')):
+                self.assertFalse(self.frame('finish',i).action)
+                seen=self.frame('finish',i+.3)
+                self.assertEqual(seen.action,move)
+                self.hotel.record(seen,i+.3)
+        self.assertEqual(self.hotel.chest.spent,0)
+
+    def test_last_room_blind_scan_never_saves_or_interacts(self):
+        self.cfg['background']=True
+        self.words[19]=[('12/12',61,110)]
+        with patch('hotel_chest.marker',return_value=None):
+            for i,move in enumerate(['turn_right']*2+['back']*14+['left']*10+['right']*16):
+                self.assertFalse(self.frame('finish',i).action)
+                seen=self.frame('finish',i+.3)
+                self.assertEqual(seen.action,move)
+                self.hotel.record(seen,i+.3)
+            self.assertIn('未退房',self.frame('finish',43).label)
+            self.assertFalse(self.hotel.chest.spent)
 
     def test_default_single_and_no_retry_or_second_chest(self):
         self.open()

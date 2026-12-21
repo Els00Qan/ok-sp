@@ -171,6 +171,13 @@ def finish_objective(v,img):
     return progress in ('8/8','12/12')
 
 
+def at_checkout(stage,g,v,img):
+    # Bright walls can wash out one HUD icon. Still require the exact final
+    # fraction and objective before moving, even after a missed room match.
+    return (stage=='lobby' or (not stage and sum(score(g,k)>.76 for k in
+            ('progress','level','exit'))>=2)) and finish_objective(v,img)
+
+
 def door_objective(v,img,g):
     # A bright stripe behind the task text can spoil the whole HUD patch.
     # Only check the objective inside an already verified hotel room.
@@ -796,6 +803,9 @@ class Hotel:
             seen=self.recovery.observe(v,img,g,stage,now)
             if not self.recovery.phase:
                 # Saving and renewing returns to the same build.
+                if self.chest.floor and not self.chest.phase:
+                    # Loading the saved room is not time spent walking to its chest.
+                    self.chest.reset_room()
                 self.route=Route(self.route.build)
                 self.path=Approach()
                 self.started=False
@@ -808,7 +818,7 @@ class Hotel:
         if self.checkout.phase:
             if battle:return self.checkout.stop('退房期间检测到战斗，请手动检查')
             stage=room(g)
-            if stage=='lobby' and finish_objective(v,img):stage='finish'
+            if at_checkout(stage,g,v,img):stage='finish'
             if not stage and panel(v,img):
                 return self.checkout.stop('退房期间出现住宿激励页，未领取')
             self.checkout.background=self.route.background
@@ -829,7 +839,7 @@ class Hotel:
                 self.interrupt()
                 self.reward_page=True
                 return Seen(PREFIX+'奖励领取页，已暂停，请手动处理')
-            if stage=='lobby' and finish_objective(v,img):
+            if at_checkout(stage,g,v,img):
                 stage='finish'
             if stage!='event':self.phone.target=None
             if (stage in ('lobby','') and cfg.get('hotel_route') and cfg.get('hotel_start')
@@ -865,7 +875,17 @@ class Hotel:
             chest_stage='doors' if stage=='lobby' else stage
             chest=self.chest.observe(v,img,g,chest_stage,cfg,now)
             if chest:
-                self.recovery.interrupt()
+                # Losing the reward marker after combat must not bypass the
+                # door watchdog. Never save on a bill, a final room or a debit.
+                if (stage=='doors' and self.route.background and not self.chest.phase
+                        and self.chest.floor and not self.chest.final_room and self.chest.turns>=2 and v is not None
+                        and chest.label.endswith('寻找住宿激励') and not timed_battle(g)):
+                    floor=int(self.chest.floor.split('/')[0])
+                    recovery=self.recovery.watch(floor,score(g,'doors')>.80 or door_objective(v,img,g),
+                        now,reader=v,img=img,entry=self.entry.setup.context if self.entry.clicked else None)
+                    if recovery:return recovery
+                elif not chest.label.endswith('等待画面更新'):
+                    self.recovery.interrupt()
                 self.session_seen=True
                 self.stage='chest'
                 self.result_hits=self.start_hits=0

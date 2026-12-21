@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QDateTime, Qt
 from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLineEdit, QMessageBox
-from qfluentwidgets import ComboBox, FluentIcon as Icon
+from qfluentwidgets import CheckBox, ComboBox, FluentIcon as Icon
 
 from game_mute import GameMute
 from key_bindings import KeyBindings
@@ -48,6 +48,10 @@ def row(parent,*widgets):
     for item in widgets:bar.addWidget(item)
     bar.addStretch()
     parent.addWidget(box)
+
+
+def week_label(days,anchor):
+    return '、'.join('周'+'一二三四五六日'[d] for d in (days or (anchor.weekday(),)))
 
 
 class Audio:
@@ -218,9 +222,21 @@ class Suite:
         self.when.setMinimumHeight(32)
         self.when.setMinimumWidth(232)
         row(fields,self.mode,self.when)
+        self.weekly_days=surface('clear')
+        daybar=layout(self.weekly_days,True,gap=10)
+        self.days=[]
+        for d,title in enumerate('一二三四五六日'):
+            button=CheckBox('周'+title)
+            button.setChecked(d in j.weekdays)
+            self.days.append(button)
+            daybar.addWidget(button)
+        daybar.addStretch()
+        fields.addWidget(self.weekly_days)
+        self.weekly_days.setVisible(j.mode=='每周')
+        self.mode.currentTextChanged.connect(lambda mode:self.weekly_days.setVisible(mode=='每周'))
         self.rotate_at_time=toggle(bool(j.timed_rotation),'定时轮换账号')
         row(fields,self.rotate_at_time,label('到点执行「子会话」中的账号轮换，需要游戏已启动'))
-        fields.addWidget(label('本地时间，按所选日期和星期执行。错过或忙碌时跳过。助手关闭时需先注册 Windows 定时启动。',13,ink='dim',wrap=True))
+        fields.addWidget(label('按本地时间执行，每周可多选，未勾选则沿用起始日期的星期。错过或忙碌时跳过。修改后需重新注册 Windows 定时启动。',13,ink='dim',wrap=True))
         from plan_tools import PlanTools
         self.plans=PlanTools(self,fields,row)
         self.paid=toggle(j.paid,'允许按任务设置消费')
@@ -229,7 +245,7 @@ class Suite:
         row(fields,self.skip_coffee,label('咖啡交接时放弃未领取的奖励，跳过后无法补领',13,wrap=True))
         row(fields,btn('保存计划',self.save))
         fields.addWidget(caption('连续执行旅馆时请指定关卡并开启自动开战、自动过门和通关返回。红藤需开启自动进入牌桌。'))
-        box=card(body,'资源与账单','各项预算独立。运行前显示配置上限，运行后显示已核实消耗和该项上限。')
+        box=card(body,'资源与账单','历练与旅馆共用精力，咖啡和红藤共用空闲行程。各项上限按顺序执行，实际领取以游戏剩余余额为准。')
         self.preview_cost=label('',14,wrap=True)
         self.receipts=label('',14,wrap=True)
         box.addWidget(self.preview_cost)
@@ -268,6 +284,8 @@ class Suite:
         j=self.j
         def names(keys):return ' → '.join(TASKS[key] for key in keys)
         self.saved.setText('已保存 · '+names(j.order)+' · '+j.mode+(' · 允许按设置消费' if j.paid else ' · 不消费'))
+        if j.mode=='每周':
+            self.saved.setText(self.saved.text()+' · '+week_label(j.weekdays,j.anchor))
         if j.timed_rotation:self.saved.setText(self.saved.text()+f' · 定时轮换 {len(j.timed_rotation)} 个账号')
         if j.rotation and not j.blocked:
             self.saved.setText('账号方案 · '+names(j.run_order)+(' · 本次允许按方案消费' if self.running and self.spending else ' · 不消费'))
@@ -328,10 +346,12 @@ class Suite:
     def save(self):
         if self.j.pending or self.running:return
         anchor=self.when.dateTime().toPython().replace(second=0,microsecond=0,tzinfo=None)
+        days=tuple(d for d,b in enumerate(self.days) if b.isChecked()) if self.mode.currentText()=='每周' else ()
         rotation=None
         if self.rotate_at_time.isChecked() and self.mode.currentText()!=MODES[0]:
             try:
-                rotation=self.rotation_ui.schedule_snapshot(self.mode.currentText(),anchor,
+                mode=self.mode.currentText()
+                rotation=self.rotation_ui.schedule_snapshot(week_label(days,anchor) if mode=='每周' else mode,anchor,
                     self.paid.isChecked(),self.skip_coffee.isChecked())
             except (ValueError,OSError,KeyError,TypeError,RecursionError) as exc:
                 self.show_plan('未保存定时轮换 · '+str(exc))
@@ -342,6 +362,7 @@ class Suite:
         self.j.order=[self.order.itemData(i) for i in range(self.order.count())]
         self.j.mode=self.mode.currentText()
         self.j.anchor=anchor
+        self.j.weekdays=days
         self.j.paid=self.paid.isChecked()
         self.j.skip_coffee=self.skip_coffee.isChecked()
         self.j.cycles.options=self.plans.options()
@@ -354,16 +375,17 @@ class Suite:
         return bool(self.handoff or p.running or p.entering or p.brewing or p.worker.preparing or self.patrol.active or getattr(getattr(p,'updates',None),'installing',False))
 
     def caps(self,key,enabled,cli=None):
+        from affairs import ACTIVITY_CAP,LEISURE_CAP
         p=self.p
         override=cli.budget if cli and cli.task==key else None
         def cap(value):return override if override is not None else value if enabled else 0
         if key=='daily':
             extras=enabled and p.daily_rewards.isChecked()
-            return dict(energy=cap(p.daily_limit()),leisure=10 if extras and p.daily_coffee.isChecked() else 0,
+            return dict(energy=cap(p.daily_limit()),leisure=ACTIVITY_CAP if extras and p.daily_coffee.isChecked() else 0,
                         item=int(extras and p.daily_food.isChecked()))
         if key=='hotel':return dict(energy=cap(p.hotel_budget.value() if p.buttons['hotel_claim'].isChecked() else 0))
-        if key=='vine':return dict(leisure=cap(p.vine_budget.value() if p.vine_claim.isChecked() else 0))
-        return dict(leisure=cap(p.budget.value() if p.cafe_claim.isChecked() else 0))
+        if key=='vine':return dict(leisure=cap(LEISURE_CAP if p.vine_claim.isChecked() else 0))
+        return dict(leisure=cap(LEISURE_CAP-p.cafe_reserve.value() if p.cafe_claim.isChecked() else 0))
 
     def refresh_accounts(self):
         j=self.j
@@ -371,7 +393,7 @@ class Suite:
         for key in (j.run_order if not j.blocked else j.order):
             caps=self.budgets.get(key,{}) if self.account_mode else self.caps(key,j.paid and not j.rotation)
             for k,n in caps.items():totals[k]+=n
-        self.preview_cost.setText('按当前配置估算的计划上限   '+'   '.join(f'{RESOURCES[k]} {n}' for k,n in totals.items()))
+        self.preview_cost.setText('各任务上限合计（非当前余额）   '+'   '.join(f'{RESOURCES[k]} {n}' for k,n in totals.items()))
         previous={r:sum(d.get(r,0) for d in j.cycles.used.values()) for r in RESOURCES}
         carry='前面各轮已消费   '+'   '.join(f'{RESOURCES[r]} {n}' for r,n in previous.items())+'\n' if any(previous.values()) else ''
         self.receipts.setText(carry+j.accounts.report(TASKS))
@@ -572,8 +594,11 @@ class Suite:
     def round_settings(self,key,caps):
         p=self.p
         if key=='coffee':
-            return dict(mode=(self.cli and self.cli.coffee_mode) or p.cafe_mode.currentData(),
-                        rounds=(self.cli and self.cli.coffee_rounds) or p.rounds.value())
+            mode=(self.cli and self.cli.coffee_mode) or p.cafe_mode.currentData()
+            if self.cli:return dict(mode=mode,rounds=self.cli.coffee_rounds or 1)
+            if caps.get('leisure',0) or (self.spending and p.cafe_claim.isChecked() and key not in self.j.extra):
+                return dict(mode=mode,rounds=None,reserve=p.cafe_reserve.value())
+            return dict(mode=mode,rounds=1)
         if key=='vine':
             return dict(mode=p.vine_mode.currentData(),
                         rounds=caps.get('leisure',0)//5 or p.vine_rounds.value() or 1)
@@ -609,8 +634,6 @@ class Suite:
         self.launching=True
         try:
             p=self.p
-            if key=='vine' and key not in self.j.extra and self.spending and p.vine_claim.isChecked() and not p.vine_rounds.value():
-                raise ValueError('队列不支持无限领奖，请指定红藤开局次数')
             {'daily':p.start_daily,'coffee':p.toggle_coffee,'vine':p.start_vine,'hotel':p.toggle_hotel}[key]()
         except ValueError as exc:self.p.note(str(exc))
         finally:self.launching=False

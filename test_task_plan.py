@@ -11,6 +11,17 @@ from task_plan import Journal,command,due,success
 
 
 class Schedule(unittest.TestCase):
+    def test_multiple_weekdays_persist_and_never_repeat_a_slot(self):
+        with TemporaryDirectory() as folder:
+            at=datetime(2026,12,21,8,30)
+            j=Journal(Path(folder))
+            j.anchor,j.mode,j.weekdays=at,'每周',(0,2,6)
+            self.assertTrue(j.scheduled(at))
+            j=Journal(Path(folder))
+            self.assertEqual(j.weekdays,(0,2,6))
+            for n in range(8):
+                self.assertEqual(j.scheduled(at+timedelta(days=n)),n in (2,6,7))
+
     def test_insertions_survive_restart_without_repeating_completed_items(self):
         with TemporaryDirectory() as root:
             folder=Path(root)
@@ -297,6 +308,7 @@ class Dispatch(unittest.TestCase):
         plan=self.daily.call_args.args[0]
         self.assertEqual(plan.total_budget,210)
         p.daily.book=book=Ledger(plan)
+        book.check_weekly(3)
         for available in (220,160,100):
             book.reserve(Bill(available,60,1,1))
             book.settle((60,1))
@@ -304,7 +316,7 @@ class Dispatch(unittest.TestCase):
         book.reserve(Bill(40,30,1,2))
         book.settle((30,1))
         p.entry_done('日常结束 · 共领奖 4 次')
-        self.assertEqual([g.remaining for g in q.goals.goals],[0,2])
+        self.assertEqual([g.remaining for g in q.goals.goals],[0,3])
         self.assertEqual(q.goals.last_spent,210)
         self.assertTrue(q.goals.needs_recheck)
 
@@ -314,11 +326,11 @@ class Dispatch(unittest.TestCase):
         q.goals.enabled=True
         q.goals.add_goal('行装整顿','狼王的狩猎',target=100,actual=60,drop=10,remaining=2)
         p.start_daily()
-        self.assertEqual(self.daily.call_args.args[0].budget,60)
+        self.assertEqual(self.daily.call_args.args[0].budget,120)
         p.daily.book.confirmed=30
         p.entry_done('日常结束 · 共领奖 1 次')
         self.assertTrue(q.goals.needs_recheck)
-        self.assertEqual(q.goals.goals[0].remaining,1)
+        self.assertEqual(q.goals.goals[0].remaining,2)
         p.start_daily()
         self.assertEqual(self.daily.call_args.args[0].budget,0)
         p.entry_done('日常结束 · 共领奖 0 次')

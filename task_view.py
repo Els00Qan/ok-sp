@@ -226,7 +226,7 @@ class Tasks(QWidget):
             self.p.entry_note('尚未启动，核对预算后点右上角「运行任务」')
             return
         if key=='vine' and self.p.vine_claim.isChecked() and not self.p.brewing:
-            notice='将忽略体力预算，领到不足 5 点' if self.p.vine_rounds.value()==0 else '已开启体力领奖，请核对预算'
+            notice='已开启领奖，将消耗空闲行程至不足 5 点'
             self.p.vine_status.setText(notice+'。确认后点击右上角「自动闯关」。')
             return
         if key=='coffee' and self.p.cafe_claim.isChecked() and not self.p.brewing:
@@ -245,6 +245,7 @@ class Tasks(QWidget):
             button.refresh()
             name = ('停止' if stop else '查看消耗预算' if paid else action.text())
             if k=='vine' and paid and not stop:name='查看领奖设置'
+            if k=='coffee' and paid and not stop:name='查看保留体力设置'
             button.setToolTip(self.spec[k].name+' · '+name)
             button.setAccessibleName(button.toolTip())
         for k, action in self.actions.items():

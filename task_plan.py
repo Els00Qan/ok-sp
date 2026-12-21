@@ -12,11 +12,11 @@ TASKS={'daily':'每日任务','coffee':'咖啡工坊','hotel':'希尔伯特旅�
 MODES=('不启用','每天','每周','仅一次')
 
 
-def due(mode, anchor, now, last):
+def due(mode, anchor, now, last, weekdays=()):
     """Local wall clock. Never catch up a missed slot or repeat after clock rollback."""
     if mode not in MODES[1:] or now < anchor:return False
     if mode=='仅一次' and now.date()!=anchor.date():return False
-    if mode=='每周' and now.weekday()!=anchor.weekday():return False
+    if mode=='每周' and now.weekday() not in (weekdays or (anchor.weekday(),)):return False
     minute=now.replace(second=0,microsecond=0)
     return minute.time()==anchor.time() and minute.isoformat()>last
 
@@ -24,7 +24,9 @@ def due(mode, anchor, now, last):
 def success(task,text):
     if task=='daily':return text.startswith(('日常结束 ·','已进入大世界 · 任务完成'))
     if task=='hotel':return '已退房并返回大世界' in text
-    if task=='coffee':return bool(re.match(r'已(?:完成|核对) [1-9]\d* 局',text))
+    if task=='coffee':
+        return text=='咖啡工坊 · 保留体力后不足预计消耗，未开局' or bool(re.match(r'已(?:完成|核对) [1-9]\d* 局',text))
+    if task=='vine' and re.match(r'空闲行程剩余 [0-4] 点，不足 5 点，已停止 · 已开局 ',text):return True
     return task=='vine' and text.startswith(('已达到开局次数','没有后续已解锁角色','已用完体力预算')) and '失败' not in text
 
 
@@ -110,6 +112,7 @@ class Journal:
         self.order=['daily']
         self.mode=MODES[0]
         self.anchor=datetime.now().replace(second=0,microsecond=0)
+        self.weekdays=()
         self.last=''
         self.pending=[]
         self.extra=[]
@@ -135,6 +138,10 @@ class Journal:
             if active and (not pending or pending[0]!=active):raise ValueError
             if raw['mode'] not in MODES or type(raw['paid'])!=bool or type(raw['last'])!=str:raise ValueError
             anchor=datetime.fromisoformat(raw['anchor'])
+            days=raw.get('weekdays',[])
+            if (type(days)!=list or any(type(d)!=int or not 0<=d<=6 for d in days)
+                    or len(set(days))!=len(days)):raise ValueError
+            self.weekdays=tuple(sorted(days))
             if anchor.tzinfo or anchor.second or anchor.microsecond:raise ValueError
             if raw['last']:datetime.fromisoformat(raw['last'])
             self.order,self.pending,self.active=order,pending,active
@@ -178,12 +185,13 @@ class Journal:
                   last=self.last,paid=self.paid,pending=self.pending,active=self.active,extra=self.extra)
         data.update(accounts=self.accounts.snapshot(),cycles=self.cycles.snapshot(),exit_from=self.exit_from,skip_coffee=self.skip_coffee)
         data['timed_options']=self.timed_options
+        if self.weekdays:data['weekdays']=self.weekdays
         if self.timed_rotation is not None:data['timed_rotation']=self.timed_rotation
         if self.rotation:data['rotation']=self.rotation
         atomic_write_text(self.path,json.dumps(data,ensure_ascii=False,indent=2))
 
     def scheduled(self,now):
-        if self.blocked or not due(self.mode,self.anchor,now,self.last):return False
+        if self.blocked or not due(self.mode,self.anchor,now,self.last,self.weekdays):return False
         self.last=now.replace(second=0,microsecond=0).isoformat()
         self.save()
         return True

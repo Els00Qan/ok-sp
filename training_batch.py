@@ -29,6 +29,8 @@ class TrainingBatch:
     auto_scan:bool=False
     account_uid:str=field(default='',repr=False)
     refresh_weekly:bool=False
+    fallback:tuple[str,str,int]|None=None
+    weekly_first:str=''
 
     @property
     def names(self):
@@ -42,9 +44,13 @@ class TrainingBatch:
         return min((n.remaining for n in self.needs if n.group==WEEKLY),default=0)
 
     @classmethod
-    def build(cls,rows,budget):
-        needs=tuple(Need(i,g.group,g.name,g.unit,g.item,g.gap,g.drop,g.remaining,g.actual)
-                    for i,g in rows if g.gap and g.remaining and g.unit<=budget)
+    def build(cls,rows,budget,weekly_first=''):
+        needs=tuple(Need(i,g.group,g.name,g.unit,g.item,g.gap,g.drop,
+                         g.remaining if g.group==WEEKLY else g.runs_needed,g.actual)
+                    for i,g in rows if (g.gap or g.name==weekly_first) and
+                    (g.group!=WEEKLY or g.remaining) and g.unit<=budget)
+        if weekly_first and any(n.name==weekly_first for n in needs):
+            return cls(needs,budget,weekly_first=weekly_first)
         draft=cls(needs,budget)
         # A receipt for a dungeon covers every material tier on its card.
         # Both weekly bosses draw from the same pool.
@@ -75,6 +81,8 @@ class TrainingProgress:
         self.after={}
         self.drops={}
         self.estimated=set()
+        self.on_fixed=False
+        self.fixed_spent=0
 
     @property
     def items(self):
@@ -89,14 +97,37 @@ class TrainingProgress:
         return n.runs(gain,used)
 
     def allowance(self,name,available):
+        if self.on_fixed:
+            group,fixed,unit=self.batch.fallback
+            if name!=fixed:return 0
+            if group==WEEKLY:available=min(available,self.weekly*unit)
+            return available//unit*unit
         targets=self.batch.targets(name)
         first=targets[0]
         used=self.claims.get(name,0)
         runs=max(self.runs(n,used) for n in targets)
-        if first.group==WEEKLY:runs=min(runs,self.weekly)
+        if first.group==WEEKLY:
+            if name==self.batch.weekly_first and not any(
+                    self.runs(n,self.claims.get(n.name,0)) for n in self.batch.needs
+                    if n.group==WEEKLY and n.name!=name):
+                runs=self.weekly
+            runs=min(runs,self.weekly)
         return min(runs,available//first.unit)*first.unit
 
     def record(self,name,runs,amounts,verified):
+        if self.on_fixed:
+            group,fixed,unit=self.batch.fallback
+            if fixed!=name:raise RuntimeError('固定副本与结算不符')
+            if group==WEEKLY:self.weekly-=runs
+            if verified:self.fixed_spent+=runs*unit
+            else:self.unknown+=runs*unit
+            if not self.batch.targets(name):return
+            # Same dungeon can be both a material target and the fixed task.
+            # Include its drops in the inventory check, never double bill it.
+            for item in {n.item for n in self.batch.targets(name) if n.item}:
+                if item in amounts:self.drops[item]=self.drops.get(item,0)+amounts[item]
+                else:self.estimated.add(item)
+            return
         targets=self.batch.targets(name)
         first=targets[0]
         if first.group==WEEKLY:
@@ -145,13 +176,28 @@ class TrainingProgress:
         return stock,review,'、'.join(parts)
 
     def next_target(self,current,available):
+        if self.on_fixed:return None
         names=self.batch.names
-        for name in names[names.index(current)+1:]:
+        later=list(names[names.index(current)+1:])
+        first=self.batch.weekly_first
+        if first and current!=first and first not in later and self.batch.targets(current)[0].group==WEEKLY:
+            later.insert(0,first)
+        for name in later:
             amount=self.allowance(name,available)
             if amount:return self.batch.targets(name)[0],amount
+        if self.batch.fallback and not self.unknown:
+            if self.before is not None and self.items-self.before.keys():return None
+            group,name,unit=self.batch.fallback
+            if group==WEEKLY and not any(n.group==WEEKLY for n in self.batch.needs):
+                self.weekly=3  # capped again by the live difficulty page
+            if available>=unit and (group!=WEEKLY or self.weekly):
+                self.on_fixed=True
+                amount=self.allowance(name,available)
+                return Need(-1,group,name,unit,'',amount//unit,1,amount//unit),amount
         return None
 
     def summary(self):
         parts=[f'{name} {runs} 份' for name,runs in self.claims.items()]
+        if self.fixed_spent:parts.append(f'固定副本 {self.batch.fallback[1]} {self.fixed_spent} 点')
         if self.unknown:parts.append(f'接手未核实副本 {self.unknown} 点')
         return '、'.join(parts)

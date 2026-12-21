@@ -935,6 +935,8 @@ class Budgets(unittest.TestCase):
         self.assertEqual([c[0] for c in r.mock_calls if c[0] not in ('home','page','book.summary')],
                          ['setup','select','enter','battle','payout','battle','payout',
                           'gifts','battle_pass','stages','attack.release','cam.close'])
+        # As in Daily.begin(), a new task has its own retry checkpoints.
+        r.book=Ledger(r.plan)
         r.payout.side_effect=[False]
         r.stages.side_effect=RuntimeError('unknown')
         with self.assertRaises(RuntimeError):Route.execute(r)

@@ -191,7 +191,7 @@ class TrainingGoals(QObject):
         return True
 
     def _weekly_remaining(self):
-        return min((g.remaining for g in self.goals if g.group==WEEKLY),default=0)
+        return min((g.remaining for g in self.goals if g.group==WEEKLY),default=WEEKLY_LIMIT)
 
     def _sync_weekly(self,count):
         for goal in self.goals:
@@ -255,29 +255,40 @@ class TrainingGoals(QObject):
             rows.sort(key=lambda pair:-pair[1].runs_needed)
         return rows
 
-    def _batch(self,budget):
+    def _batch(self,budget,priority=False):
         rows=self.candidates()
-        refresh=self.quota_week<week_start() and any(g.group==WEEKLY and g.gap for _,g in rows)
+        bosses=sorted((i,g) for i,g in rows if g.group==WEEKLY)
+        first=bosses[0][1].name if priority and bosses else ''
+        if first:
+            rows=sorted(bosses,key=lambda pair:not pair[1].gap)+[(i,g) for i,g in rows if g.group!=WEEKLY]
+        refresh=self.quota_week<week_start() and any(g.gap or first for _,g in bosses)
         if refresh:
             # Include exhausted bosses in navigation only. The saved zero
             # remains intact until a stable on-screen counter replaces it.
             rows=[(i,replace(g,remaining=WEEKLY_LIMIT) if g.group==WEEKLY else g) for i,g in rows]
-        return replace(TrainingBatch.build(rows,budget),auto_scan=self.auto_scan,
+        return replace(TrainingBatch.build(rows,budget,first),auto_scan=self.auto_scan,
                        account_uid=self.account_uid,refresh_weekly=refresh)
 
-    def preview(self,budget):
+    def preview(self,budget,fallback=None):
         if self.needs_recheck:return '培养目标 · 上次消耗待核对，跳过历练'
-        batch=self._batch(budget)
+        batch=self._batch(budget,bool(fallback))
         progress=TrainingProgress(batch)
-        remaining=batch.limit
+        remaining=budget if fallback else batch.limit
         steps=[]
-        for name in batch.names:
+        name=batch.names[0] if batch.names else ''
+        while name:
             amount=progress.allowance(name,remaining)
-            if not amount:continue
+            if not amount:break
             runs=amount//batch.targets(name)[0].unit
             steps.append(f'{name} × {runs}')
             progress.record(name,runs,{},True)
             remaining-=amount
+            target=progress.next_target(name,remaining)
+            name=target[0].name if target else ''
+        if fallback and self.candidates():
+            group,name=fallback
+            if remaining>=training_unit(group) and (group!=WEEKLY or self._weekly_remaining() and not steps):
+                steps.append(f'剩余预算刷 {name}')
         return ('培养目标 · 预计 '+' → '.join(steps)+f' · 共用上限 {budget} 点'
                 if steps else '培养目标 · 暂无可刷目标，跳过历练')
 
@@ -291,26 +302,38 @@ class TrainingGoals(QObject):
             return ' · '.join(status)
         if not self.enabled:
             return '培养目标未启用 · 保持原每日任务设置'
-        if self.quota_week<week_start() and any(g.group==WEEKLY and g.gap for _,g in self.candidates()):
-            return '已跨周 · 下次历练先核对周本难度页，按游戏内实际剩余次数领取'
-        for _,goal in self.candidates():
-            if goal.gap and goal.remaining:
-                runs=min(goal.runs_needed,goal.remaining)
-                pool='周本共享剩余' if goal.group==WEEKLY else '每周剩余'
-                return (f'下一目标 · {goal.label} · 缺口 {goal.gap} · 每份保底 {goal.drop}'
-                        f' · {pool} {goal.remaining} 次 · 本周最多领 {runs} 份（{runs*goal.unit} 点），受每日预算限制')
         active=[g for _,g in self.candidates()]
+        bosses=[g for _,g in sorted(self.candidates()) if g.group==WEEKLY]
+        if self.quota_week<week_start() and bosses:
+            return '已跨周 · 下次历练先核对周本难度页，按游戏内实际剩余次数领取'
+        if bosses and self._weekly_remaining():
+            first=next((g for g in bosses if g.gap),bosses[0])
+            return (f'下一目标 · {first.label} · 缺口 {first.gap} · 周本共享剩余 {self._weekly_remaining()} 次'
+                    f' · 补齐后优先刷{bosses[0].name}，受每日预算限制')
+        for goal in active:
+            if goal.gap and goal.group!=WEEKLY:
+                return (f'下一目标 · {goal.label} · 缺口 {goal.gap} · 每份保底 {goal.drop}'
+                        f' · 预计 {goal.runs_needed} 份，受每日预算限制')
         if not active:
             return '未设置启用的培养目标 · 将跳过历练（不补充体力）'
         if any(g.gap for g in active):
-            return '每周剩余次数已用尽 · 将跳过历练（不补充体力）'
-        return '所有培养目标材料已满足 · 将跳过历练（不补充体力）'
+            return '每周剩余次数已用尽 · 剩余预算按日常固定副本执行'
+        return '所有培养目标材料已满足 · 剩余预算按日常固定副本执行'
 
-    def apply(self,plan):
+    def apply(self,plan,*,fallback=None):
         self._active=None
         self.batch=None
         if not self.enabled and not self.needs_recheck:return replace(plan)
-        batch=self._batch(plan.budget)
+        batch=self._batch(plan.budget,bool(fallback))
+        if fallback and not self.needs_recheck:
+            group,name=fallback
+            if name not in GROUPS.get(group,()):raise ValueError('请重新选择日常固定副本')
+            unit=training_unit(group)
+            if (not batch.needs and self.candidates() and plan.budget>=unit
+                    and (group!=WEEKLY or self._weekly_remaining())):
+                return replace(plan,group=group,name=name,budget=plan.budget//unit*unit,training=None)
+            if batch.needs:
+                batch=replace(batch,limit=plan.budget,fallback=(group,name,unit))
         if self.needs_recheck or not batch.needs:
             if not (plan.launch or plan.estate or plan.rewards):
                 reason='上次消耗待核对' if self.needs_recheck else '当前缺口、次数和预算下没有可刷副本'
@@ -353,15 +376,15 @@ class TrainingGoals(QObject):
                 any(i.index>=len(self.goals) or (self.goals[i.index].name,self.goals[i.index].item)!=(i.name,i.item)
                     for i in batch.needs) or
                 any(name not in batch.names or type(n) is not int or n<=0 or
-                    n>max(i.runs() for i in batch.targets(name)) for name,n in progress.claims.items()) or
-                spent!=progress.unknown+sum(n*training_unit(batch.targets(name)[0].group)
+                    n>(batch.weekly if name==batch.weekly_first else max(i.runs() for i in batch.targets(name)))
+                    for name,n in progress.claims.items()) or
+                sum(n for name,n in progress.claims.items() if batch.targets(name)[0].group==WEEKLY)>batch.weekly or
+                (progress.fixed_spent and (not batch.fallback or not progress.on_fixed
+                 or progress.fixed_spent<0 or progress.fixed_spent%batch.fallback[2])) or
+                spent!=progress.fixed_spent+progress.unknown+sum(n*training_unit(batch.targets(name)[0].group)
                                             for name,n in progress.claims.items()) or progress.weekly<0):
             self._require_review()
             raise ValueError('培养目标分项账单与已确认消耗不符，请核对')
-        for need in batch.needs:
-            if need.group!=WEEKLY:
-                used=progress.claims.get(need.name,0)
-                self.goals[need.index]=replace(self.goals[need.index],remaining=max(0,need.remaining-used))
         if any(n.group==WEEKLY for n in batch.needs) and (not batch.refresh_weekly or progress.quota_checked):
             self._sync_weekly(0 if weekly_trial or progress.exhausted else progress.weekly)
             if progress.quota_checked:self.quota_week=week_start()
@@ -651,7 +674,7 @@ class TrainingGoals(QObject):
             spin.blockSignals(blocked)
         self.add_role.setEnabled(bool(self.role) and self._active is None)
         self.role_status.setText(('仅规划 '+'、'.join(ROLES[self.role]['targets'])+
-            '。按缺口所需份数从多到少连续刷本，共用每日体力上限。')
+            '。先刷周本，普通本按缺口所需份数从多到少刷，共用每日体力上限。')
             if self.role else '选择角色后可按 SilverWiki 图鉴补齐潜质、手法和周本目标，新增目标默认数量为 0。')
         self.summary_label.setText(self.summary())
         if self.panel is not None and hasattr(self.panel,'suite') and hasattr(self.panel,'training_preview'):
@@ -717,7 +740,8 @@ class TrainingGoals(QObject):
                 ('目标库存','target',goal.target,0,99999),
                 ('实际库存','actual',goal.actual,0,99999),
                 ('单份掉落保底','drop',goal.drop,1,9999),
-                ('周本共享剩余' if goal.group==WEEKLY else '每周剩余次数','remaining',goal.remaining,0,999)):
+                ('周本共享剩余','remaining',goal.remaining,0,999)):
+            if field=='remaining' and goal.group!=WEEKLY:continue
             cell=layout(None,gap=2)
             cell.addWidget(caption(title))
             spin=SpinBox()

@@ -20,9 +20,9 @@ class Materials(TestCase):
         self.sequence=[]
         self.claims=[]
 
-    def route(self,budget=210,balance=240,**options):
+    def route(self,budget=210,balance=240,fallback=None,quota=3,**options):
         r=Route.__new__(Route)
-        r.plan=self.goals.apply(dv.Plan(budget=budget,**options))
+        r.plan=self.goals.apply(dv.Plan(budget=budget,**options),fallback=fallback)
         r.book=Ledger(r.plan)
         r.job=SimpleNamespace(ledger=None,plan=r.plan)
         r.free=0
@@ -38,6 +38,7 @@ class Materials(TestCase):
                 self.assertFalse(r.follow_pin)
                 self.assertTrue(r.switching)
             self.sequence.append(r.plan.name)
+            if fallback and r.plan.unit==60:r.book.check_weekly(quota)
             r.book.cap_to_balance(balance-r.book.confirmed)
             r.at_detail=True
             return r.book.left>0
@@ -63,6 +64,39 @@ class Materials(TestCase):
         self.goals.finish(book.confirmed,pending=book.pending,weekly_trial=book.weekly_trial,progress=book.training)
         return TrainingGoals(None,self.folder)
 
+    def test_weekly_first_then_fill_and_regular(self):
+        self.add('实战锻炼',target=1)
+        self.add('告别与焚毁',target=1)
+        self.add('永恒与瞬息',target=1)
+        fixed=('日常筹备','资金筹集')
+        self.assertIn('告别与焚毁 × 1 → 永恒与瞬息 × 1 → 告别与焚毁 × 1 → 实战锻炼 × 1',self.goals.preview(210,fixed))
+        r=self.route(fallback=fixed)
+        r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1),('永恒与瞬息',1),('告别与焚毁',1),('实战锻炼',1)])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[0,0,0])
+
+    def test_second_gap_before_fill_then_fixed(self):
+        self.add('告别与焚毁')
+        self.add('永恒与瞬息',target=1)
+        r=self.route(fallback=('日常筹备','资金筹集'))
+        r.execute()
+        self.assertEqual(self.claims,[('永恒与瞬息',1),('告别与焚毁',1),('告别与焚毁',1),('资金筹集',1)])
+        self.assertEqual(self.save(r).goals[0].remaining,0)
+
+    def test_live_weekly_cap_regular_zero_and_fixed_fallback(self):
+        self.add('告别与焚毁',target=8)
+        self.add('实战锻炼',target=2,remaining=0)
+        r=self.route(budget=150,quota=1,fallback=('日常筹备','资金筹集'))
+        r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1),('实战锻炼',2),('资金筹集',1)])
+        self.assertEqual(self.save(r).goals[0].remaining,0)
+
+    def test_zero_gap_fixed(self):
+        self.add('实战锻炼',target=0)
+        r=self.route(budget=60,fallback=('日常筹备','资金筹集'))
+        r.execute()
+        self.assertEqual(self.claims,[('资金筹集',2)])
+
     def test_normal_weekly_normal_one_setup_and_one_dispatch(self):
         self.add('燃烧实验',target=16,actual=6,drop=5,remaining=5)
         self.add('告别与焚毁',target=1,remaining=2)
@@ -80,7 +114,7 @@ class Materials(TestCase):
         self.assertEqual(r.page.call_args_list.count(call('world',timeout=60)),3)
         self.assertEqual(r.click.call_args_list.count(call(810,660)),1)
         saved=self.save(r)
-        self.assertEqual([g.remaining for g in saved.goals],[3,1,5])
+        self.assertEqual([g.remaining for g in saved.goals],[5, 1, 8])
         self.assertEqual(saved.goals[0].actual,6)
         self.assertTrue(saved.needs_recheck)
         self.assertIn('动机分析 3 份',saved.summary())
@@ -94,7 +128,7 @@ class Materials(TestCase):
         r.execute()
         self.assertEqual(self.claims,[('告别与焚毁',1),('实战锻炼',1)])
         self.assertEqual(r.book.confirmed,90)
-        self.assertEqual([g.remaining for g in self.save(r).goals],[1,1,2])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[1, 1, 3])
 
     def test_low_balance_skips_weekly_before_any_claim(self):
         self.add('告别与焚毁',target=3,remaining=2)
@@ -102,7 +136,7 @@ class Materials(TestCase):
         r=self.route(balance=47)
         r.execute()
         self.assertEqual(self.claims,[('实战锻炼',1)])
-        self.assertEqual([g.remaining for g in self.save(r).goals],[2,2])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[2, 3])
 
     def test_only_spending_selected_with_no_gap(self):
         self.add('实战锻炼',target=1,actual=1)
@@ -117,7 +151,7 @@ class Materials(TestCase):
         r.execute()
         self.assertEqual(self.claims,[('告别与焚毁',1),('永恒与瞬息',1),('实战锻炼',1)])
         self.assertEqual(r.book.confirmed,150)
-        self.assertEqual([g.remaining for g in self.save(r).goals],[0,0,2])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[0, 0, 3])
 
     def test_no_weekly_rewards_still_runs_normal_target(self):
         self.add('告别与焚毁',target=1,remaining=3)
@@ -130,7 +164,7 @@ class Materials(TestCase):
         r.execute()
         r.leave_weekly_trial.assert_called_once()
         self.assertEqual(self.claims,[('实战锻炼',2)])
-        self.assertEqual([g.remaining for g in self.save(r).goals],[0,0,1])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[0, 0, 3])
 
     def test_second_boss_reports_zero_after_first_receipt(self):
         self.add('告别与焚毁',target=1,remaining=3)
@@ -158,7 +192,7 @@ class Materials(TestCase):
         r.leave_detail.assert_called_once()
         r.weekly_party.assert_called_once()
         self.assertEqual(r.battle.call_count,2)
-        self.assertEqual([g.remaining for g in self.save(r).goals],[0,0,1])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[0, 0, 3])
 
     def test_same_dungeon_two_tiers_are_not_added_together(self):
         self.add('燃烧实验',target=2,remaining=6,item='11720001')
@@ -168,7 +202,7 @@ class Materials(TestCase):
         r.execute()
         self.assertEqual(self.sequence,['燃烧实验','资金筹集'])
         self.assertEqual(r.book.confirmed,120)
-        self.assertEqual([g.remaining for g in self.save(r).goals],[3,3,4])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[6, 6, 5])
 
     def test_actual_drop_advances_before_estimated_limit(self):
         self.add('燃烧实验',target=5,drop=1,remaining=6,item='11720001')
@@ -202,7 +236,7 @@ class Materials(TestCase):
         r.execute()
         self.assertEqual(r.book.training.unknown,30)
         self.assertEqual(r.book.training.claims,{'燃烧实验':1,'资金筹集':1})
-        self.assertEqual([g.remaining for g in self.save(r).goals],[2,2])
+        self.assertEqual([g.remaining for g in self.save(r).goals],[3, 3])
 
     def test_uncertain_second_receipt_never_continues_or_recharges(self):
         self.add('燃烧实验',target=1,remaining=3)
@@ -219,7 +253,7 @@ class Materials(TestCase):
         self.assertEqual(self.sequence,['燃烧实验','资金筹集'])
         self.assertEqual((r.book.confirmed,r.book.pending),(30,30))
         saved=self.save(r)
-        self.assertEqual([g.remaining for g in saved.goals],[2,3,3])
+        self.assertEqual([g.remaining for g in saved.goals],[3, 3, 3])
         self.assertTrue(saved.needs_recheck)
 
     def test_world_verification_required_before_switch(self):

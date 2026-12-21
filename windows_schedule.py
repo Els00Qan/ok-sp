@@ -9,11 +9,14 @@ import zlib
 WAKE='--schedule-wake='
 
 
-def token(mode,anchor):
-    return {'每天':'D','每周':'W','仅一次':'O'}.get(mode,'off')+anchor.strftime('%Y%m%d%H%M')
+def token(mode,anchor,weekdays=()):
+    base={'每天':'D','每周':'W','仅一次':'O'}.get(mode,'off')+anchor.strftime('%Y%m%d%H%M')
+    if mode=='每周' and weekdays and tuple(weekdays)!=(anchor.weekday(),):
+        return base+'-'+''.join(map(str,weekdays))
+    return base
 
 
-def definition(service,user,root,python,mode,anchor):
+def definition(service,user,root,python,mode,anchor,weekdays=()):
     if mode not in ('每天','每周','仅一次'):raise ValueError('请先设置并保存每天、每周或仅一次的计划')
     if mode=='仅一次' and anchor<=datetime.now():raise ValueError('一次性计划需要选择未来时间')
     task=service.NewTask(0)
@@ -30,17 +33,17 @@ def definition(service,user,root,python,mode,anchor):
     trigger.StartBoundary=anchor.isoformat(timespec='seconds')
     if mode=='每周':
         trigger.WeeksInterval=1
-        trigger.DaysOfWeek=1<<((anchor.weekday()+1)%7)
+        trigger.DaysOfWeek=sum(1<<((d+1)%7) for d in (weekdays or (anchor.weekday(),)))
     if mode=='每天':trigger.DaysInterval=1
     trigger.Enabled=True
     action=task.Actions.Create(0)
     action.Path=str(python)
     action.WorkingDirectory=str(root)
-    action.Arguments=subprocess.list2cmdline([str(root/'app.py'),WAKE+token(mode,anchor)])
+    action.Arguments=subprocess.list2cmdline([str(root/'app.py'),WAKE+token(mode,anchor,weekdays)])
     return task
 
 
-def manage(mode,anchor,remove=False):
+def manage(mode,anchor,remove=False,weekdays=()):
     import win32api
     from win32com.client import Dispatch
     root=Path(__file__).resolve().parent
@@ -57,6 +60,6 @@ def manage(mode,anchor,remove=False):
     if remove:
         if old:folder.DeleteTask(name,0)
         return '已取消 Windows 定时启动，助手内的计划仍保留'
-    task=definition(service,user,root,exe,mode,anchor)
+    task=definition(service,user,root,exe,mode,anchor,weekdays)
     folder.RegisterTaskDefinition(name,task,4 if old else 2,user,'',3)
     return f'已注册 {name} · {mode} · {anchor:%Y-%m-%d %H:%M}'

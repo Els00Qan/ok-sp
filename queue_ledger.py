@@ -6,7 +6,7 @@ RESOURCES={'energy':'精力','leisure':'空闲行程','item':'绿色消耗品'}
 ALLOWED={'daily':set(RESOURCES),'hotel':{'energy'},'coffee':{'leisure'},'vine':{'leisure'}}
 STAGES={'training':'历练','estate':'派遣','gifts':'活跃奖励','pass':'侦探行令',
         'stages':'阶段计划','coffee':'峰值营业','item':'消耗品'}
-ROUND=re.compile(r'完成第([1-9][0-9]?)局')
+ROUND=re.compile(r'完成第([1-9][0-9]{0,2})局')
 
 
 def amounts(values,task):
@@ -19,8 +19,12 @@ def options(values,task):
     if values=={}:return {}
     if task not in ('vine','coffee') or not isinstance(values,dict):raise ValueError
     rounds,mode=values['rounds'],values['mode']
-    if type(rounds)!=int or not 1<=rounds<=(15 if task=='coffee' else 99):raise ValueError
     if mode not in (('peak','daily') if task=='coffee' else ('repeat','advance')):raise ValueError
+    if task=='coffee' and rounds is None:
+        reserve=values.get('reserve')
+        if type(reserve)!=int or not 0<=reserve<=300:raise ValueError
+        return dict(rounds=None,mode=mode,reserve=reserve)
+    if type(rounds)!=int or not 1<=rounds<=(15 if task=='coffee' else 99):raise ValueError
     return dict(rounds=rounds,mode=mode)
 
 
@@ -62,7 +66,8 @@ class Accounts:
 
     def check(self,key,resource,n):
         row=self.rows[key]
-        if row.get('options') and completed_rounds(row)>=row['options']['rounds']:
+        limit=row.get('options',{}).get('rounds')
+        if limit is not None and completed_rounds(row)>=limit:
             raise ValueError('已达到本项局数上限，未重复领取')
         if (resource not in ALLOWED[key] or type(n)!=int or n<=0 or
                 row['spent'].get(resource,0)+n>row['caps'].get(resource,0)):
@@ -94,7 +99,7 @@ class Accounts:
             if charged:
                 if key in ('coffee','vine'):
                     number=completed_rounds(row)+1
-                    if number>99 or count>=300:raise ValueError('局数异常，请核对记录')
+                    if number>(150 if key=='coffee' else 99) or count>=300:raise ValueError('局数异常，请核对记录')
                     row['steps'].append(f'完成第{number}局')
                 row['spent'][resource]=old.get(resource,0)+n
             entry,self.pending=self.pending,None

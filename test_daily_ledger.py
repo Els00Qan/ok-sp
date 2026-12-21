@@ -138,6 +138,17 @@ class DailyAccounts(TestCase):
         self.assertEqual(self.ledger.pending,('leisure',10))
         self.assertFalse(self.ledger.completed('coffee'))
 
+    def test_same_run_from_roam_does_not_repeat_dispatch_after_cafe_error(self):
+        r=self.route(estate=True,coffee=True,consumable=True)
+        r.job.ledger=None
+        r.gifts.side_effect=[RuntimeError('万能事务入口无响应'),True]
+        with self.assertRaises(RuntimeError):r.execute()
+        r.page.return_value='roam'
+        r.execute()
+        r.estate.assert_called_once()
+        self.assertEqual(r.gifts.call_count,2)
+        r.stages.assert_called_once()
+
     def test_world_resume_skips_only_confirmed_free_stages(self):
         r=self.route(estate=True,coffee=False,consumable=False)
         r.battle_pass.side_effect=RuntimeError('未核实')

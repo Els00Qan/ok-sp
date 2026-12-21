@@ -31,7 +31,8 @@ def exit_step(img,reader,previous,skip_coffee):
         point=affairs.coffee_skip_prompt(img,g,reader)
         if point:return ('confirm_skip',point) if skip_coffee else ('manual',())
     if previous=='vine':
-        if vine.retry_page(g):return ('receipt',(467,659))
+        if vine.retry_page(g) or (vine.loss_receipt(g) and vine.match(g,'retry') and vine.match(g,'leave')):
+            return ('receipt',(467,659))
         if vine.character_page(g):return ('hero',())
         if all(vine.match(g,k) for k in ('game_title','difficulty','start')):return ('selection',())
     if previous=='daily' and state in ('menu',*F2,*PASS,'plan','estate_city','estate_list'):

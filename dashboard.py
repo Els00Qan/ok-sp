@@ -250,7 +250,8 @@ def daily_page(p,cfg):
     field(manual_box,'目标副本','勾选「按预算清体力」后才会刷本。',p.daily_name,
           warning='首次请手动跑到副本入口，解锁传送点后才能快速移动。')
     p.daily_coffee=toggle(cfg['daily_coffee'],'峰值营业补活跃')
-    field(box,'用咖啡工坊补活跃','活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，消耗 10 点空闲行程。',p.daily_coffee)
+    from affairs import ACTIVITY_CAP
+    field(box,'用咖啡工坊补活跃',f'活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，按实际份数消耗 10 至 {ACTIVITY_CAP} 点空闲行程。',p.daily_coffee)
     p.daily_food=toggle(cfg['daily_food'],'使用绿色消耗品')
     field(box,'使用绿色消耗品补活跃','活跃不足 100、精力消耗不足 150 且任务为 0/1 时，使用库存最多的绿色消耗品 1 个。',p.daily_food)
     p.daily_exit=toggle(False,'完成后退出')
@@ -278,7 +279,7 @@ def daily_page(p,cfg):
         if p.daily_spend.isChecked():
             goals=getattr(getattr(p,'suite',None),'run_goals',None)
             if goals and (goals.enabled or goals.needs_recheck):
-                text=goals.preview(budget)+' · '+p.daily_tier.currentText()
+                text=goals.preview(budget,(group,p.daily_name.currentData()))+' · '+p.daily_tier.currentText()
                 unit=30
             else:
                 text=f'{group}  /  {name}  /  {p.daily_tier.currentText()}    ·    每份 {unit} 点，按余额最多刷 {budget} 点'
@@ -286,7 +287,7 @@ def daily_page(p,cfg):
             if budget%unit:text+=f'，请输入 {unit} 的倍数'
         else:text='未勾选清体力，跳过历练'
         rewards=p.daily_rewards.isChecked()
-        if rewards and p.daily_coffee.isChecked():text+='  ·  空闲行程最多 10 点'
+        if rewards and p.daily_coffee.isChecked():text+=f'  ·  空闲行程最多 {ACTIVITY_CAP} 点'
         if rewards and p.daily_food.isChecked():text+='  ·  绿色消耗品最多 1 个'
         for switch in (p.daily_coffee,p.daily_food):switch.setEnabled(rewards and not p.entering)
         if p.daily_exit.isChecked():text+='  ·  完成后退出游戏、启动器和助手'
@@ -310,7 +311,7 @@ def daily_page(p,cfg):
         group=p.daily_group.currentText()
         goals=getattr(getattr(p,'suite',None),'run_goals',None)
         mixed=bool(goals and goals.enabled)
-        manual.setVisible(not mixed)
+        manual.setVisible(True)
         unit=30 if mixed else training_unit(group)
         # A 60-point dungeon can use only 180 of a 210-point cap. Switching
         # categories must not turn that rounding into a user preference.
@@ -344,7 +345,6 @@ def manual_pages(p,cfg):
         p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(DEFAULT_STRATEGY))
         p.vine_claim.setChecked(False)
         p.vine_rounds.setValue(1)
-        p.vine_budget.setValue(5)
         for w in (p.vine_enter,p.vine_retry):
             w.setChecked(True)
         p.vine_status.setText('等待开始  ·  F8 停止')
@@ -368,13 +368,11 @@ def manual_pages(p,cfg):
     field(box,'打牌策略','默认同色优先。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。',p.vine_strategy)
     p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
-    field(box,'开局次数',f'不领奖时，0 表示最多 {VinePlan.MAX_ROUNDS} 局。开启领奖后，0 表示忽略体力预算。',p.vine_rounds)
+    field(box,'开局次数',f'仅在不领奖时生效，0 表示最多 {VinePlan.MAX_ROUNDS} 局。',p.vine_rounds)
     p.vine_retry=toggle(True,'失败后自动重试')
     field(box,'失败后自动重试','失败后继续挑战原关卡。关闭后首败即停。',p.vine_retry)
-    p.vine_claim=toggle(False,'领取体力奖励')
-    field(box,'领取体力奖励','胜负都领，每份 5 点。开局次数为 0 时，领到不足 5 点就暂停。',p.vine_claim)
-    p.vine_budget=number(5,300,5,5,' 点')
-    field(box,'体力预算','开启领奖且开局次数大于 0 时生效。',p.vine_budget)
+    p.vine_claim=toggle(False,'领取奖励')
+    field(box,'领取奖励','消耗空闲行程，每份 5 点。按余额自动调整倍数，不足一份时停止。',p.vine_claim)
     p.vine_fee=caption()
     content.addWidget(p.vine_fee)
     reminder=label('若多次失败，请前往「内幕交换」购买道具。',13,ink='danger',wrap=True)
@@ -388,21 +386,19 @@ def manual_pages(p,cfg):
     p.vine_mode.currentIndexChanged.connect(p.vine_hint)
     p.vine_retry.checkedChanged.connect(p.vine_hint)
     p.vine_rounds.valueChanged.connect(p.vine_hint)
-    p.vine_budget.valueChanged.connect(p.vine_hint)
     p.vine_hint()
     row=line(content)
     p.vine_status=caption('等待开始  ·  F8 停止')
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
-    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_budget,p.vine_claim,p.vine_tip)
+    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_claim,p.vine_tip)
 
     def reset_coffee():
         p.cafe_claim.setChecked(False)
         p.cafe_entry_restore.setChecked(False)
         p.cafe_mode.setCurrentIndex(0)
-        p.rounds.setValue(1)
-        p.budget.setValue(20)
+        p.cafe_reserve.setValue(0)
     p.brew=control(Icon.PLAY_SOLID,'开始制作',p.toggle_coffee,True)
     content=tasks.detail_page('coffee',p.brew,reset_coffee)
     box=tasks.forms['coffee']
@@ -413,10 +409,8 @@ def manual_pages(p,cfg):
     p.cafe_mode.addItem('峰值营业',userData='peak')
     p.cafe_mode.setFixedWidth(204)
     field(box,'营业模式','可中途接手。先做完当前局，下一局按所选模式开局。',p.cafe_mode)
-    p.rounds=number(1,15,1)
-    p.budget=number(20,300,20,20,' 点')
-    field(box,'最多局数','中途接手算一局，开启领奖后还受体力上限限制。',p.rounds)
-    field(box,'体力上限','仅在领取奖励时生效。',p.budget)
+    p.cafe_reserve=number(0,300,0,1,' 点')
+    field(box,'保留体力','仅在领取奖励时生效。保留的是空闲行程，设为 0 时尽量用完。',p.cafe_reserve)
     p.cafe_entry_restore=toggle(cfg['cafe_entry_restore'],'后台补点后归位')
     field(box,'后台补点后归位','入口、制作或续局漏点时，等鼠标空闲后补点归位。领奖除外。',p.cafe_entry_restore)
     p.cafe_entry_restore.checkedChanged.connect(p.save_config)
@@ -425,7 +419,7 @@ def manual_pages(p,cfg):
     p.cafe_claim.checkedChanged.connect(p.cafe_hint)
     p.cafe_claim.checkedChanged.connect(lambda:tasks.refresh())
     p.cafe_mode.currentIndexChanged.connect(p.cafe_hint)
-    p.rounds.valueChanged.connect(p.cafe_hint)
+    p.cafe_reserve.valueChanged.connect(p.cafe_hint)
     p.cafe_hint()
 
 def capture(p,cfg):

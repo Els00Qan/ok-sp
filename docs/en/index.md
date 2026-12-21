@@ -11,8 +11,8 @@ Choose one file from the [latest stable release](https://github.com/Els00Qan/ok-
 | File | When to choose it |
 | --- | --- |
 | `*-setup-VERSION.exe` | Recommended for the native PyAppify launcher. Updates via Git and pip. |
-| `*-http-update.exe` | OK-SP launcher with updates from GitHub and MirrorChyan. |
-| `*-full-vVERSION.zip` | Portable edition. Extract the archive into a writable folder, open `ok-sp/ok-sp.exe` and click “启动 OK-SP”. |
+| `*-http-update.exe` | Native PyAppify launcher with updates from GitHub and MirrorChyan. |
+| `*-full-vVERSION.zip` | Portable edition. Extract the archive into a writable folder, open `ok-sp/ok-sp.exe` and click “启动应用” in PyAppify. |
 
 The stable HTTP installer is also available as `ok-sp-vVERSION.exe` on [Baidu](https://pan.baidu.com/s/1bZzuUSgGQz5lQwk7iECnAQ?pwd=xy6b) (code `xy6b`) and [Quark](https://pan.quark.cn/s/0c71b7b00bda). [MirrorChyan](https://mirrorchyan.com/zh/projects?rid=ok-sp) requires a CD key.
 

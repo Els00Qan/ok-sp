@@ -618,6 +618,8 @@ class Worker(QObject):
                         cfg=dict(cfg,verified_battle=True)
                     attempt=InputAttempt()
                     covered=bool(cfg.get('background') and hotel_on and not cfg.get('hotel_claim'))
+                    if bg and hotel_on and hotel.route.pending=='recenter':
+                        cfg=dict(cfg,hotel_rescan=True)
                     if bg and hotel_on and move=='walk':
                         cfg=dict(cfg,hotel_diagonal=hotel.route.pending=='leaf_diagonal',
                                  hotel_cross=hotel.route.pending in ('leaf_walk','cross'))

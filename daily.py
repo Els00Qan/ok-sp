@@ -7,7 +7,7 @@ from silver_match import ITEMS, TARGETS
 import cv2
 from actions import BasicAttack, down, perform, background_input, background_combat
 from combat import Guard, active
-from affairs import service_screen
+from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
 import daily_roam as roam
 import game_exit
@@ -22,6 +22,7 @@ F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
 START_PAGES={
+    'city_activity':'城中动向','city_affairs':'万能事务',
     'world':'大世界','menu':'游戏菜单','todo':'待办事项','roam':'城中漫游','training':'历练列表',
     'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级',
     'events':'城中大事','first':'城中大事','opening':'城中大事','got':'已获得',
@@ -33,9 +34,22 @@ START_PAGES={
 IN_PROGRESS=('party','battle','loot','weekly_loot','claim')
 
 
+def coffee_hub(img,reader):
+    from vine_entry import affairs_target
+    from affairs import cafe_entry
+    g=dv.gray(img)
+    if not dv.has(g,'home'):return ''
+    if affairs_target(g,reader):return 'city_activity'
+    if cafe_entry(g,reader)[0]=='affairs':return 'city_affairs'
+    return ''
+
+
 def start_stage(img,reader,plan):
     """Shared by the login watcher and the fresh two-frame check before acting."""
     state=dv.navigation(img)
+    if not state and plan.rewards and plan.coffee:
+        hub=coffee_hub(img,reader)
+        if hub:return hub
     if plan.budget and state in ('','world'):
         if dv.weekly_complete(img):return 'weekly_loot'
         if active(img):return 'battle'
@@ -84,6 +98,8 @@ class Ledger:
         self.training=TrainingProgress(plan.training) if plan.training else None
         self.confirmed=0
         self.leisure=0
+        self.coffee_skipped=False
+        self.completed_steps=set()
         self.item_used=False
         self.pending=0
         self.remaining=None
@@ -164,9 +180,9 @@ class Ledger:
     def choice(self,b):
         if self.pending or not b or b.unit!=self.plan.unit:
             raise RuntimeError('历练费用不符或上一笔尚未确认')
-        if (self.training and self.training.batch.refresh_weekly and self.plan.group=='重案回顾'
+        if (self.training and (self.training.batch.refresh_weekly or self.training.batch.weekly_first) and self.plan.group=='重案回顾'
                 and not self.training.quota_checked):
-            raise RuntimeError('跨周后尚未核对周本次数，未领取')
+            raise RuntimeError('跨周或优先周本尚未核对周本次数，未领取')
         if self.remaining is not None and not self.remaining<=b.available<=self.remaining+3:
             raise RuntimeError('当前体力与上次结算预期不符，请核对')
         return b.choose(self.left,self.plan.double)
@@ -816,7 +832,7 @@ class Route:
     def gifts(self):
         # Confirmed payouts are a lower bound even if the activity list lags.
         short=self.book.confirmed<dv.ENERGY_TARGET
-        coffee=short and self.plan.coffee and not self.book.leisure
+        coffee=short and self.plan.coffee and not self.book.leisure and not self.book.coffee_skipped
         item=short and self.plan.consumable and not self.book.item_used
         # At most one attempt per resource. Re-read activity after each change.
         for _ in range(3):
@@ -831,9 +847,15 @@ class Route:
             self.home()
             if action=='coffee':
                 coffee=False
-                self.note('城中漫游 · 精力未满 150，峰值营业限一局、10 点空闲行程')
+                self.note(f'城中漫游 · 精力未满 150，峰值营业限一局，最多 {ACTIVITY_CAP} 点空闲行程')
                 if not self.valid():raise RuntimeError('游戏窗口变化，已取消咖啡')
-                self.book.leisure=roam.run_coffee(self)
+                try:
+                    self.book.leisure=roam.run_coffee(self)
+                except CafeHubBlocked:
+                    self.book.coffee_skipped=True
+                    self.note('万能事务入口无响应，跳过本轮咖啡补活跃，未消耗空闲行程')
+                    self.takeover('city_activity')
+                    continue
                 if self.page('world','cafe_exit',timeout=20,starting=True)=='cafe_exit':
                     self.click(754,427)
                     self.page('world',timeout=60)
@@ -1272,6 +1294,8 @@ class Route:
         if training:
             if not verified:
                 self.note('培养目标 · 接手副本名称不明，仅计入总消耗，不抵扣指定材料缺口')
+            elif training.on_fixed:
+                self.note(f'固定副本 · {self.plan.name} · 已用 {training.fixed_spent} 点')
             else:
                 used=training.claims[self.plan.name]
                 for need in training.batch.targets(self.plan.name):
@@ -1302,6 +1326,13 @@ class Route:
                 return stage,False
             elif stage in ('settings','combat','cafe_menu'):
                 self.click(1230,42)
+            elif stage in ('city_activity','city_affairs'):
+                # A failed cafe entrance can leave either hub open. Return
+                # home and re-read activity before authorizing the 10 points.
+                def home_target(img):
+                    if coffee_hub(img,self.reader)==stage:return (1182,41)
+                point=self.stable(home_target,'未确认城中动向返回按钮')
+                self.send('click',point,hotel_button=home_target)
             elif stage=='cafe_exit':
                 self.click(754,427)
             elif stage=='pin':
@@ -1386,16 +1417,22 @@ class Route:
             resume=(ledger is not None and initial=='world' and not self.plan.budget
                     and not (self.plan.rewards and (self.plan.coffee or self.plan.consumable)))
             def completed(step):
+                # The book survives retries of this run only. A new run or
+                # another account must still satisfy the journal resume rules.
+                if step in self.book.completed_steps:return True
                 if not resume:return False
                 try:return ledger.completed(step)
                 except RuntimeError as exc:
                     raise roam.ReviewRequired(f'日常进度读取失败，已暂停 · {exc}') from exc
             dispatched=False
+            if initial in ('estate_city','estate_list') and completed('estate'):
+                self.home()
+                initial='world'
             if initial in START_PAGES and initial not in ('world','menu',*F2,'map','estate_city','estate_list'):
                 initial,dispatched=self.takeover(initial)
             if self.plan.training and initial in ('world','menu',*F2) and not self.book.left:
                 self.next_training()
-            if self.plan.budget and self.book.left>=self.plan.unit:
+            if self.plan.budget and self.book.left>=self.plan.unit and not completed('training'):
                 if initial=='map':
                     self.stable(lambda a:dv.travel(self.reader,a,self.plan),'当前地图与目标副本不符')
                     self.note('历练 · 从已选副本地图返回，重新核对余额和战斗设置')
@@ -1430,7 +1467,9 @@ class Route:
                     _,review,report=progress.reconcile()
                     self.note('培养目标 · '+report)
                     if review:raise roam.ReviewRequired('历练后库存或掉落待核对，已暂停')
-            if self.plan.budget:roam.checkpoint(self,'training')
+            if self.plan.budget:
+                roam.checkpoint(self,'training')
+                self.book.completed_steps.add('training')
             if self.plan.estate and not completed('estate'):
                 if not dispatched:
                     if initial in F2:
@@ -1438,12 +1477,16 @@ class Route:
                         initial='world'
                     self.estate(initial)
                 roam.checkpoint(self,'estate')
+                self.book.completed_steps.add('estate')
+            elif self.plan.estate:
+                self.note('本轮已核对派遣，跳过重复检查')
             if self.plan.rewards:
                 if initial in dv.ESTATE and not self.plan.estate:self.home()
                 for step,run in (('gifts',self.gifts),('pass',self.battle_pass),('stages',self.stages)):
                     if not completed(step):
                         run()
                         roam.checkpoint(self,step)
+                        self.book.completed_steps.add(step)
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         finally:
             self.attack.release()
