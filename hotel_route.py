@@ -1,5 +1,6 @@
 """Optional hotel run. Decisions use a normalized 1280 x 720 client."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import re
 
 import cv2
@@ -52,6 +53,20 @@ def lit(g,key):
 def card_row(g,stage):
     keys=('gift1','gift2','gift3') if stage=='gift' else ('one','two','three')
     return all(match(g,key) for key in keys)
+
+
+def same_card_view(previous,current,stage,confirm):
+    """Recheck a decision after OCR or waiting for the desktop pointer."""
+    if stage not in CENTRES or current.shape!=previous.shape:return False
+    g=cv2.cvtColor(current,cv2.COLOR_BGR2GRAY)
+    if not card_row(g,stage) or lit(g,'ok')!=confirm:return False
+    if stage=='cards' and match(g,'recast_hint'):return False
+    # Compare the three titles independently. An unchanged column alone
+    # does not prove that a refresh or a new selection page hasn't appeared.
+    for x in CENTRES[stage]:
+        roi=(slice(264,325),slice(x-92,x+92))
+        if max(cv2.mean(cv2.absdiff(previous[roi],current[roi])))>8:return False
+    return True
 
 
 def floor_number(g,img=None,reader=None):
@@ -111,6 +126,17 @@ def battle_caption(g,x,y,size):
 
 
 def marker_hits(roi,templates):
+    # Full searches use independent template scales. Keep the original order
+    # and only return peaks, not one full-size score map per template.
+    if roi.size<200000:
+        yield from _marker_hits(roi,templates)
+        return
+    with ThreadPoolExecutor(max_workers=4,thread_name_prefix='HotelDoor') as pool:
+        for hits in pool.map(lambda item:list(_marker_hits(roi,(item,))),templates):
+            yield from hits
+
+
+def _marker_hits(roi,templates):
     # Two doors can share the same sword glyph. Keep separate peaks so a
     # small score change cannot hide the ordinary door behind the harder one.
     for kind,t in templates:
@@ -891,7 +917,7 @@ class Route:
         self.card_rounds=0
         self.card_clicks=0
         self.notices=0
-        self.card_action=''       # '' | 'confirm' -- two-frame click+F pair
+        self.card_action=''
         self.in_menu=False
         self.click_ms=100
         self.until=0.
@@ -901,6 +927,7 @@ class Route:
 
     def interrupt(self):
         self.build.interrupt()
+        self.card_action=''
         self.choice=None
         self.last=None
         self.corrections=[]
@@ -909,7 +936,6 @@ class Route:
         self.supply_view=None
         self.search_view=None
         self.static_views=0
-        self.recenter_due=False
         self.pending=None
         self.waiting=''
         self.cross_until=0.
@@ -928,7 +954,6 @@ class Route:
         self.realignments=0
         self.search_view=None
         self.static_views=self.reframes=0
-        self.recenter_due=False
         self.door_hint=None
         self.supply_view=None
         self.inside_shop=False
@@ -957,13 +982,14 @@ class Route:
             return Seen(PREFIX+label+' · 已停滞，请手动处理')
         return Seen(PREFIX+label)
 
-    def propose(self,name,label,point,move='click'):
+    def propose(self,name,label,point,move='click',*,continued_scan=False):
         old=self.last
         self.waiting=''
         self.last=(name,move,point)
         pt=(point[0]*2,point[1]*2)
-        if (not old or old[:2]!=(name,move) or abs(point[0]-old[2][0])>40 or
-                abs(point[1]-old[2][1])>42):
+        matched=(old and old[:2]==(name,move) and abs(point[0]-old[2][0])<=40
+                 and abs(point[1]-old[2][1])<=42)
+        if not matched and not (name=='search' and continued_scan):
             return Seen(PREFIX+'核对'+label,point=pt)
         self.pending=name
         # A reflection on the floor can resemble the sill for one frame.
@@ -1030,6 +1056,8 @@ class Route:
             if centre is not None:
                 if 390<=centre<=555:
                     return self.propose('leaf_walk','直穿补给商店门槛',(centre,80),'walk')
+                if 555<centre<=655:
+                    return self.propose('leaf_walk','向右斜穿金色门槛',(centre,80),'walk')
                 if 190<centre<390:
                     return self.propose('leaf_diagonal','斜穿金色门槛',(centre,460),'walk')
                 return self.align_threshold(centre,465,75)
@@ -1139,6 +1167,12 @@ class Route:
                                      reader.words(img,25,75,1255,411,.73,1.4))
             if self.inside_shop and target and target[0]=='supply':target=None
         self.observed_marker=target is not None
+        # The avatar can cover the gold band on the left. A fresh shop
+        # crest just above the opening still fixes the direction of travel.
+        if (self.background and target and target[0]=='supply' and self.focus_kind in ('','supply')
+                and not self.inside_shop and not self.vendor and not self.recover_at and self.leaf_steps<3
+                and 85<=target[2]<=118 and 360<=target[1]<445):
+            return self.propose('leaf_diagonal','向左斜穿补给商店门槛',(target[1],460),'walk')
         # At point blank range a partially clipped crest can still match.
         # Prefer a verified, aligned threshold directly under that same crest.
         if target and target[2]<105 and (not self.focus_kind or self.focus_kind==target[0]):
@@ -1194,25 +1228,38 @@ class Route:
             # Keep scanning and walking on separate, finite budgets.
             self.searching=not self.inside_shop and not self.approaching and self.after is None
             if not self.approaching and self.searches<60 and self.after is None:
-                if self.background and not self.inside_shop:
+                continued=False
+                if self.searching:
                     # Compare the scenery on both sides, away from the avatar
                     # and HUD, once per delivered scan. Never press F to search.
                     view=cv2.resize(np.hstack((g[230:430,30:355],g[230:430,820:1210])),(80,24))
                     if self.search_view is not None and self.search_view[0]!=self.searches:
-                        still=cv2.absdiff(self.search_view[1],view).mean()<4
-                        self.static_views=self.static_views+1 if still else 0
-                    self.search_view=(self.searches,view)
+                        count,previous,background=self.search_view
+                        delta=cv2.absdiff(previous,view)
+                        self.static_views=self.static_views+1 if background and self.background and delta.mean()<4 else 0
+                        # A delivered yaw and new scenery on both sides already
+                        # give us two distinct empty scans of the same room.
+                        # Walking and alignment still require a second sighting.
+                        continued=(count+1==self.searches and background==self.background
+                                   and 0<=now-self.until<.65 and not self.last
+                                   and delta[:,:36].mean()>7 and delta[:,36:].mean()>7)
+                    self.search_view=(self.searches,view,self.background)
+                if self.background and self.searching:
                     if self.static_views>=2 and view.std()>9:
-                        if self.reframes>=4:return self.wait('后台转向无响应，等待找门恢复')
-                        side='left' if self.reframes<2 else 'right'
-                        return self.propose('reframe','侧移寻找门标',(640,360),side)
-                    if self.recenter_due:
-                        return self.propose('recenter','尝试中键回正后复核门标',(844,200),'turn_right')
-                return self.propose('search','尝试转动视角寻找门标',(844,200),'turn_right')
+                        # A client can accept A/D but ignore mouse yaw. Do not
+                        # oscillate or blindly walk. Keep scanning for a crest
+                        # until DoorRecovery verifies the original room.
+                        if self.reframes:
+                            self.last=None
+                            return Seen(PREFIX+'后台镜头未转动，继续识别门标，超时后保留进度')
+                        return self.propose('reframe','侧移寻找门标',(640,360),'left')
+                return self.propose('search','尝试转动视角寻找门标',(930,200),'turn_right',
+                                    continued_scan=continued)
             return self.wait('等待清晰的房门标记')
         self.lost_at=None
         kind,x,y=target
-        self.recenter_due=False
+        if self.background and self.static_views>=2:
+            self.stale_turns=2
         self.search_view=None
         self.static_views=0
         self.cross_until=0.
@@ -1347,34 +1394,46 @@ class Route:
             if not card_rounds_open(self.card_rounds):
                 return Seen(PREFIX+f'选卡已尝试 {self.card_rounds} 次 · 请手动处理')
             ready_to_confirm=lit(g,'ok')
-            if ready_to_confirm or (self.card_action=='confirm' and not self.background):
-                if not ready_to_confirm:self.build.picked=None
+            if ready_to_confirm:
+                # The enabled button shows the interaction shortcut. Prefer it
+                # to moving the user's cursor. Retry only while still enabled.
+                if self.card_action=='check_exit' and stage in CENTRES:
+                    return self.propose('card_f','点击已亮起的确认按钮',(1143,659))
                 return self.propose('card_f','按交互键确认选卡',CARD_POINT,'F')
             if self.card_clicks>=CARD_ROUNDS:
                 return Seen(PREFIX+'选卡次数已达上限，请手动处理')
             point=CARD_POINT
             label='点击卡片'
+            detail=''
+            move='click'
             previous=self.build.offers
             self.choice=None
             if stage in ('cards','gift'):
                 # Do not use a previous row's title while the panel is fading.
                 ready=card_row(g,stage)
-                if self.background and not ready:return self.wait('等待选卡快捷键')
-                if self.background:label='按快捷键选卡'
-                from actions import VIRTUAL
-                if ready and (not self.background or VIRTUAL['hotel_card']==ord('2')):
+                if not ready:return self.wait('等待选卡快捷键')
+                from actions import VIRTUAL,card_key
+                default=VIRTUAL['hotel_card']==ord('2')
+                if default:
                     choice=card_choice(stage,reader,img,self.build)
                     if choice:
                         x,title=choice
                         point=(x,CARD_POINT[1])
                         self.choice=self.build.offers[CENTRES[stage].index(x)]
-                        label+=' · '+title
-                        if self.choice.level:label+=f' Lv{self.choice.level}'
+                        detail=' · '+title
+                        if self.choice.level:detail+=f' Lv{self.choice.level}'
                 else:self.build.offers=None
                 # The same column may now contain another card after a refresh.
-                if self.build.offers!=previous:self.last=None
-            move='hotel_card' if self.background and stage in ('cards','gift') else 'click'
-            return self.propose('card_pick',label,point,move)
+                if self.build.offers!=previous:
+                    self.last=None
+                    self.card_action=''
+                if self.card_action=='confirm' and default:
+                    label='快捷键未选中，复核后'+label
+                else:
+                    move='hotel_card'
+                    key=chr(card_key((2*point[0],444))) if default else '自定义快捷键'
+                    label='按 '+key+' 选卡'
+            return self.propose('card_pick',label+detail,point,move)
         if stage=='doors':return self.navigate(img,g,now,reader)
         self.last=None
         return None
@@ -1391,13 +1450,11 @@ class Route:
             self.build.picked=self.choice
             self.build.confirmed=None
             self.card_clicks+=1
-            # Background confirmations require the enabled button as well.
-            self.card_action='confirm'
+            self.card_action='confirm' if move=='hotel_card' else ''
         elif name=='card_f':
-            self.build.confirmed=self.build.picked
+            if self.build.picked:self.build.confirmed=self.build.picked
             self.build.picked=None
-            # One full click+F round done.
-            self.card_action=''
+            self.card_action='check_exit' if move=='F' else ''
             self.card_rounds+=1
         elif name=='recast':self.card='recast'
         else:
@@ -1419,12 +1476,10 @@ class Route:
             elif name=='uncover':
                 self.after=None
                 self.align_steps+=1
-            elif name in ('search','recenter'):
+            elif name=='search':
                 self.searches+=1
-                self.recenter_due=False
             elif name=='reframe':
                 self.reframes+=1
-                self.recenter_due=True
                 # A strafe invalidates the previous scenery. Probe yaw again
                 # before deciding the camera is still stuck.
                 self.static_views=0
@@ -1471,10 +1526,10 @@ class Route:
         elif name=='card_f':
             # F -> long wait for the page to finish before the next click.
             self.until=now+CARD_F_DELAY
-        elif name=='recenter':
-            self.until=now+1.
+        elif name=='reframe':
+            self.until=now+.22
         elif move.startswith('turn_'):
-            self.until=now+(.12 if name=='search' else .16)
+            self.until=now+(.06 if name=='search' else .10)
         elif self.background and move in ('left','right','back'):
             # Wait out the camera follow-through before measuring the next error.
             self.until=now+.46

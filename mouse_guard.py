@@ -33,14 +33,21 @@ class _Mouse(c.Structure):
 
 
 class _Guard:
-    def __init__(self):
+    def __init__(self,target=None):
+        self.target=target
         self.ready=threading.Event()
         self.stop=threading.Event()
         self.end=0.
         self.suppressed=set()
 
     def active(self):
-        return not self.stop.is_set() and time.monotonic()<self.end
+        if self.stop.is_set() or time.monotonic()>=self.end:return False
+        if self.target and win32gui.GetForegroundWindow()==self.target:
+            # Hand control back immediately. Alt+Tab away again must not
+            # reactivate a gesture from the previous foreground window.
+            self.stop.set()
+            return False
+        return True
 
     def filter(self,code,msg,address):
         # Never swallow the release of a button pressed before protection.
@@ -79,10 +86,10 @@ class _Guard:
 
 
 @contextmanager
-def protect():
+def protect(target):
     """Never hold the hook across screen recognition or waiting for an idle user."""
     with _lock:
-        guard=_Guard()
+        guard=_Guard(target)
         thread=threading.Thread(target=guard.pump,name='SPMouseGuard',daemon=True)
         thread.start()
         try:

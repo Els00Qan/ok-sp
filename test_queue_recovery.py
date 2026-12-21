@@ -375,6 +375,21 @@ class ExitPages(unittest.TestCase):
             fight.return_value=True
             self.assertIsNone(handoff.exit_step(frame,None,'coffee',True))
 
+    def test_hotel_verifies_settings_before_travel_but_never_in_room(self):
+        self.route.stable.side_effect=['world','inside','world','world']
+        events=[]
+        self.route.setup.side_effect=lambda name:events.append(name)
+        with patch.object(handoff.hotel_entry,'travel',side_effect=lambda route:events.append('传送')):
+            handoff.navigate(self.route,'',False,'tier',True,verify_combat=True)
+            self.assertEqual(events,['旅馆','传送'])
+            handoff.navigate(self.route,'',False,'tier',True,verify_combat=True)
+            self.assertEqual(events,['旅馆','传送'])
+            handoff.navigate(self.route,'',False,'tier',True,verify_combat=False)
+            self.route.setup.side_effect=RuntimeError('核对失败')
+            with self.assertRaises(RuntimeError):
+                handoff.navigate(self.route,'',False,'tier',True,verify_combat=True)
+            self.assertEqual(events,['旅馆','传送','传送'])
+
     def test_skip_then_leave_then_hotel(self):
         events=[('skip',(414,659)),('confirm_skip',(745,432)),('cafe',(1230,42)),('leave_cafe',(754,427)),('world',())]
         with patch.object(handoff,'exit_step',side_effect=events),patch.object(handoff.hotel_entry,'travel') as travel:

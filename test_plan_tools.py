@@ -160,9 +160,12 @@ class PlanUI(TestCase):
             q.tick(0)
             self.coffee.assert_called_once()
             self.assertEqual(p.cafe_reserve.value(),30)
+            p.save_config()
+            self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['cafe_reserve'],0)
             self.assertEqual(self.coffee.call_args.args[1].budget,0)
             p.coffee_done('已完成 3 局')
             q.tick(0)
+            self.assertEqual(p.cafe_reserve.value(),0)
             self.coffee.assert_called_once()
             self.assertFalse(Journal(q.j.path.parent).scheduled(at))
 

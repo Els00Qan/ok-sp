@@ -63,7 +63,7 @@ class Audio:
         self.error=''
         self.stop=threading.Event()
         self.silent=toggle(False,'后台静音')
-        box=card(body,'后台静音','本次打开助手期间，只处理游戏进程。回到前台或退出助手时恢复游戏原有静音状态。')
+        box=card(body,'后台静音','自动保存当前会话的选择。只静音后台游戏，切回游戏或退出助手时恢复原有声音状态。')
         row(box,self.silent,label('切到其他窗口时静音'))
         box=card(body,'声音与战斗提示','仅在本会话的 runtime/automation/combat_audio.json 保存化解、闪避和对照样本的频谱特征与统计，不保存录音、不按键。关闭静音后再观察。')
         self.observe=toggle(False,'观察声音')
@@ -189,10 +189,10 @@ class Suite:
     def run_goals(self):
         return self.rotation_ui.goals if self.account_mode else self.goals
 
-    def allow(self,img,move,guard,dodge):
-        if self.audio.observer.running:
+    def allow(self,img,move,guard,dodge,*,strip_override=None,repeat=False):
+        if not repeat and self.audio.observer.running:
             from combat import defense_prompt
-            if defense_prompt(img)[0]==move:self.audio.observer.mark(move)
+            if defense_prompt(img,strip_override=strip_override)[0]==move:self.audio.observer.mark(move)
         options=self.profiles.filter(img,guard,dodge)
         return options[move=='dodge']
 
@@ -282,6 +282,7 @@ class Suite:
 
     def show_plan(self,msg=''):
         j=self.j
+        if not self.running:self.plans.finish_timed()
         def names(keys):return ' → '.join(TASKS[key] for key in keys)
         self.saved.setText('已保存 · '+names(j.order)+' · '+j.mode+(' · 允许按设置消费' if j.paid else ' · 不消费'))
         if j.mode=='每周':
@@ -498,20 +499,33 @@ class Suite:
         self.p.switchTo(self.p.pages['schedule'])
         return True
 
-    def command(self,args):
-        self.command_result=None
+    def command_problem(self,args):
+        if self.p.config_warning:return self.p.config_warning
+        if self.j.blocked:return '队列记录异常，请在计划任务中检查并修复'
+        if self.j.accounts.pending:return '上次消费尚未核对，请在计划任务中核对后再启动'
+        if self.running or self.busy():return '已有任务正在执行'
+        if self.j.pending or self.j.active:
+            return '请先在计划任务中继续或跳过未完成的队列 · '+ '、'.join(TASKS[k] for k in self.j.pending)
         order=self.j.order if args.task=='queue' else [args.task]
+        if not order:return '请先在计划任务中选择任务'
         if args.exit and 'hotel' in order:
             required={'hotel_start':'跑向沙漏并开战','hotel_route':'选卡和过门',
                       'auto_combat':'自动战斗','hotel_return':'通关后返回大世界'}
             missing=[title for key,title in required.items() if not self.p.buttons[key].isChecked()]
-            if missing:
-                self.command_result='旅馆无人值守需要先开启'+ '、'.join(missing)
-                self.p.note(self.command_result)
-                return
-        if self.p.config_warning or not self.start(cli=args):
-            self.p.note('命令行任务未启动，请先检查配置和待处理的队列')
-            self.command_result='配置异常或已有未完成的队列'
+            if missing:return '旅馆无人值守需要先开启'+ '、'.join(missing)
+            if order.index('hotel') and not self.p.hotel_choices['hotel_level'].currentData():
+                return '连续执行需要在旅馆设置里指定关卡'
+        if args.exit and 'vine' in order[1:] and not self.p.vine_enter.isChecked():
+            return '连续执行需要开启红藤「自动进入牌桌」'
+        return ''
+
+    def command(self,args):
+        self.command_result=self.command_problem(args) or None
+        if self.command_result:
+            self.p.note(self.command_result)
+        elif not self.start(cli=args):
+            self.command_result=self.command_result or '任务未启动，请检查队列保存状态'
+            self.p.note(self.command_result)
 
     def review_required(self):
         if not self.j.accounts.pending:return False
@@ -708,6 +722,8 @@ class Suite:
             self.handoff=Handoff(h,self.j.exit_from,self.j.skip_coffee,self.hotel_target(),
                                  self.initial,p.buttons['background'].isChecked(),p.cursor_sync)
             self.handoff.resume_transfer=self.resume_transfer
+            self.handoff.verify_combat=bool(key=='hotel' and self.hotel_target()
+                and p.buttons['auto_combat'].isChecked() and not p.buttons['assume_combat'].isChecked())
             self.handoff.identity=self.run_identity
             if self.account_mode:
                 identity=game_identity(h)

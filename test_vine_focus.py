@@ -113,6 +113,19 @@ class MouseProtection(WindowFixture):
         self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
         self.assertEqual(self.win.GetCursorPos(),(5,7))
 
+    def test_mouse_guard_immediately_yields_when_game_gains_focus(self):
+        import ctypes
+        import mouse_guard as mg
+        g=mg._Guard(1)
+        event=mg._Mouse()
+        with patch('mouse_guard._next',return_value=0),patch('mouse_guard.time.monotonic',return_value=1), \
+                patch('mouse_guard.win32gui.GetForegroundWindow',side_effect=[2,1,2]):
+            g.end=1.1
+            self.assertTrue(g.active())
+            for msg in (wc.WM_LBUTTONDOWN,wc.WM_MOUSEMOVE,wc.WM_LBUTTONUP):
+                self.assertEqual(g.filter(0,msg,ctypes.addressof(event)),0)
+            self.assertTrue(g.stop.is_set())
+
     def test_filter_times_out_and_preserves_prior_drag_and_injected_motion(self):
         import ctypes
         import mouse_guard as mg
@@ -437,7 +450,21 @@ class FocusSwitch(WindowFixture):
         self.b.click(self.point)
         self.send.assert_not_called()
         self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
-        self.assertEqual(self.win.GetCursorPos(),(5,7))
+        # After activation the game owns the cursor, not the old desktop app.
+        self.move.assert_called_once_with((96,38))
+
+    def test_guarded_press_yields_cursor_on_switch(self):
+        self.b.mouse_guard=True
+        self.b.raw()
+        def switch(h,msg,*args):
+            if msg==wc.WM_LBUTTONDOWN:self.focus(1)
+        self.win.PostMessage.side_effect=switch
+        with patch('mouse_guard.protect') as guard:
+            guard.return_value.__enter__.return_value=lambda:True
+            self.b.click(self.point,entry_check=lambda:True)
+            guard.assert_called_once_with(1)
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+        self.move.assert_called_once_with((96,38))
 
     def test_switch_after_foreground_down_releases_once(self):
         self.focus(1)

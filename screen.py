@@ -391,7 +391,7 @@ class Capture:
             except StaleFrame:
                 raise
             except Exception as exc:
-                logging.warning("Capture %s: %s",name,exc)
+                logging.warning("%s Capture %s: %s",time.strftime('%Y-%m-%d %H:%M:%S'),name,exc)
                 self.health.failed(name,exc)
                 self._fail_backend(name)
                 self.close()

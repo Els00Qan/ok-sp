@@ -188,6 +188,25 @@ class Dispatch(unittest.TestCase):
         self.assertIn('未核对',q.command_result)
         self.assertEqual(q.j.pending,['hotel'])
 
+    def test_manager_preflight_checks_entire_queue_before_dispatch(self):
+        q,p=self.q,self.p
+        for k in ('hotel_start','hotel_route','auto_combat','hotel_return'):
+            p.buttons[k].setChecked(True)
+        p.worker.cancel_setup()
+        check=command(['-t','5','--check-config'])
+        self.assertTrue(check.headless and check.exit)
+        q.j.order=['daily','hotel']
+        p.hotel_choices['hotel_level'].setCurrentIndex(0)
+        self.assertIn('指定关卡',q.command_problem(check))
+        q.command(command(['-t','5','--headless']))
+        self.assertIn('指定关卡',q.command_result)
+        self.daily.assert_not_called()
+        self.assertFalse(q.j.pending or q.running)
+        p.hotel_choices['hotel_level'].setCurrentIndex(1)
+        self.assertEqual(q.command_problem(check),'')
+        q.j.pending=['daily']
+        self.assertIn('未完成',q.command_problem(check))
+
     def test_manager_preserves_stall_reason(self):
         q,p=self.q,self.p
         q.command(command(['-t','1','-e']))

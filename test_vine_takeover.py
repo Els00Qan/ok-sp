@@ -992,6 +992,37 @@ class Takeover(TestCase):
         for after in (self.claim,self.loss,screen('shop','next')):
             self.assertFalse(same_round_prompt(before,gray(after)))
 
+    def test_scaled_round_start_needs_all_three_labels(self):
+        def scaled(*keys):
+            g=canvas()
+            for key in keys:
+                x,y=BANK['xy_'+key]
+                paste(g,BANK[key],x+7,y+6)
+            return g
+        keys=('begin','foe','blanks')
+        g=scaled(*keys)
+        self.assertEqual(stage(g),'begin')
+        for lost in keys:
+            self.assertNotEqual(stage(scaled(*(k for k in keys if k!=lost))),'begin')
+        self.assertTrue(same_round_prompt(gray(screen('desk','blanks')),g))
+        for x in (466,813):
+            g[634:659,x-80:x+80]=0
+            g[640:650,x:x+10]=230
+        self.assertNotEqual(stage(g),'begin')
+
+    def test_round_start_retries_only_a_persistent_blank_prompt(self):
+        a=screen('begin','foe','blanks')
+        b=Run(a,a,self.loss,retry_loss=False)
+        b.run()
+        self.assertEqual(b.clicks,[(640,646)]*2)
+        self.assertEqual((b.started,b.spent),(1,0))
+        for end in (self.claim,self.loss,screen('shop','next'),self.final_choice(),screen()):
+            b=Run(a,end)
+            b.continue_round('begin',a)
+            self.assertEqual(b.clicks,[(640,646)])
+            self.assertFalse(b.continue_round('begin',a))
+            self.assertEqual(len(b.clicks),1)
+
     def test_takeover_recovers_owned_crowns_in_screen_order(self):
         g=canvas()
         names=('heir','run_mult','pair_mult','two_pair_mult')

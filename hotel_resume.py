@@ -51,6 +51,7 @@ def pause_choice(v,img,floor,expected=None):
     # A thin I can also vanish at 2.5x. Retry only the difficulty line;
     # never infer a rank from the absence of a numeral.
     missing=set()
+    extra_strokes=set()
     # At 1440p enlarged III often turns into quotes or four/five strokes.
     # Try 2x before the larger crops when 2.5x cannot identify a rank.
     for scale in (2.5,2,3,3.5):
@@ -65,10 +66,20 @@ def pause_choice(v,img,floor,expected=None):
             if expected and expected!=contexts[0]:return
             break
         missing.update(tier for tier in TIERS if tier+'难度' in difficulty)
+        extra_strokes.update(tier for tier in TIERS
+                             if any(tier+'难度'+s in difficulty for s in ('IIII','IIIII')))
     else:
-        # Only a missing rank can be filled from this run. A mismatching
-        # rank, room or label must never send us into another stay.
-        if not expected or missing!={expected[0]}:return
+        # At 1440p the cropped III can gain strokes at every scale. Require
+        # the registered rank, full header and actual glyphs to agree.
+        if not expected:return
+        tier,rank=expected
+        if extra_strokes:
+            if tier+'难度"I' in header:
+                header=names(v,img,(18,25,337,250),1.5)
+            if (extra_strokes!={tier} or missing-{tier} or rank!=3
+                    or tier+'难度III' not in header
+                    or not three_stems(img,165+16*(len(tier)-6),218)):return
+        elif missing!={tier}:return
         contexts=[expected]
     for scale in (2,2.5):
         rows=v.words(img,22,500,306,686,.84,scale)

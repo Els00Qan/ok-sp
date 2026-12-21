@@ -28,6 +28,7 @@ class TestProbe(unittest.TestCase):
                 with patch('combat.defense_prompt',return_value=('guard',())):
                     self.assertTrue(worker.assists.allow(None,'dodge',False,True))
                     self.assertFalse(worker.assists.allow(None,'guard',False,True))
+                    self.assertTrue(worker.assists.allow(None,'guard',True,True,repeat=True))
             finally:
                 signal.set()
                 p.close()

@@ -73,7 +73,10 @@ def read_offers(stage,reader,img,*,retry=False):
             a,b=lv.groups()
             if b and int(b)!=int(a)+1:return None
             levels[i].append((int(b or a),int(a) if b else 0))
-        else:slots[i].append(text)
+        else:
+            # The recognizer mixes traditional and simplified glyphs on this row.
+            if stage=='cards':text=text.replace('煙','烟')
+            slots[i].append(text)
     if any(len(slot)!=1 for slot in slots):return None
     titles=[slot[0] for slot in slots]
     if len(set(titles))!=3:return None

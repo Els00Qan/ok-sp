@@ -22,6 +22,8 @@ BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_return hotel_cl
 NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds'.split()
 COMBOS='hotel_drops cafe_mode vine_mode vine_strategy'.split()
 TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
+# A schedule also captures the claim switches. Never include those in startup preferences.
+TASK_PREFERENCES=dict(cafe_mode='daily',cafe_reserve=0,vine_mode='repeat',vine_rounds=1,vine_retry=True)
 LIMIT=524288
 
 
@@ -68,6 +70,7 @@ def checked_combo(combo,value):
 class PlanTools:
     def __init__(self,q,fields,row):
         self.q=q
+        self.before_timed=None
         self.folder=q.j.path.parent/'plans'
         self.details=RunDetails(q.j.path.parent)
         self.spins={}
@@ -184,6 +187,20 @@ class PlanTools:
         values=self.widgets()
         return {k:values[k] for k in TEMPORARY}
 
+    def bind_preferences(self,cfg):
+        flags,numbers,combos=self.controls()
+        for key,default in TASK_PREFERENCES.items():
+            try:self.set_widgets({key:cfg[key]},apply=True)
+            except ValueError:self.set_widgets({key:default},apply=True)
+            if key in flags:signal=flags[key].checkedChanged
+            elif key in numbers:signal=numbers[key].valueChanged
+            else:signal=combos[key].currentIndexChanged
+            signal.connect(self.q.p.save_config)
+
+    def preferences(self):
+        values=self.before_timed or self.temporary()
+        return {k:values[k] for k in TASK_PREFERENCES}
+
     def set_widgets(self,data,*,apply=False):
         flags,numbers,combos=self.controls()
         for k in sorted(data,key=lambda name:name in numbers):
@@ -207,7 +224,13 @@ class PlanTools:
         data=migrate_coffee(data)
         if not isinstance(data,dict) or set(data)!=set(TEMPORARY):raise ValueError('计划设置不完整')
         self.set_widgets(data)
+        if self.before_timed is None:self.before_timed=self.temporary()
         self.set_widgets(data,apply=True)
+
+    def finish_timed(self):
+        if self.before_timed is None:return
+        self.set_widgets(self.before_timed,apply=True)
+        self.before_timed=None
 
     def snapshot(self,*,include_route=True):
         q=self.q

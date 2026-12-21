@@ -54,11 +54,11 @@ class CombatProbe:
             self.close()
             raise
 
-    def allow(self, img, move, guard, dodge):
+    def allow(self, img, move, guard, dodge, *, strip_override=None, repeat=False):
         # Match the GUI's explicit key + caption check. A flash alone is
         # not a training label. This hook cannot request an extra action.
         from combat import defense_prompt
-        if self.observer.running and defense_prompt(img)[0] == move:
+        if not repeat and self.observer.running and defense_prompt(img,strip_override=strip_override)[0] == move:
             self.observer.mark(move)
         return guard if move == 'guard' else dodge if move == 'dodge' else False
 

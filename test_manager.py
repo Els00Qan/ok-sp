@@ -62,12 +62,13 @@ class ManagerTests(unittest.TestCase):
     def test_close_launcher_preference(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
               patch('app.locate',return_value=0),patch('app.read_only',return_value=False)):
-            for managed,expected in ((True,True),(False,False),(True,False)):
-                with patch('pyappify.updates.uses_launcher',return_value=managed):
+            for managed,package,expected in ((True,False,True),(False,False,False),(False,True,False)):
+                with (patch('pyappify.updates.uses_launcher',return_value=managed),
+                      patch.object(ui.pyappify,'is_package_install',return_value=package)):
                     p=app.Panel()
                     try:
                         option=p.close_launcher_after_start
-                        self.assertEqual(option.parent() is not None,managed)
+                        self.assertEqual(option.parent() is not None,managed or (package and p.packaged))
                         self.assertEqual(option.isChecked(),expected)
                         option.setChecked(False)
                         self.assertFalse(json.loads(p.cfgpath.read_text(encoding='utf8'))['close_launcher_after_start'])

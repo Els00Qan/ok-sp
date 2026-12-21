@@ -72,6 +72,31 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
         self.assertIsNone(pause_choice(self.v,self.img,2,self.context))
 
+    def test_1440p_extra_strokes_need_matching_header_and_registered_room(self):
+        ctx=('辉煌岁月层级',3)
+        self.pause[-1]=('辉煌岁月层级难度III',109,222)
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return self.pause
+            if x==27:
+                numeral={2:'"',2.5:'IIII',3:'IIIII',3.5:'IIII'}[scale]
+                return [('辉煌岁月层级难度'+numeral,115,222)]
+            return self.options
+        self.v.words.side_effect=read
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+        self.img[218:228,[167,171,172,176]]=210
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
+        self.assertIsNone(pause_choice(self.v,self.img,3,ctx))
+        self.assertIsNone(pause_choice(self.v,self.img,2,self.context))
+        self.assertIsNone(pause_choice(self.v,self.img,2))
+        normal=self.pause.copy()
+        self.pause[-1]=('辉煌岁月层级难度"I',109,222)
+        self.v.words.side_effect=lambda *a: normal if a[1]==18 and a[-1]==1.5 else read(*a)
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
+        self.v.words.side_effect=read
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+        self.pause[-1]=('辉煌岁月层级难度IV',109,222)
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+
     def test_pause_rank_ii_only_corrected_with_three_stems(self):
         self.pause[-1]=('辉煌岁月层级难度II',110,222)
         self.img[218:228,[167,171,172]]=210

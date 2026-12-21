@@ -68,7 +68,7 @@ def task_key(value):
 
 
 def command(args):
-    if not any(s.split('=')[0] in ('--task','--budget','--daily','--coffee','-e','--exit','--headless','--close-game','--dispatch')
+    if not any(s.split('=')[0] in ('--task','--budget','--daily','--coffee','-e','--exit','--headless','--check-config','--close-game','--dispatch')
                or s.startswith(('--coffee-','-t')) for s in args):
         return
     parser=Arguments(add_help=False,allow_abbrev=False)
@@ -76,6 +76,7 @@ def command(args):
     group.add_argument('-t','--task',type=task_key)
     parser.add_argument('-e','--exit',action='store_true')
     parser.add_argument('--headless',action='store_true')
+    parser.add_argument('--check-config',action='store_true')
     parser.add_argument('--close-game',action='store_true')
     parser.add_argument('--dispatch',action='store_true')
     parser.add_argument('--no-shop',action='store_true')
@@ -91,6 +92,7 @@ def command(args):
         raise ValueError('--no-shop 只适用于红藤或任务队列')
     if a.resolution and not re.fullmatch(r'[1-9]\d{2,4}x[1-9]\d{2,4}',a.resolution):
         raise ValueError('分辨率格式应为 1920x1080')
+    if a.check_config:a.headless=True
     if a.headless:a.exit=True
     if (a.close_game or a.dispatch) and (a.task!='daily' or not a.exit):
         raise ValueError('--close-game 和 --dispatch 仅适用于单次每日任务，需指定 -e 或 --headless')

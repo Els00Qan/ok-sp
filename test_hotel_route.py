@@ -61,7 +61,7 @@ class TestRoute(unittest.TestCase):
             self.assertFalse(door_objective(v,None,None))
 
     def test_select_only_on_card_pages(self):
-        # Without three matching titles use the original centre + F cycle.
+        # No blind clicks before the shortcut row is visible.
         g=draw()
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
         for stage in ('shop','buy','result',''):
@@ -69,12 +69,11 @@ class TestRoute(unittest.TestCase):
             for t in (0.,.3):
                 seen=route.observe(img,g,stage,t)
                 self.assertFalse(seen and seen.action)
-        # Use the illustration so blue tooltip links cannot eat the click.
         for stage in ('cards','gift'):
             route=Route()
             route.observe(img,g,stage,0.)
             step=route.observe(img,g,stage,.3)
-            self.assertEqual((step.action,step.point),('click',(1280,444)))
+            self.assertFalse(step.action)
 
     def test_background_cards_require_hotkeys_then_lit_confirmation(self):
         self.route.background=True
@@ -90,18 +89,19 @@ class TestRoute(unittest.TestCase):
             self.clock+=3.1
 
     def test_card_cycle_spans_both_pages_then_stops(self):
-        # One round = centre click then F, repeated up to CARD_ROUNDS across
-        # both card pages; the counter resets only when leaving card pages.
-        from hotel_route import CARD_ROUNDS, CARD_POINT
-        g=draw()
-        img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        # The counter resets only when leaving card pages.
+        from hotel_route import CARD_ROUNDS
         route=Route()
         t=0.
         clicks=fs=0
         for _ in range(CARD_ROUNDS*40):
-            # Switch pages after confirming. A switch before F cancels the stale key.
+            g=draw('one','two','three') if fs%2==0 else draw('gift1','gift2','gift3')
+            if clicks>fs:
+                put(g,'ok')
+                g[647:669,1067:1105]=225
+            img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
             step=route.observe(img,g,'cards' if fs%2==0 else 'gift',t)
-            if step.action=='click':clicks+=1;route.record('click',t)
+            if step.action=='hotel_card':clicks+=1;route.record(step.action,t)
             elif step.action=='F':fs+=1;route.record('F',t)
             elif '请手动处理' in step.label:break
             t+=.1
@@ -186,27 +186,36 @@ class TestRoute(unittest.TestCase):
         self.assertIn('等待重塑结束',self.route.observe(img,g,'cards',0).label)
         self.assertIn('已停滞，请手动处理',self.route.observe(img,g,'cards',3.0).label)
 
-    def test_selected_card_clicks_then_f(self):
-        # Each round is a centre click followed by F; no "confirm button lit"
-        # wait any more. A round is spread over two propose() frames per action.
-        from hotel_route import CARD_POINT, CARD_PICK_DELAY
-        g=draw()
+    def test_ignored_key_rechecks_then_clicks_card_not_refresh_or_disabled_confirm(self):
+        for bg in (False,True):
+            self.route=Route()
+            self.route.background=bg
+            g=draw('one','two','three')
+            self.assertEqual(self.action(g,'cards'),[('hotel_card',(1280,444))])
+            self.clock+=.6
+            self.assertEqual(self.action(g,'cards'),[('click',(1280,444))])
+            self.clock+=.6
+            put(g,'ok')
+            g[647:669,1067:1105]=225
+            self.assertEqual(self.action(g,'cards'),[('F',(1280,444))])
+            self.clock+=3.1
+            self.assertEqual(self.action(g,'cards'),[('click',(2286,1318))])
+
+    def test_card_recheck_cancels_on_manual_pick_refresh_or_lost_row(self):
+        from hotel_route import same_card_view
+        g=draw('one','two','three')
         img=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
-        route=Route()
-        pt=(CARD_POINT[0]*2,CARD_POINT[1]*2)
-        self.assertFalse(route.observe(img,g,'cards',0).action)
-        click=route.observe(img,g,'cards',.3)
-        self.assertEqual((click.action,click.point),('click',pt))
-        route.record('click',.3)
-        self.assertEqual(route.card_action,'confirm')
-        # After CARD_PICK_DELAY the F fires (first frame confirms, second dispatches).
-        f_at=.3+CARD_PICK_DELAY+.1
-        route.observe(img,g,'cards',f_at-.1)
-        f=route.observe(img,g,'cards',f_at)
-        self.assertEqual((f.action,f.point),('F',pt))
-        route.record('F',f_at)
-        self.assertEqual(route.card_rounds,1)
-        self.assertEqual(route.card_action,'')
+        self.assertTrue(same_card_view(img,img,'cards',False))
+        self.assertFalse(same_card_view(img,img,'gift',False))
+        changed=img.copy()
+        changed[280:320,570:710]=255
+        self.assertFalse(same_card_view(img,changed,'cards',False))
+        put(g,'ok')
+        g[647:669,1067:1105]=225
+        picked=cv2.cvtColor(g,cv2.COLOR_GRAY2BGR)
+        self.assertFalse(same_card_view(img,picked,'cards',False))
+        self.assertTrue(same_card_view(picked,picked,'cards',True))
+        self.assertFalse(same_card_view(picked,img,'cards',True))
 
     def test_room_transition_and_focus(self):
         with patch('hotel_route.doorway',return_value=('normal',640,86)) as marker:
@@ -870,6 +879,44 @@ class HotelRecovery(unittest.TestCase):
         self.assertEqual(r.observe(img,draw('floor3'),'doors',2.2).action,'walk')
         self.assertEqual(r.pending,'leaf_walk')
 
+    def test_shop_close_offset_blends_forward_and_strafe_after_two_frames(self):
+        r=self.hotel.route
+        r.background=True
+        with patch('hotel_route.supply_opening',return_value=575) as lamps:
+            self.assertFalse(r.observe(self.img,draw('floor3'),'doors',1.).action)
+            s=r.observe(self.img,draw('floor3'),'doors',1.2)
+            self.assertEqual((s.action,s.point),('walk',(1150,160)))
+            self.assertIn('向右斜穿',s.label)
+            lamps.return_value=None
+            with patch('hotel_route.doorway',return_value=('supply',413,106)):
+                self.assertFalse(r.observe(self.img,draw('floor3'),'doors',2.).action)
+                s=r.observe(self.img,draw('floor3'),'doors',2.3)
+                self.assertEqual((s.action,s.point,r.pending),('walk',(826,920),'leaf_diagonal'))
+
+    def test_continued_scan_requires_fresh_motion_and_never_skips_door_confirmation(self):
+        r=self.hotel.route
+        g=draw('floor2')
+        with patch('hotel_route.doorway',return_value=None) as door:
+            def observe(t):return r.observe(self.img,g,'doors',t).action
+            self.assertFalse(observe(0))
+            self.assertEqual(observe(.2),'turn_right')
+            r.record('turn_right',.2)
+            g[230:430,30:355]=120
+            self.assertFalse(observe(.4))
+            self.assertEqual(observe(.6),'turn_right')
+            r.record('turn_right',.6)
+            g[230:430]=80
+            self.assertEqual(observe(.8),'turn_right')
+            r.record('turn_right',.8)
+            g[230:430]=150
+            self.assertFalse(observe(2.))
+            self.assertEqual(observe(2.2),'turn_right')
+            r.record('turn_right',2.2)
+            g[230:430]=60
+            door.return_value=('normal',610,220)
+            self.assertFalse(observe(2.4))
+            self.assertEqual(observe(2.6),'walk')
+
     def test_background_still_camera_reframes_only_after_sent_turns(self):
         r=self.hotel.route
         r.background=True
@@ -879,10 +926,19 @@ class HotelRecovery(unittest.TestCase):
             for i,expected in enumerate(('turn_right','turn_right','left','turn_right','turn_right')):
                 for t in (i*1.4,i*1.4+.15):s=r.observe(self.img,g,'doors',t)
                 self.assertEqual(s.action,expected)
-                self.assertEqual(r.pending,('search','search','reframe','recenter','search')[i])
+                self.assertEqual(r.pending,('search','search','reframe','search','search')[i])
                 r.record(s.action,i*1.4+.2)
-            r.reframes=4
-            self.assertFalse(r.observe(self.img,g,'doors',7.).action)
+                if i!=2:
+                    self.assertEqual(s.point,(1860,400))
+                    self.assertAlmostEqual(r.until,i*1.4+.26)
+                else:
+                    self.assertAlmostEqual(r.until,i*1.4+.42)
+            self.assertEqual(r.reframes,1)
+            for t in (7.,7.2,7.4):
+                self.assertFalse(r.observe(self.img,g,'doors',t).action)
+            with patch('hotel_route.doorway',return_value=('normal',440,225)):
+                self.assertFalse(r.observe(self.img,g,'doors',7.5).action)
+                self.assertEqual(r.observe(self.img,g,'doors',7.7).action,'left')
             r.interrupt()
             for t in (8.,8.2):s=r.observe(self.img,g,'doors',t)
             self.assertEqual(s.action,'turn_right')
@@ -1810,7 +1866,8 @@ class HotelBattleHold(unittest.TestCase):
              ('按键提示 · 右键化解',(10,20),'guard')])
         self.assertEqual(attack.update.call_count,4)
         self.assertEqual(perform.call_args.args[1],'guard')
-        self.assertTrue(perform.call_args.args[3]['holding_attack'])
+        self.assertTrue(attack.update.call_args.kwargs['reaction'])
+        self.assertFalse(perform.call_args.args[3]['holding_attack'])
         background.assert_not_called()
 
     def test_hold_attack_stops_when_count_is_complete_or_room_proof_is_lost(self):

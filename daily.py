@@ -6,7 +6,7 @@ from training_batch import TrainingProgress
 from silver_match import ITEMS, TARGETS
 import cv2
 from actions import BasicAttack, down, perform, background_input, background_combat
-from combat import Guard, active
+from combat import Guard, active, combat_frame_limit, defense_strip
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
 import daily_roam as roam
@@ -522,6 +522,7 @@ class Route:
                 self.attack.release()
                 self.epoch+=1
             self.shape=layout
+            self.defense_band=defense_strip(raw,layout)
             img=task_frame(layout.frame(raw))
             if self.valid(allow_background):return img
             self.wait_focus(allow_background)
@@ -863,11 +864,11 @@ class Route:
             self.note('100 点档已领' if full else '已检查当前可领档位，不等待活跃增长')
             return full
 
-    def setup(self):
+    def setup(self,task='历练'):
         if verified_this_run():
-            self.note('历练 · 本次运行已核对简化模式，跳过重复检测')
+            self.note(task+' · 本次运行已核对简化模式，跳过重复检测')
             return
-        self.note('历练 · 核对简化模式和战斗辅助')
+        self.note(task+' · 核对简化模式和战斗辅助')
         setup=Setup()
         # The native setup verifier normally expects the expanded F1/Esc bar.
         def needs_menu(img):
@@ -884,10 +885,10 @@ class Route:
             if setup.ready:
                 remember_verified()
                 self.page('world')
-                self.note('历练 · 已退出战斗设置，确认回到大世界')
+                self.note(task+' · 已退出战斗设置，确认回到大世界')
                 return
             if step and setup.propose(self.frame())==step:
-                self.note('历练 · '+step.label)
+                self.note(task+' · '+step.label)
                 self.send(step.action,(step.x,step.y) if step.x else (),0)
                 setup.record(step,clock())
             self.wait(.12)
@@ -1137,6 +1138,7 @@ class Route:
         reward=RewardApproach(weekly)
         epoch=self.epoch
         while clock()<end:
+            self.defense_band=None
             img=self.frame(permit) if auto else self.frame()
             now=clock()
             bg=permit and w.GetForegroundWindow()!=self.h
@@ -1161,7 +1163,7 @@ class Route:
                         self.note('历练 · 后台寻找奖励点' if bg else '历练 · 已切回前台寻找奖励点')
                     else:
                         self.note('历练 · 后台战斗' if bg else '历练 · 已切回前台')
-            cue=guard.observe(img,now,prompts_only=True) if auto else None
+            cue=guard.observe(img,now,prompts_only=True,strip_override=self.defense_band) if auto else None
             if switched and not cue:continue  # Never advance the reward route on a handoff.
             fighting=cue is not None if auto else active(img)
             if fighting:
@@ -1175,22 +1177,28 @@ class Route:
                     continue
                 status,point,move=cue
                 assists=getattr(getattr(self,'job',None),'assists',None)
-                if move in ('guard','dodge') and assists and not assists.allow(img,move,self.plan.guard,self.plan.dodge):
+                if move in ('guard','dodge') and assists and not assists.allow(
+                        img,move,self.plan.guard,self.plan.dodge,strip_override=self.defense_band,
+                        repeat=guard.details.get('decision')=='repeat'):
                     move=''
                 valid=allowed if bg else self.valid
-                if clock()-self.stamp<.16:
-                    holding=self.attack.update(self.h,bg,valid,self.shape,cfg)
+                limit=combat_frame_limit(move)
+                reacting=move in ('guard','dodge') and getattr(self.plan,move)
+                if clock()-self.stamp<limit:
+                    holding=self.attack.update(self.h,bg,valid,self.shape,cfg,reaction=reacting)
                     if bg and holding and not reported_hold:
                         reported_hold=True
                         self.note('历练 · 已向后台游戏窗口发送普攻长按')
-                    if move in ('guard','dodge') and getattr(self.plan,move) and clock()-self.stamp<.16:
+                    if reacting and clock()-self.stamp<limit:
                         dispatch=background_input if bg else perform
                         from actions import InputAttempt
                         attempt=InputAttempt()
-                        sent=dispatch(self.h,move,Seen(status,move,point),dict(cfg,holding_attack=holding,attempt=attempt),valid,self.shape)
+                        age_ms=round((clock()-self.stamp)*1000)
+                        sent=dispatch(self.h,move,Seen(status,move,point),dict(cfg,holding_attack=False,attempt=attempt),valid,self.shape)
                         if not sent and not attempt.pressed:guard.unsent_prompt(move)
-                        self.note('历练 · '+status+(' · 已发送' if sent else ' · 输入忙，跳过本次'))
-                    elif move in ('guard','dodge') and getattr(self.plan,move):
+                        retry=' · 补按' if guard.details.get('decision')=='repeat' else ''
+                        self.note('历练 · '+status+retry+f' · 取帧后 {age_ms}ms'+(' · 已发送' if sent else ' · 输入忙，跳过本次'))
+                    elif reacting:
                         guard.unsent_prompt(move)
                 else:
                     guard.unsent_prompt(move)

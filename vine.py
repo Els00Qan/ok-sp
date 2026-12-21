@@ -196,6 +196,19 @@ def settlement_target(reader,img,g):
         return left[0]
 
 
+def blank_prompt(g):
+    return find(g,'blanks',.58,(568,623,708,674)) is not None
+
+
+def round_begin(g):
+    # A 900p sub-session can shift the two captions by different amounts
+    # when resampled. Only relax the title with both independent anchors.
+    if match(g,'begin') and match(g,'foe'):return True
+    return bool(find(g,'foe',.78,(842,327,944,375))
+                and find(g,'begin',.59,(237,322,366,375))
+                and blank_prompt(g) and not final_buttons(g))
+
+
 def stage(g,reader=None):
     if match(g,'loss'):
         if match(g,'loss_again') and match(g,'loss_reward') and match(g,'chest'):return 'lost_options'
@@ -214,7 +227,7 @@ def stage(g,reader=None):
         if match(g,'win_info') and match(g,'loss_continue') and not any(
                 match(g,k) for k in ('claim','chest','retry','leave','skip')):return 'victory'
         return ''
-    if match(g,'begin') and match(g,'foe'):return 'begin'
+    if round_begin(g):return 'begin'
     if match(g,'shop') and match(g,'next'):return 'shop'
     if match(g,'round') and match(g,'prize'):
         return 'final_choice' if final_buttons(g) else 'win'
@@ -261,6 +274,8 @@ def same_round_prompt(before,after):
     old,new=stage(before),stage(after)
     if old not in ('interlude','begin','win'):return False
     if new==old:return True
+    if old=='interlude' and new=='begin':
+        return match(before,'blanks') and blank_prompt(after) and not final_buttons(after)
     return (old=='interlude' and new in ('begin','win') and
             match(before,'blanks') and match(after,'blanks') and match(after,'desk'))
 
@@ -643,6 +658,28 @@ class Vine:
         sent=click720(self.b,x,y,**({'entry_check':entry_check} if entry_check else {}))
         self.pause(delay)
         return sent
+
+    def continue_round(self,page,img):
+        original=gray(img)
+        current=gray(self.sample())
+        if not same_round_prompt(original,current):
+            self.report('识别复核 · 回合画面已变化，取消旧点击并重新识别')
+            return False
+        if page=='begin':self.report('识别复核 · 回合开始，点击空白处继续')
+        self.click(640,646,.45,entry_check=lambda:same_round_prompt(original,gray(self.sample())))
+        if page!='begin':return True
+        # Only the same opening banner may be tapped twice. Never repeat
+        # the shop, a play, a reward or a settlement to recover a missed tap.
+        def unchanged():
+            g=gray(self.sample())
+            return (stage(g)=='begin' and blank_prompt(g) and not final_buttons(g)
+                    and cv2.absdiff(original[368:402,240:380],g[368:402,240:380]).mean()<10)
+        if not unchanged():return True
+        self.pause(.28)
+        if not unchanged():return True
+        self.report('识别复核 · 回合开始仍在原位，补点空白处一次')
+        self.click(640,646,.45,entry_check=unchanged)
+        return True
 
     def approach(self):
         def position(a,g):
@@ -1357,6 +1394,7 @@ class Vine:
             reason=('未识别红藤进度，请关闭其他弹窗，等待游戏画面稳定后重试' if entry and not last
                     else '等待画面超时，请确认八张手牌、当前难度或结算界面')
             if settling_final:reason='已点结算，未等到通关统计、奖励或选关页，不重复点击'
+            elif last=='begin':reason='回合开始后未识别到下一画面，请检查空白处点击是否生效或发牌是否完成'
             timeout=45 if last in ('map','start','retry','loading') else 30 if settling_final or last=='table' else 15
             s,img=self.wait(ready,reason,timeout)
             try:
@@ -1474,10 +1512,9 @@ class Vine:
                     self.click(*point,.45)
                     settling_final=True
                 elif s in ('begin','interlude','win'):
-                    current=gray(self.sample())
-                    if stage(current)=='final_choice':continue
-                    require(same_round_prompt(gray(img),current),'回合画面已变化，未点击')
-                    self.click(640,646,.45,entry_check=lambda:same_round_prompt(gray(img),gray(self.sample())))
+                    if self.continue_round(s,img) is False:
+                        last=''
+                        continue
                 elif s=='shop':
                     self.shop(img)
                 elif s in OVERLAYS:

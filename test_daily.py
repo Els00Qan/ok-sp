@@ -8,6 +8,21 @@ from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
 
 class DailyTakeover(unittest.TestCase):
+    def test_defense_grace_does_not_extend_stale_basic_attacks(self):
+        from test_defense import hud
+        for move,age,expected in [('guard',.18,True),('dodge',.18,True),
+                                  ('guard',.21,False),('dodge',.21,False),('',.18,False)]:
+            with self.subTest(move=move,age=age):
+                r=Mock(plan=Plan(background=True,auto_combat=True),h=1,stamp=1,epoch=0,job=None)
+                r.frame.side_effect=[hud(move,move),RuntimeError('end of clip')]
+                with (patch('daily.clock',return_value=1+age),patch('daily.w.GetForegroundWindow',return_value=2),
+                      patch('daily.background_input',return_value=True) as sent):
+                    with self.assertRaisesRegex(RuntimeError,'end of clip'):
+                        Route.battle(r)
+                self.assertEqual(sent.called,expected)
+                if expected:self.assertEqual(sent.call_args.args[1],move)
+                self.assertEqual(r.attack.update.called,expected)
+
     def test_background_fight_uses_first_fresh_cue_and_retries_only_unpressed(self):
         from test_defense import hud
         for pressed in (False,True):
@@ -877,6 +892,8 @@ class Budgets(unittest.TestCase):
                 ('战斗中',(),''),('战斗中',(),''),('按键提示 · 右键化解',(),'guard'),('按键提示 · Shift 闪避',(),'dodge'),None,None]
             Route.battle(r)
         self.assertEqual(r.attack.update.call_count,4)
+        self.assertEqual([c.kwargs['reaction'] for c in r.attack.update.call_args_list],[False,False,True,True])
+        self.assertTrue(all(not c.args[3]['holding_attack'] for c in dispatch.call_args_list))
         self.assertEqual(r.attack.update.call_args.args[:4],(r.h,False,r.valid,r.shape))
         self.assertEqual([c[0] for c in r.attack.method_calls[:5]],['end_battle']+['update']*4)
         self.assertTrue(guard.return_value.observe.call_args.kwargs['prompts_only'])
@@ -897,6 +914,8 @@ class Budgets(unittest.TestCase):
         self.assertEqual(r.attack.update.call_count,3)
         self.assertTrue(all(c.args[1] for c in r.attack.update.call_args_list))
         self.assertEqual(bg.call_args.args[1],'guard')
+        self.assertTrue(r.attack.update.call_args.kwargs['reaction'])
+        self.assertFalse(bg.call_args.args[3]['holding_attack'])
         r.send.assert_called_once_with('F')
 
     def test_manual_combat_skips_setup_and_inputs(self):

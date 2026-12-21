@@ -69,17 +69,24 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
     raise RuntimeError('未返回大世界，停止重复退出')
 
 
-def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_transfer=False):
+def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_transfer=False,verify_combat=False):
+    state='world'
     if initial:
         def identify(img):
             if hotel.room(dv.gray(img)) or hotel_entry.at_desk(img,route.reader):return 'inside'
             state=dv.navigation(img)
             if state in ('world','menu',*F2,*PASS) and not active(img):return state
-        if route.stable(identify,'未确认旅馆起点，请打开旅馆或返回大世界',timeout=12)=='inside':return
+        state=route.stable(identify,'未确认旅馆起点，请打开旅馆或返回大世界',timeout=12)
+        if state=='inside':return
     else:
         if return_world(route,previous,skip_coffee,allow_desk=bool(hotel_target and resume_transfer))=='desk':
             return
-    if hotel_target:hotel_entry.travel(route)
+    if hotel_target:
+        # Combat settings cannot be verified from the hotel desk or a room.
+        if verify_combat:
+            if state not in ('world','menu'):route.home()
+            route.setup('旅馆')
+        hotel_entry.travel(route)
 
 
 class Handoff:
@@ -91,6 +98,7 @@ class Handoff:
         self.h=h
         self.identity=None
         self.resume_transfer=False
+        self.verify_combat=False
         self.options=previous,skip_coffee,hotel_target,initial
         self.account=None
         self.plan=dv.Plan(background=background,cursor_sync=cursor_sync,rewards=False,coffee=False,consumable=False)
@@ -117,7 +125,8 @@ class Handoff:
                     if previous:return_world(route,previous,skip,allow_login=self.account['allow_switch'])
                     switch(route,**self.account)
                     if target and not self.account['resume']:hotel_entry.travel(route)
-                else:navigate(route,*self.options,resume_transfer=self.resume_transfer)
+                else:navigate(route,*self.options,resume_transfer=self.resume_transfer,
+                              verify_combat=self.verify_combat)
             finally:route.cam.close()
             self.verified=not self.stop.is_set()
         except Exception as exc:

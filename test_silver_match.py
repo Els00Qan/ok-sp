@@ -64,7 +64,7 @@ class Catalog(unittest.TestCase):
                 with patch('hotel_route.card_row',return_value=True),patch('hotel_route.lit',return_value=False):
                     self.assertFalse(r.observe(None,None,'gift',1,v).action)
                     seen=r.observe(None,None,'gift',2,v)
-                self.assertEqual(seen.action,'hotel_card' if bg else 'click')
+                self.assertEqual(seen.action,'hotel_card')
                 self.assertEqual(seen.point,(1876 if right else 684,444))
                 self.assertIn('地窖陈酿',seen.label)
         with patch.dict('actions.VIRTUAL',hotel_card=ord('G')),patch('hotel_route.card_row',return_value=True),patch('hotel_route.lit',return_value=False):
@@ -119,6 +119,16 @@ class Catalog(unittest.TestCase):
 
 
 class HotelCards(unittest.TestCase):
+    def test_mixed_glyph_in_difficulty_three_still_requires_matching_badges(self):
+        self.levels=[('Lv1',x,281) for x in (332,640,948)]
+        self.titles=[('发烟硫',332,304),('紫金砂',640,304),('煙黄晶',948,305)]
+        self.tags=[('高频',284,444),('直伤',381,444),('协战',592,443),
+                   ('直伤',690,443),('低频',901,444),('真伤',999,443)]
+        offers=read_offers('cards',self.v,None)
+        self.assertEqual([o.cid for o in offers],['10001','10034','10017'])
+        self.tags[-1]=('直伤',999,443)
+        self.assertIsNone(read_offers('cards',self.v,None))
+
     def setUp(self):
         self.build=HotelBuild()
         self.v=Mock()

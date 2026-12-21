@@ -27,13 +27,14 @@ from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
 from affairs import Plan, COFFEE_ESTIMATE, LEISURE_CAP, ACTIVITY_CAP
 from panel_kit import Shell
+from plan_tools import TASK_PREFERENCES
 import psutil
 from PySide6.QtCore import Qt,QTimer,Signal,QLockFile
 from PySide6.QtGui import QPixmap,QImage,QIcon
 from PySide6.QtWidgets import QApplication,QMessageBox,QSystemTrayIcon
 from qfluentwidgets import FluentIcon, Theme, setTheme
 import dashboard
-from update_ui import Updates
+from update_ui import Updates, VERSION
 from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
 import resilience
 
@@ -100,11 +101,13 @@ class Panel(Shell):
         self.prev={}
         self.packaged=PACKAGED
         self.cfgpath=CONFIG/'settings-standard.json'
+        self.config_check=any(arg in sys.argv for arg in ('--self-test','--check-config'))
+        self._saved_config=None
         self.config_warning=''
         self.config_write_blocked=False
         self.config_corrupt_backup=None
-        cfg=dict(DEFAULTS,theme='dark',mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
-                 close_launcher_after_start=True,
+        cfg=dict(DEFAULTS,**TASK_PREFERENCES,theme='dark',mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
+                 close_launcher_after_start=True,background_mute=False,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
@@ -157,6 +160,9 @@ class Panel(Shell):
         normalize_story_settings(cfg)
         launcher_ui.load_preferences(self,cfg,legacy)
         dashboard.setup(self,cfg)
+        self.suite.plans.bind_preferences(cfg)
+        self.suite.audio.silent.setChecked(cfg['background_mute'])
+        self.suite.audio.silent.checkedChanged.connect(self.save_background_mute)
         from window_panel import WindowPanel,configure
         configure(self,cfg)
         self.window_panel=WindowPanel(self,LOGS)
@@ -226,7 +232,8 @@ class Panel(Shell):
 
     def refresh_window(self):
         h=locate()
-        self.suite.tick(h)
+        # Validation loads the real preferences but must never touch game audio.
+        if not self.config_check:self.suite.tick(h)
         if not h:
             state,color='未连接','#888b97'
         elif read_only(h):
@@ -280,6 +287,8 @@ class Panel(Shell):
         self.pic.setPixmap(QPixmap.fromImage(q).scaled(480,270,Qt.KeepAspectRatio,Qt.SmoothTransformation))
 
     def note(self,msg):
+        if PACKAGED and '防御后已重新按下普攻' in msg:
+            print(time.strftime('%Y-%m-%d %H:%M:%S'),msg,flush=True)
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
@@ -346,10 +355,17 @@ class Panel(Shell):
         self.refresh_power()
         self.save_config()
 
+    def save_background_mute(self,enabled):
+        # Rotation may have replaced task controls with another account's plan.
+        # Change only this preference, without reconfiguring the running worker.
+        if self._saved_config is not None:
+            self._write_config(dict(self._saved_config,background_mute=enabled))
+
     def save_config(self,*_):
-        if '--self-test' in sys.argv:return
+        if self.config_check:return
         if self.config_write_blocked or getattr(getattr(self,'suite',None),'temporary_plan',False):return
-        cfg=dict(self.worker.cfg,theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
+        cfg=dict(self.worker.cfg,**self.suite.plans.preferences(),theme=self.theme_selector.currentData(),check_updates=self.auto_update.isChecked(),
+                 background_mute=self.suite.audio.silent.isChecked(),
                  close_launcher_after_start=self.close_launcher_after_start.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
                  entry_record=self.entry_record.isChecked(),
@@ -376,8 +392,13 @@ class Panel(Shell):
             for key in self.tasks.spec:
                 if key in self.buttons:cfg[key]=self.buttons[key].isChecked()
         cfg['quest_fight']=self.buttons['quest_fight'].isChecked()
+        self._write_config(cfg)
+
+    def _write_config(self,cfg):
+        if self.config_check or self.config_write_blocked:return
         try:
             _atomic_write_text(self.cfgpath,json.dumps(cfg,indent=2))
+            self._saved_config=cfg
         except OSError as exc:
             self.config_write_blocked=True
             self.config_warning=f'配置保存失败（{exc}）；本次设置不会覆盖原文件。'
@@ -685,6 +706,7 @@ class Panel(Shell):
             if PACKAGED and text.startswith(('桌边服务','选牌复核','识别复核','印章复核','回合 ')):
                 print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
             self.vine_status.setText(text)
+            self.goal.setText('红藤秘弈 · '+text[:60])
         self.cafe_log.insertItem(0,time.strftime("%H:%M:%S")+"    "+text)
         if self.cafe_log.count()>80:self.cafe_log.takeItem(80)
         self.status.setText(("红藤 · " if getattr(self,'vine_active',False) else "工坊 · ")+text[:42])
@@ -846,6 +868,21 @@ def run_managed(app,win,request):
     # A manager run owns exactly one dispatch. No launcher setup, scheduled
     # jobs or update dialogs may hold the process open after the task ends.
     win.managed_task=True
+    order=win.suite.j.order if request.task=='queue' else [request.task]
+    background=win.buttons['background'].isChecked()
+    command_log(f'{VERSION} · 配置 {win.cfgpath} · {" → ".join(order)} · 后台{"开启" if background else "关闭"}')
+    if 'hotel' in order:
+        choices=win.hotel_choices
+        target=(choices['hotel_level'].currentText()+' '+choices['hotel_difficulty'].currentText()
+                if choices['hotel_level'].currentData() else '未指定关卡，仅接手当前旅馆')
+        command_log('旅馆 · '+target+' · 体力预算 '+str(request.budget))
+        command_log('战斗设置 · '+('沿用游戏当前设置' if win.buttons['assume_combat'].isChecked()
+                             else '需在大世界核对简化模式和战斗辅助'))
+    if request.check_config:
+        problem=win.suite.command_problem(request)
+        command_log('配置检查失败 · '+problem if problem else '配置检查通过，未启动任务')
+        win.close()
+        return int(bool(problem))
     win.daily.progress.connect(command_log)
     win.daily.finished.connect(command_log)
     win.worker.objective.connect(command_log)
@@ -889,7 +926,11 @@ def run_managed(app,win,request):
         if request.resolution:command_log('管家分辨率提示 '+request.resolution+' · 按游戏实际窗口识别')
         try:
             handle=locate()
-            if handle and read_only(handle):
+            if handle and w.IsIconic(handle):
+                win.suite.command_result='游戏已最小化，请还原游戏窗口，可以保持在后台'
+            elif handle and request.headless and not background and w.GetForegroundWindow()!=handle:
+                win.suite.command_result='游戏不在前台，请在「窗口采集」开启后台运行或将游戏切回前台'
+            elif handle and read_only(handle):
                 win.suite.command_result='游戏权限较高，仅能识别。请以与游戏相同的权限运行 OK-SP'
             else:win.suite.command(request)
         except Exception:

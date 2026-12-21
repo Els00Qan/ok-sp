@@ -7,7 +7,7 @@ import numpy as np
 from affairs import gray720, interaction_key
 
 from combat import active
-from daily_vision import has
+from daily_vision import has,world_key
 from simple_combat import menu_gear, page
 from vision import locate, named_target
 from vine_vision import BANK, match
@@ -46,6 +46,9 @@ def travel_target(g,reader=None):
 
 def world(g):
     if active(g):return False
+    # After leaving the hotel the shortcut bar folds over bright scenery.
+    # Require the same three world keycaps as daily navigation in that case.
+    if all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h')) and not page(g):return True
     if not has(g,'mini_h',.70):return False
     if not (has(g,'mini_tab',.70) or match(g,'venue',.85)):return False
     return page(g)=='world' or has(g,'mini_alt',.70)

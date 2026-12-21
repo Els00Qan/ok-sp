@@ -11,6 +11,72 @@ from worker import Worker
 
 
 class WorkerPressed(unittest.TestCase):
+    def test_resume_is_reported_only_when_attack_actually_restarts(self):
+        from test_defense import hud
+        for bg in (False,True):
+            worker=Worker()
+            worker.configure(dict(DEFAULTS,auto_combat=True,assume_combat=True,background=True),True)
+            def wait(_):
+                clock.return_value=1+capture.call_count*.1
+                return capture.call_count>=5
+            def update(*args,reaction=False,**kwargs):
+                if reaction:
+                    worker.attack.held=worker.attack.posted=None
+                    return False
+                if capture.call_count==1:
+                    if bg:worker.attack.posted=(1,2,3)
+                    else:worker.attack.held=(1,2)
+                return capture.call_count!=3
+            with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
+                  patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+                  patch('worker.read_only',return_value=False),patch('worker.CLOCK') as clock,
+                  patch('worker.perform',return_value=True),patch('worker.background_input',return_value=True),
+                  patch.object(worker.attack,'update',side_effect=update),
+                  patch.object(worker.attack,'release'),patch.object(worker.exit,'wait',side_effect=wait)):
+                win.GetForegroundWindow.return_value=2 if bg else 1
+                win.IsWindow.return_value=True
+                win.IsIconic.return_value=False
+                capture=cam.return_value.grab
+                capture.side_effect=[hud(),hud('guard','guard'),hud(),hud(),hud()]
+                worker.loop()
+            resumed=[r for r in worker.journal.snapshot() if r['kind']=='attack_resumed']
+            self.assertEqual([(r['after'],r['background'],r['elapsed_ms']) for r in resumed],[('guard',bg,200)])
+
+    def test_background_continuous_defense_is_bounded_and_traced(self):
+        from test_defense import hud
+        from replay import to_jsonl
+        for move in ('guard','dodge'):
+            worker=Worker()
+            worker.configure(dict(DEFAULTS,auto_combat=True,assume_combat=True,background=True),True)
+            def wait(_):
+                if capture.call_count>=14:return True
+                clock.return_value=1+capture.call_count*.05
+                return False
+            def grab(_):
+                frame=hud(move,move)
+                frame[190:420,400:850]=capture.call_count*10
+                clock.return_value+=.008
+                return frame
+            with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
+                  patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+                  patch('worker.read_only',return_value=False),patch('worker.CLOCK') as clock,
+                  patch('worker.perform') as front,patch('worker.background_input',return_value=True) as back,
+                  patch.object(worker.attack,'update',return_value=False) as attack,
+                  patch.object(worker.exit,'wait',side_effect=wait)):
+                win.GetForegroundWindow.return_value=2
+                win.IsWindow.return_value=True
+                win.IsIconic.return_value=False
+                capture=cam.return_value.grab
+                capture.side_effect=grab
+                worker.loop()
+            self.assertEqual([c.args[1] for c in back.call_args_list],[move,move])
+            self.assertEqual(sum(c.kwargs['reaction'] for c in attack.call_args_list),2)
+            front.assert_not_called()
+            traces=[r for r in worker.journal.snapshot() if r['kind']=='defense']
+            self.assertEqual([r['decision'] for r in traces if r['decision']!='latched'],['first','repeat'])
+            self.assertTrue(all(r['capture_ms']==8 and r['candidate']==move for r in traces))
+            self.assertIn('processing_ms',to_jsonl(traces))
+
     def test_door_refresh_ignores_idle_avatar_but_not_changed_objective_or_camera(self):
         import worker
         im=np.zeros((720,1280,3),np.uint8)
@@ -96,6 +162,41 @@ class WorkerPressed(unittest.TestCase):
         front.assert_not_called()
         win.SetForegroundWindow.assert_not_called()
 
+    def test_slow_card_ocr_must_recheck_selection_before_dispatch(self):
+        from test_hotel_route import draw,put
+        from screen import StaleFrame
+        worker=Worker()
+        worker.configure(dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
+                              hotel_claim=False,assume_combat=True,background=True),True)
+        gray=draw('one','two','three')
+        frame=np.repeat(gray[:,:,None],3,axis=2)
+        put(gray,'ok')
+        gray[647:669,1067:1105]=225
+        picked=np.repeat(gray[:,:,None],3,axis=2)
+        def observe(hotel,*args):
+            hotel.stage='cards'
+            hotel.route.pending='card_pick'
+            clock.return_value+=.45
+            return Seen('希尔伯特旅馆 · 按 2 选卡','hotel_card',(1280,444))
+        with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
+              patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+              patch('worker.read_only',return_value=False),patch('worker.CLOCK',return_value=1.) as clock,
+              patch('worker.Guard.observe',return_value=None),patch('worker.Hotel.observe',observe),
+              patch('worker.Hotel.record') as record,patch('worker.perform') as front,
+              patch('worker.background_input',return_value=True) as back,
+              patch.object(worker.exit,'wait',side_effect=lambda _:back.called or capture.call_count>=6)):
+            win.GetForegroundWindow.return_value=2
+            win.IsWindow.return_value=True
+            win.IsIconic.return_value=False
+            capture=cam.return_value.grab
+            capture.side_effect=[frame,StaleFrame(),frame,picked,frame,frame]
+            worker.loop()
+        self.assertEqual(capture.call_count,6)
+        record.assert_called_once()
+        back.assert_called_once()
+        self.assertEqual(back.call_args.args[1],'hotel_card')
+        front.assert_not_called()
+
     def test_hotel_door_timeout_is_logged_and_fresh_frame_walks_in_background(self):
         worker=Worker()
         worker.configure(dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
@@ -149,8 +250,12 @@ class WorkerPressed(unittest.TestCase):
               patch('worker.Guard.observe',return_value=None),
               patch('worker.perform',side_effect=perform) as send,
               patch('worker.Gate.record') as record,
-              patch.object(w.exit,'wait',side_effect=lambda _:sent.is_set())):
+              patch.object(w.exit,'wait',side_effect=lambda _:sent.is_set() or cam.return_value.grab.call_count>8)):
             win.GetForegroundWindow.return_value=1
+            win.GetCursorInfo.return_value=(1,3,(320,200))
+            win.WindowFromPoint.return_value=1
+            win.ScreenToClient.return_value=(320,200)
+            win.GetClientRect.return_value=(0,0,1280,720)
             win.IsWindow.return_value=True
             win.IsIconic.return_value=False
             cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
