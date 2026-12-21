@@ -5,7 +5,7 @@ from dataclasses import replace
 from training_batch import TrainingProgress
 from silver_match import ITEMS, TARGETS
 import cv2
-from actions import BasicAttack, down, perform, background_input, background_combat
+from actions import BasicAttack, InputAttempt, down, perform, background_input, background_combat
 from combat import Guard, active, combat_frame_limit, defense_strip
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
@@ -565,13 +565,25 @@ class Route:
             return s if s in names else None
         return self.stable(check,'未识别到预期页面，已停止操作',timeout)
 
-    def send(self,move,point=(),delay=.56,*,hotel_button=None):
+    def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
         bg=w.GetForegroundWindow()!=self.h
         if bg and not self.plan.background:
             raise RuntimeError('仅前台输入 · 游戏已切至后台，已取消本次操作')
         cfg=dict(prepare_combat=True,daily_nav=True,weekly_nav=self.plan.group=='重案回顾',background=bg,
                  cursor_sync=self.plan.cursor_sync,allow_covered_input=self.plan.background)
+        # Only non-payment navigation can renew a decision after the cursor was busy.
+        if nav_check:
+            shape,epoch=self.shape,self.epoch
+            attempt=InputAttempt()
+            cfg.update(attempt=attempt,mouse_guard=self.plan.mouse_guard)
+            def refresh_nav(force=False):
+                if not self.valid() or self.shape!=shape or self.epoch!=epoch:return False
+                if not force and clock()-self.stamp<1.1:return True
+                fresh=nav_check(self.frame())
+                return (self.shape==shape and self.epoch==epoch and clock()-self.stamp<1.1
+                        and bool(fresh) and len(fresh)==len(point)
+                        and all(abs(a-b)<=5 for a,b in zip(fresh,point)))
         if bg and move=='click' and hotel_button is not None:
             shape=self.shape
             def same_button():
@@ -590,16 +602,29 @@ class Route:
         if bg and move=='click' and not cfg.get('weekly_confirm') and hotel_button is None:
             # A short inactive-window press can be silently ignored by UMG.
             # Recheck the age of the decision after waiting for an idle cursor.
-            cfg.update(daily_button=True,stay_click=True,refresh=lambda:clock()-self.stamp<1.1)
+            cfg.update(daily_button=True,stay_click=True,
+                       refresh=refresh_nav if nav_check else lambda:clock()-self.stamp<1.1)
         dispatch=background_input if bg else perform
-        if clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
+        if nav_check:
+            action='滚动副本列表' if move=='scroll_down' else '再来一次' if point==(810,660) else f'副本列表点击 {point}'
+            for retry in range(2):
+                if not refresh_nav(force=bool(retry)):
+                    raise RuntimeError(f'历练 · {action} · 未能复核原目标，已取消输入')
+                if dispatch(self.h,move,seen,cfg,self.valid,self.shape):break
+                if retry or attempt.pressed or attempt.switched or attempt.cursor_wait_timeout or not self.valid():
+                    reason=('前后台切换' if attempt.switched else '鼠标等待超时' if attempt.cursor_wait_timeout
+                            else '按下后窗口状态变化' if attempt.pressed else '窗口或输入不可用')
+                    raise RuntimeError(f'历练 · {action} · {reason}')
+                self.note(f'历练 · {action}未发出，重新核对当前页面')
+                self.wait(.2)
+        elif clock()-self.stamp>1.1 or not dispatch(self.h,move,seen,cfg,self.valid,self.shape):
             if move in ('turn_left','turn_right','walk','near','left','right','back'):
                 raise MovementBlocked('移动未完成，请检查游戏窗口和手动按键')
             raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
 
-    def click(self,x,y):
-        self.send('click',(x,y))
+    def click(self,x,y,*,nav_check=None):
+        self.send('click',(x,y),nav_check=nav_check)
 
     def home(self):
         def read(img):
@@ -944,15 +969,17 @@ class Route:
             self.home()
             return False
         self.note(f'历练 · 当前 {available} 点，本副本最多再消耗 {self.book.left} 点')
-        if pt:self.click(*pt)
+        def category_point(img):
+            if dv.scene(img)=='training':return dv.category(self.reader,img,plan.group)
+        if pt:self.click(*pt,nav_check=category_point)
         for index in range(6):
             def read_card(img):
                 if dv.scene(img)=='training':return dv.destination(self.reader,img,plan.name) or ()
             target=self.stable(read_card,'副本列表未稳定')
             if target:break
             if index==5:raise RuntimeError(f'没有找到可前往的「{plan.name}」，请检查解锁状态')
-            self.send('scroll_down',(935,411))
-        self.click(*target)
+            self.send('scroll_down',(935,411),nav_check=lambda img:(935,411) if read_card(img)==() else None)
+        self.click(*target,nav_check=read_card)
         evidence={}
         def destination(img):
             # 重案回顾 can open the tier selector directly, without a map.
@@ -1191,7 +1218,6 @@ class Route:
                         self.note('历练 · 已向后台游戏窗口发送普攻长按')
                     if reacting and clock()-self.stamp<limit:
                         dispatch=background_input if bg else perform
-                        from actions import InputAttempt
                         attempt=InputAttempt()
                         age_ms=round((clock()-self.stamp)*1000)
                         sent=dispatch(self.h,move,Seen(status,move,point),dict(cfg,holding_attack=False,attempt=attempt),valid,self.shape)
@@ -1296,9 +1322,8 @@ class Route:
                 # The printed cost is more reliable than a false x2 badge.
                 if result and result[0]==self.book.pending:
                     result=(self.plan.unit,self.book.pending//self.plan.unit)
-            # A resumed fight may be a different dungeon. Settle once, then
-            # select the configured target rather than blindly repeating it.
-            again=self.book.settle(result,amounts=amounts,verified=verified) and not resumed
+            # Only a matching, verified normal dungeon can repeat on takeover.
+            again=self.book.settle(result,amounts=amounts,verified=verified) and (not resumed or (known and not single))
         if training:
             if not verified:
                 self.note('培养目标 · 接手副本名称不明，仅计入总消耗，不抵扣指定材料缺口')
@@ -1321,7 +1346,24 @@ class Route:
                 self.leave_detail()
                 self.at_detail=False
             return again
-        self.click(810 if again else 470,660)
+        if again:
+            self.note(f'历练 · 预算剩余 {self.book.left} 点，选择「再来一次」')
+            def retry_point(img):
+                bill=dv.receipt(self.reader,img)
+                if bill and (bill==result or bill[0]==amount):return (810,660)
+            self.click(810,660,nav_check=retry_point)
+            # Delivery is not proof that the game consumed the button release.
+            # Retry only on two fresh matching receipts, never on the claim page.
+            def still_on_result():
+                if not retry_point(self.frame()):return False
+                self.wait(.45)
+                return bool(retry_point(self.frame()))
+            if still_on_result():
+                self.note('历练 · 仍在同一结算页，补点一次「再来一次」')
+                self.click(810,660,nav_check=retry_point)
+                if still_on_result():
+                    raise RuntimeError('历练 · 「再来一次」未生效，本局已记账，将重新核对副本')
+        else:self.click(470,660)
         return again
 
     def takeover(self,stage):
@@ -1371,7 +1413,7 @@ class Route:
                     with self.book.timing():
                         if self.enter(verified) is not False:
                             self.battle()
-                            self.payout(resumed=True,known=True)
+                            while self.payout(resumed=True,known=True):self.battle()
                         self.page('world',timeout=60)
                     self.at_detail=False
                     return 'world',False

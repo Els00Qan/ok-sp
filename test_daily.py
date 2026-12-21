@@ -318,6 +318,98 @@ class DailyTakeover(unittest.TestCase):
         r.home.assert_called_once()
         r.gifts.assert_called_once()
 
+    def test_verified_detail_repeats_two_double_claims_without_reselect(self):
+        for pages,retries in (([None],1),([(60,2),None],1),([(60,2),(60,2),None],2)):
+            with self.subTest(pages=pages):
+                r=self.route(group='手法积累',name='凶手的执意',budget=120,rewards=False)
+                r.page.side_effect=['detail','world']
+                r.frame=Mock()
+                r.wait=Mock()
+                r.stable.side_effect=[(r.plan.name,2,30,221),Bill(221,30,2,2),(60,2),
+                                      Bill(161,30,2,2),(60,2)]
+                with patch('daily.dv.receipt',side_effect=pages):
+                    r.execute()
+                self.assertEqual((r.book.confirmed,r.book.remaining,r.book.pending),(120,101,0))
+                self.assertEqual(r.battle.call_count,2)
+                self.assertEqual(sum(c.args==(810,660) for c in r.click.call_args_list),retries)
+                self.assertEqual(sum(c.args==(754,510) for c in r.click.call_args_list),2)
+                r.select.assert_not_called()
+
+    def test_failed_retry_button_keeps_debit_and_recovers_through_list(self):
+        r=self.route(group='手法积累',name='凶手的执意',budget=120,rewards=False)
+        r.frame=Mock()
+        r.wait=Mock()
+        r.stable.side_effect=[Bill(221,30,2,2),(60,2)]
+        with patch('daily.dv.receipt',return_value=(60,2)),self.assertRaisesRegex(RuntimeError,'再来一次'):
+            r.payout()
+        self.assertEqual([c.args for c in r.click.call_args_list],[(754,510),(810,660),(810,660)])
+        self.assertEqual((r.book.confirmed,r.book.left,r.book.pending),(60,60,0))
+        r.page.side_effect=['result','world','world']
+        r.select.return_value=True
+        r.stable.side_effect=[(60,2),Bill(161,30,2,2),(60,2)]
+        r.execute()
+        self.assertEqual((r.book.confirmed,r.book.remaining),(120,101))
+        self.assertEqual(sum(c.args==(754,510) for c in r.click.call_args_list),2)
+
+    def test_delayed_background_click_refreshes_only_the_same_target(self):
+        for fresh in ((302,401),(360,400),None):
+            r=self.route(budget=120)
+            r.h=1
+            r.epoch=r.stamp=0
+            r.shape=(720,1280)
+            r.valid=Mock(return_value=True)
+            r.wait=Mock()
+            now=[.95]
+            def frame():
+                r.stamp=now[0]
+                return 'fresh'
+            r.frame=Mock(side_effect=frame)
+            clicks=[]
+            def dispatch(h,move,seen,cfg,*args):
+                now[0]+=.18
+                if not cfg['refresh']():return False
+                clicks.append(seen.point)
+                return True
+            with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.clock',side_effect=lambda:now[0]), \
+                 patch('daily.background_input',side_effect=dispatch):
+                if fresh==(302,401):
+                    Route.send(r,'click',(300,400),nav_check=lambda img:fresh)
+                    self.assertEqual(clicks,[(600,800)])
+                else:
+                    with self.assertRaisesRegex(RuntimeError,'未能复核原目标'):
+                        Route.send(r,'click',(300,400),nav_check=lambda img:fresh)
+                    self.assertEqual(clicks,[])
+
+    def test_training_navigation_rechecks_after_wait_and_never_replays_a_press(self):
+        for target,pressed,success in (((302,401),False,True),((309,400),False,False),
+                                       (None,False,False),((300,400),True,False)):
+            r=self.route(budget=120)
+            r.h=1
+            r.epoch=r.stamp=0
+            r.shape=(720,1280)
+            r.valid=Mock(return_value=True)
+            r.wait=Mock()
+            now=[0.]
+            def frame():
+                r.stamp=now[0]
+                return 'new'
+            r.frame=Mock(side_effect=frame)
+            def dispatch(h,move,seen,cfg,*args):
+                self.assertTrue(cfg['mouse_guard'])
+                if not now[0]:
+                    now[0]=2.
+                    cfg['attempt'].pressed=pressed
+                    return False
+                return cfg['refresh']()
+            with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.clock',side_effect=lambda:now[0]), \
+                    patch('daily.background_input',side_effect=dispatch) as bg:
+                check=Mock(return_value=target)
+                if success:Route.send(r,'click',(300,400),nav_check=check)
+                else:
+                    with self.assertRaises(RuntimeError):Route.send(r,'click',(300,400),nav_check=check)
+                self.assertEqual(bg.call_count,2 if success else 1)
+                self.assertEqual(check.call_count,0 if pressed else 1)
+
     def test_resumed_detail_checks_name_before_entering(self):
         r=self.route(budget=60)
         r.page.side_effect=['detail','world']

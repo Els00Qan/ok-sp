@@ -32,6 +32,9 @@ class Materials(TestCase):
                      'stages','setup','attack','cam','reader','leave_weekly_trial'):
             setattr(r,name,Mock())
         r.page.return_value='world'
+        # Successful retry leaves the result screen immediately.
+        import numpy as np
+        r.frame=Mock(return_value=np.zeros((720,1280,3),np.uint8))
         def select():
             if self.sequence:
                 self.assertFalse(r.at_detail)
@@ -112,7 +115,7 @@ class Materials(TestCase):
         self.assertEqual(r.estate.call_count,1)
         self.assertEqual(r.gifts.call_count,1)
         self.assertEqual(r.page.call_args_list.count(call('world',timeout=60)),3)
-        self.assertEqual(r.click.call_args_list.count(call(810,660)),1)
+        self.assertEqual(sum(c.args==(810,660) for c in r.click.call_args_list),1)
         saved=self.save(r)
         self.assertEqual([g.remaining for g in saved.goals],[5, 1, 8])
         self.assertEqual(saved.goals[0].actual,6)
