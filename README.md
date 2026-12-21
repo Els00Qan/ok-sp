@@ -27,7 +27,7 @@ OK-SP 是玩家独立维护的第三方自动化工具，与《白银之城》�
 
 [项目主页](https://ok-script.com/ok-sp/)　·　[查看已发布版本](https://github.com/Els00Qan/ok-sp/releases)　·　[使用说明](使用说明.md)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
-## v0.2.14 标准版
+## v0.2.15 标准版
 
 [下载最新正式版](https://github.com/Els00Qan/ok-sp/releases/latest) · [迁移设置](使用说明.md#助手更新)
 
