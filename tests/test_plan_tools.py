@@ -76,6 +76,17 @@ class PlanUI(TestCase):
     setUpClass=classmethod(test_task_plan.Dispatch.setUpClass.__func__)
     setUp=test_task_plan.Dispatch.setUp
 
+    def test_optional_helpers_and_legacy_plans(self):
+        tools=self.q.plans
+        self.p.cafe_quick_finish.setChecked(True)
+        self.p.buttons['hotel_grapple'].setChecked(True)
+        plan=tools.snapshot()
+        for key in ('hotel_grapple','cafe_quick_finish'):
+            self.assertTrue(plan['widgets'].pop(key))
+        checked=tools.check(plan)
+        for key in ('hotel_grapple','cafe_quick_finish'):
+            self.assertIs(checked['widgets'][key],False)
+
     def test_share_and_load_with_explicit_claim_policy(self):
         from patrol import write_route
         p,q=self.p,self.q

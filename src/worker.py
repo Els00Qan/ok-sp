@@ -5,11 +5,11 @@ from viewport import Viewport, task_frame
 from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip
 from daily_vision import navigation, weekly_complete
 from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
-from hotel_route import same_card_view
+from hotel_route import same_card_view,grapple_prompt
 from hotel_resume import PAUSE_LABEL
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
-from actions import Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
+from actions import down,Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat
 from simple_combat import Setup, verified_this_run, remember_verified
 from replay import Journal
 import threading
@@ -57,6 +57,12 @@ HOTEL_ACTION_TTL=.4
 DOOR_RECHECK_TTL=.8
 SETUP_WAIT=35.
 SETUP_WAIT_MESSAGE='未能识别简化模式设置页，已暂停 · 请停在大世界、菜单或战斗设置页后重试'
+
+
+def same_grapple_view(current,target,point,reader):
+    if reader is None or not target or not point:return False
+    hook=grapple_prompt(current,cv2.cvtColor(current,cv2.COLOR_BGR2GRAY),target,reader)
+    return bool(hook and all(abs(a*2-b)<=24 for a,b in zip(hook,point)))
 
 
 def same_door_view(previous,current,reader=None):
@@ -325,7 +331,7 @@ class Worker(QObject):
                         if not h:
                             self.combat_focus(True)
                             cam.close()
-                            self.status.emit('未找到游戏，请启动或还原白银之城')
+                            self.status.emit('未找到游戏，请启动或还原白银之城，详情见「诊断」')
                             self.exit.wait(.45)
                             continue
                     observing=read_only(h)
@@ -794,6 +800,17 @@ class Worker(QObject):
                         elif not refresh_entry():continue
                     if stay is not None:
                         cfg=dict(cfg,stay_click=True)
+                    if hotel_on and move=='F' and hotel.route.pending=='grapple':
+                        # Never reuse a hook that has disappeared or changed to an NPC prompt.
+                        if not (cfg.get('hotel_grapple') and cfg.get('hotel_start') and cfg.get('hotel_route')
+                                and hotel.stage=='doors' and allowed()):continue
+                        current=cam.grab(h)
+                        if (Viewport.detect(current)!=layout or
+                                not same_grapple_view(task_frame(layout.frame(current)),hotel.route.door_hint,seen.point,vision)
+                                or CLOCK()-stamp>=HOTEL_ACTION_TTL or not allowed()
+                                or any(down(k) for k in (1,2,4,5,6,ord('F')))):
+                            self.event.emit('旅馆 · 钩索提示或输入状态变化，改为步行')
+                            continue
                     debit=False
                     if ledger is not None and move=='click':
                         if not allowed():continue

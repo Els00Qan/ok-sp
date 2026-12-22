@@ -19,6 +19,7 @@ CAPTIONS.update({'战斗':'normal','精英战斗':'hard','战斗困难':'hard'})
 # Route waits have no outer deadline. Turn a long wait into a manual prompt
 # instead of polling silently forever.
 WAIT_TIMEOUT=3.
+UNCOVER_LIMIT=3
 
 # Count confirmed attempts across consecutive selection and upgrade pages.
 # Hotel.observe revalidates the page before every click and confirmation.
@@ -123,6 +124,24 @@ def battle_caption(g,x,y,size):
         else:continue
         if not best or q>best[0]:best=q,kind
     if best:return best[1]
+
+
+def covered_battle_label(g,event_y):
+    """A visible 战 beside the avatar is a cue to sidestep, never to enter."""
+    # On a renewed double-door floor the event crest fixes the caption row.
+    # The hat can hide the sword and all of 斗. Reject a complete caption so
+    # the normal door/OCR checks still decide which door to approach.
+    strip=g[event_y+5:event_y+40,320:535]
+    for patch in CAPTION_PATCHES:
+        h,w=patch.shape
+        half=w//2
+        _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(strip,patch[:,:half],cv2.TM_CCOEFF_NORMED))
+        if q<.80 or u+w>strip.shape[1]:continue
+        label=strip[v:v+h,u:u+w]
+        if np.count_nonzero(label[:,:half]>145)<15 or np.count_nonzero(label[:,half:]>145)>8:continue
+        if cv2.matchTemplate(label,patch,cv2.TM_CCOEFF_NORMED)[0,0]>.55:
+            return True
+    return False
 
 
 def marker_hits(roi,templates):
@@ -461,8 +480,40 @@ def supply_door(g,roi,x0=15,y0=0):
             return 'supply',x,y
 
 
+def healing_prompt(img,reader):
+    return reader is not None and any(
+        text=='恢复生命值' and 690<=cx<=810 and abs(cy-376)<=18
+        for text,cx,cy in reader.words(img,640,340,862,411,.73,1.6))
+
+
+def grapple_prompt(img,g,target,reader=None):
+    """A lit hook has a violet diamond and a separate F 钩索 keycap above it."""
+    from hotel import score
+    if interaction_label()!='F' or score(g,'key')>.60:return None
+    _,dx,dy=target
+    if not 146<=dy<=340:return None
+    # The anchor is over a single door or between two doors. The inactive
+    # ring is also purple, but has neither the four white chevrons nor a key.
+    x0,x1=max(310,dx-410),min(970,dx+410)
+    y0,y1=max(45,dy-138),dy+54
+    patch=T['grapple_target']
+    _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(g[y0:y1,x0:x1],patch,cv2.TM_CCOEFF_NORMED))
+    if q<.76:return None
+    x,y=x0+u+16,y0+v+16
+    hsv=cv2.cvtColor(img[y-16:y+17,x-16:x+17],cv2.COLOR_BGR2HSV)
+    if cv2.countNonZero(cv2.inRange(hsv,(117,55,95),(161,255,255)))<120:return None
+    header=g[y-49:y-25,x-24:x+26]
+    key=T['grapple_key']
+    _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(header,key,cv2.TM_CCOEFF_NORMED))
+    if q<.65:return None
+    glyph=header[v+1:v+14,u+1:u+14]
+    if cv2.minMaxLoc(cv2.matchTemplate(glyph,key[2:13,2:13],cv2.TM_CCOEFF_NORMED))[1]<.66:return None
+    if interaction_badge(img,reader) or healing_prompt(img,reader):return None
+    return x,y
+
+
 def doorway(img,g,reader=None,*,hint=None,focus=''):
-    # The purple grapple prompt can sit right on top of a door. Never use F here.
+    # A purple grapple prompt alone is never evidence of a door.
     options=[]
     # After an elite fight the camera can pitch up and put both swords
     # below the usual search area, beside the optional lodging chest.
@@ -909,6 +960,8 @@ class Route:
     def __init__(self,build=None):
         self.build=build or HotelBuild()
         self.background=False
+        self.grapple_enabled=False
+        self.grapple_floors=set()
         self.vendor=False
         self.card=self.card_stage=''
         self.now=0.
@@ -927,6 +980,11 @@ class Route:
 
     def interrupt(self):
         self.build.interrupt()
+        self.grapple_check=None
+        self.grapple_settle=0.
+        self.grapple_shifts=0
+        self.grapple_side=''
+        self.uncover_anchor=None
         self.card_action=''
         self.choice=None
         self.last=None
@@ -944,6 +1002,10 @@ class Route:
 
     def reset_door(self):
         self.floor=None
+        self.grapple_check=None
+        self.grapple_settle=0.
+        self.grapple_shifts=0
+        self.grapple_side=''
         self.observed_marker=False
         self.best_y={}
         self.walk_at=None
@@ -964,6 +1026,9 @@ class Route:
         self.walks=0
         self.threshold_turns=0
         self.sidesteps=0
+        self.backed_from_table=False
+        self.uncover_steps=0
+        self.uncover_anchor=None
         self.stale_turns=self.align_steps=0
         self.leaf_steps=0
         self.cross_steps=0
@@ -1153,10 +1218,34 @@ class Route:
             if centre is not None and 160<centre<890:
                 return self.align_threshold(centre)
         raw=self.find_door(img,g,now,reader)
-        target=combat_target(raw,img,g,reader,floor)
+        # Do not yaw back to the same occluded view after a rightward scan.
+        # Require two fresh observations of the paired doors before moving
+        # sideways. No old bearing or partial label may authorize W or F.
+        covered=shifted=lost_left=False
+        if raw and raw[0]=='event' and raw[1]>650 and self.focus_kind in ('','normal'):
+            if 190<raw[2]<350 and not self.approaching and not self.inside_shop:
+                covered=covered_battle_label(g,raw[2])
+            if self.focus_kind=='normal' and self.after:
+                (x,y),move=self.after
+                lost_left=move in ('left','turn_left') and x<550 and y>190 and abs(raw[2]-y)<18
+            # While the avatar completely hides the label, a short left
+            # step must move the right-hand crest right on the same row.
+            if self.uncover_anchor:
+                x,y,when=self.uncover_anchor
+                shifted=0<=now-when<2.5 and 6<raw[1]-x<=120 and abs(raw[2]-y)<18
+        else:
+            self.uncover_anchor=None
+        target=None if covered and self.uncover_steps<UNCOVER_LIMIT else combat_target(raw,img,g,reader,floor)
+        if not target and (covered or shifted or lost_left):
+            self.cross_until=0.
+            self.door_hint=None
+            if self.uncover_steps>=UNCOVER_LIMIT:
+                return self.wait('战斗门仍被遮挡，等待门标露出')
+            return self.propose('uncover','侧移复核遮挡的战斗门',raw[1:],'left')
         if raw and not target:
             self.cross_until=0.
             geometry=False
+        previous_target=self.door_hint
         self.door_hint=target
         if self.vendor:self.inside_shop=True
         if raw and raw[0]=='supply':
@@ -1195,17 +1284,19 @@ class Route:
                 return self.align_threshold(centre)
         if not target or self.focus_kind and target[0]!=self.focus_kind:
             self.corrections=[]
+            # Reorient once after landing between two doors. Only a fresh
+            # sighting of the chosen door can authorize a forward step.
+            if (self.grapple_side and now-self.until<1.5 and self.grapple_enabled
+                    and not self.inside_shop and not self.vendor and self.focus_kind):
+                side=self.grapple_side
+                if self.background:
+                    return self.propose('grapple_shift','钩索落地，侧移寻找'+DOORS[self.focus_kind]+'门',
+                                        (440 if side=='left' else 840,200),side)
+                return self.propose('grapple_turn','钩索落地，寻找'+DOORS[self.focus_kind]+'门',
+                                    (440 if side=='left' else 840,200),'turn_'+side)
             if not target and now<self.cross_until:
                 return self.propose('cross','穿过已对准的房门',(640,80),'walk')
             if self.focus_kind:
-                # A left-hand sword can pass behind the avatar while
-                # strafing. One more lateral step clears the sight line.
-                # Never advance without a fresh crest or threshold.
-                if (self.background and self.focus_kind=='normal' and self.after
-                        and self.after[1] in ('left','turn_left') and self.after[0][0]<550
-                        and self.after[0][1]>190 and raw and raw[0]=='event'
-                        and raw[1]>650 and abs(raw[2]-self.after[0][1])<18):
-                    return self.propose('uncover','侧移复核遮挡的战斗门',(640,360),'left')
                 if self.lost_at is None:self.lost_at=now
                 if now-self.lost_at<1.4:
                     return self.wait('重新核对'+DOORS[self.focus_kind]+'门标')
@@ -1250,6 +1341,8 @@ class Route:
                         # oscillate or blindly walk. Keep scanning for a crest
                         # until DoorRecovery verifies the original room.
                         if self.reframes:
+                            if not self.backed_from_table and healing_prompt(img,reader):
+                                return self.propose('back_from_table','后退避开回血桌，重新找门',(640,360),'back')
                             self.last=None
                             return Seen(PREFIX+'后台镜头未转动，继续识别门标，超时后保留进度')
                         return self.propose('reframe','侧移寻找门标',(640,360),'left')
@@ -1258,6 +1351,32 @@ class Route:
             return self.wait('等待清晰的房门标记')
         self.lost_at=None
         kind,x,y=target
+        # The landing camera can slide another 300 px while both doors are
+        # already readable. Do not spend the no-progress budget on that slide.
+        if self.grapple_settle:
+            if now<self.grapple_settle and (
+                    not previous_target or previous_target[0]!=kind
+                    or abs(previous_target[1]-x)>9 or abs(previous_target[2]-y)>6):
+                self.last=None
+                return self.wait('等待钩索落地后门标稳定')
+            self.grapple_settle=0.
+            if self.background:self.stale_turns=2
+        self.grapple_side=''
+        if (self.grapple_enabled and floor not in self.grapple_floors and not self.vendor
+                and not self.inside_shop and not self.near_door and not self.recover_at):
+            hook=grapple_prompt(img,g,target,reader)
+            if hook:
+                side=('left' if x<hook[0] else 'right') if abs(x-hook[0])>=110 else ''
+                previous=self.grapple_check
+                self.grapple_check=(floor,kind,side,x,y,now)
+                if not (previous and previous[:3]==(floor,kind,side) and abs(previous[3]-x)<=40
+                        and abs(previous[4]-y)<=42 and 0<now-previous[5]<=1.5):
+                    self.last=None
+                result=self.propose('grapple','使用钩索靠近'+DOORS[kind]+'门',hook,'F')
+                # A failed or stale send may never call record(). Do not
+                # keep issuing F even if OCR briefly reports another floor.
+                if result.action:self.grapple_floors.add(floor)
+                return result
         if self.background and self.static_views>=2:
             self.stale_turns=2
         self.search_view=None
@@ -1270,6 +1389,11 @@ class Route:
             # Aim just right of the crest so the left leaf clears the player.
             aim=(520 if kind=='supply' else 508) if y<100 else 550
         error=abs(x-aim)
+        # A delayed strafe can finish after we already counted the last
+        # stationary frame. A newly aligned crest still needs two sightings.
+        if (self.stalls>=4 and not self.approaching and previous_target
+                and previous_target[0]==kind and abs(previous_target[1]-aim)>95 and error<=55):
+            self.stalls=0
         if self.after:
             old,action=self.after
             self.after=None
@@ -1292,11 +1416,15 @@ class Route:
         # table and the same exit before each bounded step to its right.
         if (self.background and self.approaching and self.walks>=2 and self.stalls>=2
                 and self.sidesteps<3 and kind in ('normal','hard','final')
-                and 135<=y and 0<=x-aim<=(95 if y>=185 else 85) and reader is not None
-                and any(text=='恢复生命值' and 690<=cx<=810 and abs(cy-376)<=18
-                        for text,cx,cy in reader.words(img,640,340,862,411,.73,1.6))):
+                and 135<=y and 0<=x-aim<=(95 if y>=185 else 85) and healing_prompt(img,reader)):
             return self.propose('sidestep_table_'+kind,'向右绕过回血桌',(x,y),'right')
         if self.stalls>=4:
+            # A table can block lateral alignment before the first walk.
+            # Back off once, never interact, and read the crest again.
+            if (self.background and not self.backed_from_table and self.stale_turns>=2
+                    and self.align_steps>=2 and kind in ('normal','hard','final')
+                    and y>=135 and error>95 and healing_prompt(img,reader)):
+                return self.propose('back_from_table','后退避开回血桌，重新对准'+label,(x,y),'back')
             # A merchant's table can block a straight path. Move sideways
             # only while two fresh frames still show the same centred door.
             if self.sidesteps<3 and self.approaching and error<=55 and y>=135:
@@ -1325,7 +1453,8 @@ class Route:
         if error>tolerance:
             # Some clients ignore posted mouse motion. Use the same two-frame
             # door check and a short A/D step, only while the marker is visible.
-            if self.stale_turns>=2 and 36<error<530 and self.align_steps<(14 if near else 10):
+            avoid_yaw=self.uncover_steps and kind=='normal' and x<aim and y>190 and not self.approaching
+            if (self.stale_turns>=2 or avoid_yaw) and 36<error<530 and self.align_steps<(14 if near else 10):
                 return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'left' if x<aim else 'right')
             return self.propose(kind,'对准'+label,(640+x-aim,y),'turn_left' if x<aim else 'turn_right')
         return self.propose(kind,'走向'+label,(x,y),'walk')
@@ -1378,7 +1507,9 @@ class Route:
         if self.in_menu or stage in ('approach','start','buy','shop','result'):
             self.reset_door()
         if stage!='doors':
+            self.grapple_side=''
             self.searching=False
+            self.uncover_anchor=None
             self.cross_until=self.recover_at=0.
             self.back_steps=0
         if not stage:
@@ -1459,6 +1590,7 @@ class Route:
         elif name=='recast':self.card='recast'
         else:
             self.steps+=1
+            self.uncover_anchor=None
             self.walk_at=now if move=='walk' else None
             if move=='walk' and name in DOORS:
                 self.approach_x=self.last[2][0] if self.last[2][1]<168 else None
@@ -1468,16 +1600,42 @@ class Route:
                     self.corrections.clear()
                 self.corrections=(self.corrections+[(now,side)])[-4:]
             else:self.corrections.clear()
-            if name=='realign':
+            if name=='grapple':
+                self.focus_kind,self.grapple_side=self.grapple_check[1:3]
+                self.grapple_check=None
+                self.after=self.door_hint=self.search_view=self.supply_view=None
+                self.approach_x=self.lost_at=None
+                self.reached_sill=False
+                self.stalls=self.stale_turns=self.static_views=self.walks=self.align_steps=0
+                self.grapple_settle=now+4.
+                self.approaching=False
+                self.cross_until=self.recover_at=0.
+            elif name=='grapple_shift':
+                self.grapple_shifts+=1
+                if self.grapple_shifts>=3:self.grapple_side=''
+                self.after=None
+                self.door_hint=None
+                self.stale_turns=2
+            elif name=='grapple_turn':
+                self.grapple_side=''
+            elif name=='realign':
                 self.realignments+=1
                 self.stale_turns=self.stalls=0
                 self.after=self.door_hint=None
                 self.cross_until=0.
             elif name=='uncover':
                 self.after=None
+                self.uncover_steps+=1
+                self.uncover_anchor=(*self.last[2],now)
+                self.lost_at=None
                 self.align_steps+=1
             elif name=='search':
                 self.searches+=1
+            elif name=='back_from_table':
+                self.backed_from_table=True
+                self.static_views=self.stalls=0
+                self.search_view=self.after=self.door_hint=None
+                self.cross_until=0.
             elif name=='reframe':
                 self.reframes+=1
                 # A strafe invalidates the previous scenery. Probe yaw again
@@ -1526,11 +1684,13 @@ class Route:
         elif name=='card_f':
             # F -> long wait for the page to finish before the next click.
             self.until=now+CARD_F_DELAY
+        elif name=='grapple':
+            self.until=now+2.35
         elif name=='reframe':
             self.until=now+.22
         elif move.startswith('turn_'):
             self.until=now+(.06 if name=='search' else .10)
-        elif self.background and move in ('left','right','back'):
+        elif name=='uncover' or self.background and move in ('left','right','back'):
             # Wait out the camera follow-through before measuring the next error.
             self.until=now+.46
         else:

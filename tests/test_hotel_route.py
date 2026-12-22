@@ -230,6 +230,133 @@ class TestRoute(unittest.TestCase):
             self.assertFalse(self.action(draw(),'doors'))
 
 
+class HotelGrapple(unittest.TestCase):
+    def setUp(self):
+        self.r=Route()
+        self.r.grapple_enabled=True
+        self.img=cv2.cvtColor(draw('floor5'),cv2.COLOR_GRAY2BGR)
+        self.img[155:171,620:662]=T['grapple_key'][:,:,None]
+        diamond=self.img[184:217,624:657]
+        diamond[:]=T['grapple_target'][:,:,None]
+        diamond[:]=cv2.add(diamond,(100,0,40,0))
+        self.door=patch('hotel_route.doorway',return_value=('normal',610,250))
+        self.find=self.door.start()
+        self.addCleanup(self.door.stop)
+
+    def see(self,t,stage='doors'):
+        g=cv2.cvtColor(self.img,cv2.COLOR_BGR2GRAY)
+        return self.r.observe(self.img,g,stage,t)
+
+    def test_dispatch_checks_live_hook_against_original_point(self):
+        from worker import same_grapple_view
+        from unittest.mock import Mock
+        target=self.find.return_value
+        reader=Mock()
+        reader.words.return_value=[]
+        self.assertTrue(same_grapple_view(self.img,target,(1280,400),reader))
+        self.assertFalse(same_grapple_view(self.img,None,(1280,400),reader))
+        self.assertFalse(same_grapple_view(self.img,target,(1190,400),reader))
+        self.assertFalse(same_grapple_view(self.img,target,(1280,400),None))
+        for overlap in ('F',632,375),('恢复生命值',744,376):
+            reader.words.return_value=[overlap]
+            self.assertFalse(same_grapple_view(self.img,target,(1280,400),reader))
+        reader.words.return_value=[]
+        self.img[155:171,620:662]=0
+        self.assertFalse(same_grapple_view(self.img,target,(1280,400),reader))
+
+    def test_grapple_requires_active_key_and_no_other_interaction(self):
+        from hotel import T as hud
+        from hotel_route import grapple_prompt
+        def detect(img):
+            return grapple_prompt(img,cv2.cvtColor(img,cv2.COLOR_BGR2GRAY),self.find.return_value)
+        self.assertEqual(detect(self.img),(640,200))
+        with patch('hotel_route.interaction_label',return_value='G'):
+            self.assertIsNone(detect(self.img))
+        for box in ((155,171,620,662),(184,217,624,657),(155,171,620,635)):
+            y,b,x,r=box
+            partial=self.img.copy()
+            partial[y:b,x:r]=0
+            self.assertIsNone(detect(partial))
+        x,y=hud['xy_key']
+        h,w=hud['key'].shape
+        self.img[y:y+h,x:x+w]=hud['key'][:,:,None]
+        self.assertIsNone(detect(self.img))
+
+    def test_grapple_vetoes_and_walking_fallback(self):
+        for state in ('off','shop_exit','no_door','near'):
+            self.r=Route()
+            self.r.grapple_enabled=state!='off'
+            self.find.return_value={'no_door':None,'near':('normal',610,128)}.get(state,('normal',610,250))
+            for t in (0.,.3):
+                step=self.see(t,'shop_exit' if state=='shop_exit' else 'doors')
+                self.assertNotEqual(step.action,'F')
+            if state=='off':self.assertEqual(step.action,'walk')
+
+    def test_grapple_rechecks_target_and_does_not_spam_on_failed_send(self):
+        self.assertFalse(self.see(0.).action)
+        self.find.return_value=('normal',460,246)
+        self.assertFalse(self.see(.2).action)
+        self.assertFalse(self.see(2.).action)
+        self.assertEqual(self.see(2.2).action,'F')
+        self.assertEqual(self.r.pending,'grapple')
+        # Worker discarded the action. No successful record() or landing.
+        self.r.interrupt()
+        with patch('hotel_route.floor_number',side_effect=[4,5,5]):
+            for t in (2.4,2.6,2.8):
+                step=self.see(t)
+                self.assertNotEqual(step.action,'F')
+        self.assertEqual(step.action,'turn_left')
+
+    def test_landing_camera_drift_does_not_use_up_alignment_attempts(self):
+        self.r.background=True
+        self.see(0.)
+        self.assertEqual(self.see(.2).action,'F')
+        self.r.record('F',.2)
+        for t,x,y in ((1.2,790,320),(1.7,693,297),(2.6,922,176),(2.8,961,151),(3.,977,140)):
+            self.find.return_value=('normal',x,y)
+            self.assertFalse(self.see(t).action)
+        self.assertFalse(self.see(3.2).action)
+        self.assertEqual(self.see(3.4).action,'right')
+        self.assertEqual(self.r.stalls,0)
+
+    def test_background_landing_offscreen_uses_only_bounded_strafes(self):
+        self.r.background=True
+        self.find.return_value=('normal',420,243)
+        self.see(0.)
+        self.assertEqual(self.see(.3).action,'F')
+        self.r.record('F',.3)
+        self.find.return_value=None
+        for t in (2.8,3.6,4.4):
+            self.assertFalse(self.see(t).action)
+            self.assertEqual(self.see(t+.2).action,'left')
+            self.r.record('left',t+.2)
+        self.assertFalse(self.r.grapple_side)
+        self.assertFalse(self.see(5.4).action)
+        self.assertFalse(self.see(5.6).action)
+
+    def test_grapple_reacquires_door_on_landing(self):
+        for x,side in ((420,'left'),(870,'right')):
+            self.r=Route()
+            self.r.grapple_enabled=True
+            self.find.return_value=('normal',x,243)
+            self.assertFalse(self.see(0.).action)
+            self.assertEqual(self.see(.3).action,'F')
+            self.r.cross_until=8.
+            self.r.record('F',.3)
+            self.assertEqual(self.r.cross_until,0.)
+            self.find.return_value=None
+            self.assertFalse(self.see(1.).action)
+            self.assertFalse(self.see(2.7).action)
+            turn=self.see(2.9)
+            self.assertEqual(turn.action,'turn_'+side)
+            self.r.record(turn.action,2.9)
+            self.assertFalse(self.see(3.2).action)
+            self.find.return_value=('normal',610,250)
+            self.assertFalse(self.see(3.4).action)
+            self.assertFalse(self.see(3.6).action)
+            self.assertEqual(self.see(3.8).action,'walk')
+
+
 class HotelRecovery(unittest.TestCase):
     def test_failure_never_clicks_checkout_or_retry(self):
         from hotel import defeat_page
@@ -274,6 +401,58 @@ class HotelRecovery(unittest.TestCase):
                                    ('选择房间',False),('领取奖励',False),('宝箱',False)]:
                 self.reader.words.return_value=[(title,129,203)]
                 self.assertEqual(door_objective(self.reader,self.img,self.g),expected)
+
+    def test_shop_sign_obscures_door_objective_prefix(self):
+        import hotel
+        for key in ('doors','progress','level','exit','key'):
+            x,y=hotel.T['xy_'+key]
+            t=hotel.T[key]
+            h,w=t.shape
+            self.g[y:y+h,x:x+w]=t
+        self.g[194:215,53:131]=80
+        self.assertEqual(hotel.room(self.g),'lobby')
+        self.reader.words.return_value=[('选舍店进入下一房间',124,206)]
+        self.assertTrue(hotel.door_objective(self.reader,self.img,self.g))
+        for key in ('level','exit'):
+            g=self.g.copy()
+            x,y=hotel.T['xy_'+key]
+            h,w=hotel.T[key].shape
+            g[y:y+h,x:x+w]=0
+            self.assertFalse(hotel.door_objective(self.reader,self.img,g))
+        with patch('hotel.timed_battle',return_value='battle'):
+            self.assertFalse(hotel.door_objective(self.reader,self.img,self.g))
+        self.reader.words.return_value=[('恢复生命值',124,206)]
+        self.assertFalse(hotel.door_objective(self.reader,self.img,self.g))
+
+    def test_background_healing_table_backoff_is_confirmed_and_bounded(self):
+        for target in (None,('normal',362,216)):
+            r=Route()
+            r.background=True
+            g=draw('floor3')
+            g[230:430,820:1210]=95
+            def observe(t,prompt='恢复生命值'):
+                self.reader.words.side_effect=lambda img,x,*_: (
+                    [('10/12',61,111)] if x==19 else [(prompt,742,376)] if x==640 else [])
+                return r.observe(self.img,g,'doors',t,self.reader).action
+            with patch.object(r,'find_door',return_value=target):
+                moves=('turn_left','turn_left','left','left') if target else (
+                    'turn_right','turn_right','left','turn_right','turn_right')
+                for i,move in enumerate(moves):
+                    self.assertFalse(observe(i))
+                    self.assertEqual(observe(i+.15),move)
+                    r.record(move,i+.15)
+                self.assertFalse(observe(6))
+                self.assertFalse(observe(6.2,'购买'))
+                self.assertFalse(observe(6.4))
+                self.assertEqual(observe(6.6),'back')
+                r.record('back',6.6)
+                for i in range(8,22):
+                    action=observe(i)
+                    self.assertIn(action,('','turn_right','left'))
+                    if action:r.record(action,i)
+            with patch.object(r,'find_door',return_value=('normal',610,185)):
+                self.assertFalse(observe(23))
+                self.assertEqual(observe(23.2),'walk')
 
     def test_no_card_selection_on_roster_or_chest(self):
         for i,text in enumerate(('选择角色','选择办理入住的房间','领取奖励','选择宝箱')):
@@ -660,6 +839,86 @@ class HotelRecovery(unittest.TestCase):
             self.assertEqual(s.action,'left')
             r.record(s.action,1.2)
             for t in (2.,2.4):self.assertFalse(r.observe(self.img,draw('floor1'),'doors',t).action)
+
+    def test_renewed_double_door_uses_partial_label_only_to_uncover(self):
+        from hotel_route import covered_battle_label
+        g=draw('floor2')
+        text=cv2.resize(T['battle_text'],(24,14))
+        g[285:299,385:409]=text
+        self.assertFalse(covered_battle_label(g,274))
+        g[285:299,397:409]=0
+        self.assertTrue(covered_battle_label(g,274))
+        self.assertFalse(covered_battle_label(g,220))
+        for background in (False,True):
+            r=Route()
+            r.background=background
+            with patch('hotel_route.doorway',return_value=('event',742,274)) as door:
+                def observe(t,frame=g):
+                    return r.observe(self.img,frame,'doors',t).action
+                self.assertFalse(observe(0))
+                self.assertEqual(observe(.2),'left')
+                self.assertEqual(r.uncover_steps,0)  # stale, not delivered
+                self.assertFalse(observe(.4,draw('floor2')))
+                self.assertFalse(observe(.6))
+                self.assertEqual(observe(.8),'left')
+                r.record('left',.8)
+                self.assertFalse(observe(1.))
+                # The hat now covers both characters. Only the fresh shift
+                # of the other door on the same row allows another step.
+                door.return_value=('event',790,275)
+                self.assertFalse(observe(1.5,draw('floor2')))
+                self.assertEqual(observe(1.7,draw('floor2')),'left')
+                r.record('left',1.7)
+                door.return_value=('normal',490,274)
+                self.assertFalse(observe(2.4))
+                self.assertEqual(observe(2.6),'left')
+                r.record('left',2.6)
+                door.return_value=('normal',610,274)
+                self.assertFalse(observe(3.3))
+                self.assertEqual(observe(3.5),'walk')
+                self.assertEqual(r.searches,0)
+                self.assertFalse(observe(4.,draw('floor3')))
+                self.assertEqual(r.uncover_steps,0)
+
+    def test_still_covered_door_never_loops_or_interacts(self):
+        from hotel_route import UNCOVER_LIMIT
+        g=draw('floor2')
+        g[285:299,385:397]=cv2.resize(T['battle_text'],(24,14))[:,:12]
+        r=Route()
+        with patch('hotel_route.doorway',return_value=('event',742,274)):
+            for i in range(UNCOVER_LIMIT+5):
+                self.assertFalse(r.observe(self.img,g,'doors',i).action)
+                step=r.observe(self.img,g,'doors',i+.2)
+                if i<UNCOVER_LIMIT:
+                    self.assertEqual(step.action,'left')
+                    r.record(step.action,i+.2)
+                else:self.assertFalse(step.action)
+        self.assertEqual(r.steps,UNCOVER_LIMIT)
+
+    def test_uncover_does_not_follow_stale_or_unrelated_event(self):
+        for x,y,t in ((742,274,1.),(710,274,1.),(780,320,1.),(780,274,4.)):
+            r=Route()
+            r.floor=2
+            r.uncover_anchor=(742,274,.1)
+            with patch('hotel_route.doorway',return_value=('event',x,y)):
+                for now in (t,t+.2):
+                    step=r.observe(self.img,draw('floor2'),'doors',now)
+                    self.assertNotIn(step.action,('left','walk','F'))
+
+    def test_foreground_search_does_not_reverse_again_after_avatar_hides_sword(self):
+        g=draw('floor2')
+        r=Route()
+        with patch('hotel_route.doorway') as door:
+            for i,(marker,action) in enumerate((
+                    (('event',742,274),'turn_right'),
+                    (('normal',252,274),'turn_left'),
+                    (('event',742,274),'left'),
+                    (('normal',465,274),'left'),
+                    (('normal',610,274),'walk'))):
+                door.return_value=marker
+                self.assertFalse(r.observe(self.img,g,'doors',i).action)
+                self.assertEqual(r.observe(self.img,g,'doors',i+.2).action,action)
+                r.record(action,i+.2)
 
     def test_lost_target_does_not_carry_walk_into_chest(self):
         r=self.hotel.route

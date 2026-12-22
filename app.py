@@ -26,6 +26,8 @@ from daily import Daily
 from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT_BUDGET
 from entry import AUTH,STOP
 import launcher_ui
+import server_profile
+from dataclasses import asdict
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
 from affairs import Plan, COFFEE_ESTIMATE, LEISURE_CAP, ACTIVITY_CAP
@@ -116,7 +118,7 @@ class Panel(Shell):
                  close_launcher_after_start=True,background_mute=False,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
-                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False)
+                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,cafe_quick_finish=False)
         legacy=False
         try:
             text=self.cfgpath.read_text(encoding='utf8')
@@ -165,6 +167,16 @@ class Panel(Shell):
         if cfg['theme'] not in dashboard.THEMES:cfg['theme']='dark'
         normalize_story_settings(cfg)
         launcher_ui.load_preferences(self,cfg,legacy)
+        self.invalid_server=False
+        try:
+            source=dict(data or {},launcher_path=self.launcher_path or self.launcher_candidate)
+            self.server_profile=server_profile.from_settings(source)
+        except ValueError:
+            self.invalid_server=True
+            self.server_profile=server_profile.DEFAULT
+            self.config_warning='区服配置异常，请核对设置文件后重新打开助手。'
+            self.config_write_blocked=True
+        self.daily.server_profile=self.server_profile
         dashboard.setup(self,cfg)
         self.suite.plans.bind_preferences(cfg)
         self.suite.audio.silent.setChecked(cfg['background_mute'])
@@ -361,6 +373,7 @@ class Panel(Shell):
         self.buttons['hotel_route'].setEnabled(editable and cfg['hotel_start'])
         claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
         for select in self.hotel_choices.values():select.setEnabled(claim_enabled)
+        self.buttons['hotel_grapple'].setEnabled(claim_enabled)
         self.buttons['hotel_claim'].setEnabled(claim_enabled)
         self.buttons['hotel_return'].setEnabled(claim_enabled)
         self.hotel_budget.setEnabled(claim_enabled and cfg['hotel_claim'])
@@ -416,6 +429,7 @@ class Panel(Shell):
                  background_mute=self.suite.audio.silent.isChecked(),
                  close_launcher_after_start=self.close_launcher_after_start.isChecked(),
                  launcher_path=self.launcher_path,launcher_setup_done=self.launcher_setup_done,
+                 server_profile=asdict(self.server_profile),
                  entry_record=self.entry_record.isChecked(),
                  daily_name=self.daily_name.currentData(),daily_tier=self.daily_tier.currentIndex(),
                  daily_launch=self.daily_launch.isChecked(),daily_estate=self.daily_estate.isChecked(),
@@ -428,6 +442,7 @@ class Panel(Shell):
                  vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
                  cafe_entry_restore=self.cafe_entry_restore.isChecked(),
+                 cafe_quick_finish=self.cafe_quick_finish.isChecked(),
                  daily_budget=self.daily_budget_preference)
         cfg.pop('combat_background',None)
         cfg.pop('hotel',None)
@@ -522,6 +537,9 @@ class Panel(Shell):
         return self.daily_budget.value()
 
     def start_daily(self):
+        if self.invalid_server:
+            self.entry_note(self.config_warning)
+            return
         if not self.entering and self.suite.unresolved('daily'):return
         if self.suite.patrol.active or (self.suite.running and not self.suite.launching and not self.entering):return
         if self.hotel_active:return
@@ -653,6 +671,7 @@ class Panel(Shell):
             self.task_stopped(self.daily.stop.is_set() or text==STOP,'每日任务',text)
 
     def cafe_hint(self,*_):
+        self.cafe_quick_finish.setEnabled(self.cafe_mode.currentData()=='daily' and not self.brewing and not self.entering)
         claim=self.cafe_claim.isChecked()
         self.cafe_reserve.setEnabled(claim and not self.brewing and not self.entering)
         if not claim:
@@ -704,7 +723,7 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
+        items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_quick_finish,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
         return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
@@ -748,7 +767,8 @@ class Panel(Shell):
             by_balance=bool(budget) or ('reserve' in settings and self.suite.spending)
             reserve=settings.get('reserve',self.cafe_reserve.value()) if by_balance else 0
             rounds=settings.get('rounds') or (None if by_balance else 1)
-            plan=Plan(settings.get('mode',self.cafe_mode.currentData()),rounds,budget,
+            mode=settings.get('mode',self.cafe_mode.currentData())
+            plan=Plan(mode,rounds,budget,quick_finish=mode=='daily' and self.cafe_quick_finish.isChecked(),
                       retry_cursor=self.cafe_entry_restore.isChecked(),reserve=reserve)
             fee=f'保留 {reserve} 点空闲行程' if by_balance else '不领取奖励'
             title=self.cafe_mode.itemText(self.cafe_mode.findData(plan.mode))
@@ -1043,7 +1063,15 @@ if __name__=='__main__':
         from task_plan import Journal, due
         from windows_schedule import token
         from datetime import datetime
-        saved=Journal(RUNTIME/'automation')
+        try:
+            data=json.loads((CONFIG/'settings-standard.json').read_text(encoding='utf8'))
+            profile=server_profile.from_settings(data)
+        except FileNotFoundError:
+            profile=server_profile.DEFAULT
+        except (OSError,ValueError,AttributeError):
+            lock.unlock()
+            sys.exit(2)
+        saved=Journal(profile.workspace(RUNTIME/'automation'))
         if (saved.blocked or saved.pending or token(saved.mode,saved.anchor,saved.weekdays)!=SCHEDULE_WAKE
                 or not due(saved.mode,saved.anchor,datetime.now(),saved.last,saved.weekdays)):
             lock.unlock()
@@ -1108,6 +1136,7 @@ if __name__=='__main__':
             break
         from sessions import enter
         name,identity=win.next_session
+        reload_profile=getattr(win,'reload_profile',False)
         win.deleteLater()
         try:CONFIG,LOGS=enter(ROOT,name,identity,PACKAGED)
         except (ValueError,OSError) as exc:
@@ -1116,5 +1145,5 @@ if __name__=='__main__':
         RUNTIME=LOGS
         win=Panel(name)
         win.show()
-        win.switchTo(win.pages['sessions'])
+        win.switchTo(win.pages['settings' if reload_profile else 'sessions'])
     lock.unlock()

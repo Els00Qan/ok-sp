@@ -1,5 +1,6 @@
 """Switch only through the visible saved-login UI in the bound client."""
 import monthly_ledger
+from server_profile import DEFAULT as DEFAULT_SERVER
 import time
 import numpy as np
 
@@ -54,8 +55,9 @@ def observe(img,reader,after_power=False):
             return LoginView(cue.kind,cue.point,uid)
 
 
-def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
+def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False,profile=DEFAULT_SERVER):
     """Require two independent frames for every transition and final UID."""
+    if not profile.rotation_allowed:raise RuntimeError("当前区服配置不允许自动轮换账号")
     if resume:
         value=route.stable(lambda img:read_uid(img,route.reader) or None,
                            '续跑前未读到 UID，请回到当前账号可见 UID 的页面',12)
@@ -80,7 +82,7 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
         kind=view.kind
         if kind=='blocked':raise RuntimeError('需要手动登录或验证，请处理后继续')
         if kind=='world' and view.account==uid:
-            if monthly_at is not None:monthly_ledger.mark(uid,monthly_at)
+            if monthly_at is not None:monthly_ledger.mark(uid,monthly_at,profile)
             route.note('已核对目标 UID')
             return
         if kind in entry.CARDS and not monthly:raise RuntimeError(entry.MONTHLY_DISABLED)
@@ -133,7 +135,7 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
             route.click(*view.point)
         elif kind in ('monthly','monthly_close'):
             if view.account!=uid:raise RuntimeError('请手动处理月卡并核对当前账号 UID')
-            if kind=='monthly' and not monthly_ledger.needs_check(uid):
+            if kind=='monthly' and not monthly_ledger.needs_check(uid,profile):
                 raise RuntimeError(entry.MONTHLY_RECORDED)
             route.note('目标 UID 已核对，处理登录月卡')
             route.click(*view.point)

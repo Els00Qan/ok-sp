@@ -1,6 +1,7 @@
 """Capture Silver Palace with the ok-script backends installed by PyAppify."""
 import ctypes as c
 import os
+import re
 import threading
 import time,logging
 import importlib.metadata
@@ -253,17 +254,64 @@ def bind_game(identity):
 def binding():
     return _binding
 
+GAME='silverpalaceclient-win64-shipping.exe'
+GAME_TITLE=re.compile(r'(?:Silver\s*Palace|白银之城)(?:\s*Global)?(?:[\s(\[（【:：_–—-].*)?',re.I)
+
+
+def _window_issue(h):
+    if not w.IsWindowVisible(h):return '窗口尚未显示'
+    if w.IsIconic(h):return '窗口已最小化，请还原游戏'
+    if w.GetClassName(h)!='UnrealWindow':return '窗口类不匹配，等待 UnrealWindow'
+    if not GAME_TITLE.fullmatch(w.GetWindowText(h).strip()):return '游戏窗口标题不匹配，请反馈窗口标题'
+    return ''
+
+
 def game_identity(h):
     try:
-        if (not w.IsWindowVisible(h) or w.IsIconic(h) or w.GetClassName(h) != "UnrealWindow"
-                or w.GetWindowText(h).strip() != "SilverPalace"):
-            return None
-        pid = win32process.GetWindowThreadProcessId(h)[1]
+        if _window_issue(h):return None
+        pid=win32process.GetWindowThreadProcessId(h)[1]
         process=psutil.Process(pid)
-        if process.name().lower()=="silverpalaceclient-win64-shipping.exe":
-            return h,pid,process.create_time()
-    except (psutil.Error, w.error):
+        if process.name().lower()==GAME:return h,pid,process.create_time()
+    except (psutil.Error,w.error):
         return None
+
+
+def game_pids():
+    return {p.pid for p in psutil.process_iter(['name']) if (p.info.get('name') or '').lower()==GAME}
+
+
+def game_window_issue(pids=None):
+    """Only diagnose known game PIDs on demand. Never include raw desktop titles."""
+    try:
+        if pids is None:pids=game_pids()
+        if _binding is not None:
+            h,pid,_=_binding
+            if pid not in pids or not w.IsWindow(h) or win32process.GetWindowThreadProcessId(h)[1]!=pid:
+                return '绑定窗口已关闭，请重新绑定'
+            return _window_issue(h) or '绑定的进程已变化，请重新绑定'
+        if not pids:return '未发现游戏进程'
+        handles=[]
+        w.EnumWindows(lambda h,_:handles.append(h),None)
+        matches=0
+        reasons={}
+        for h in handles:
+            try:
+                if win32process.GetWindowThreadProcessId(h)[1] not in pids:continue
+                reason=_window_issue(h)
+                if not reason:
+                    matches+=1
+                else:
+                    priority=(w.GetClassName(h)=='UnrealWindow',bool(w.IsWindowVisible(h)))
+                    reasons[priority]=reason
+            except w.error:
+                continue
+        if matches>1:return '多个游戏窗口，请在子会话绑定目标窗口或只保留一个'
+        if matches:return '无法核实游戏进程，请检查权限或重试'
+        if reasons:return reasons[max(reasons)]
+        return '游戏进程已启动，等待窗口出现'
+    except (psutil.Error,w.error,OSError):
+        return '无法检查游戏窗口，请核对运行权限'
+
 
 def is_game(h):
     identity=game_identity(h)

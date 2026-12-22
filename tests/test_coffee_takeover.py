@@ -6,7 +6,7 @@ from unittest.mock import Mock,call,patch
 import cv2
 import numpy as np
 
-from affairs import Affairs,Plan,CafeBot,T,core,coffee_skip_prompt
+from affairs import Affairs,Plan,CafeBot,T,core,coffee_skip_prompt,order_progressed
 from coffee import CONFIG
 from screen import StaleFrame
 from tests.test_coffee_entry import scene,counter
@@ -163,7 +163,7 @@ class Takeover(TestCase):
         self.task.plan=Plan('peak',2,0,retry_cursor=True)
         score=scene('complete','score_label','score_orders','score_continue')
         for action,point,source in [('score',(640,554),score),('replay',(640,659),reward()),
-                                    ('skip_pending',(762,478),dialog())]:
+                                    ('skip_exit',(414,659),reward()),('skip_pending',(762,478),dialog())]:
             self.b.click.reset_mock()
             self.b.grab.return_value=source
             self.task.result_click(action,point)
@@ -185,7 +185,8 @@ class Takeover(TestCase):
         self.route(reward(),self.daily,self.peak,canvas())
         self.assertEqual(self.task.enter(),'peak')
         self.assertEqual(self.clicks(),[(414,659),(278,82),self.start])
-        self.assertEqual(self.b.click.call_args_list[0],call((414,659)))
+        self.assertIn('entry_check',self.b.click.call_args_list[0].kwargs)
+        self.assertNotIn('retry_check',self.b.click.call_args_list[0].kwargs)
         self.assertEqual((self.task.done,self.task.spent),(0,0))
         self.bot.analyzer.clear_recorded_order_row.assert_called_once()
 
@@ -234,12 +235,13 @@ class Takeover(TestCase):
                 with self.assertRaises(core.BotError):self.task.enter()
                 self.b.click.assert_not_called()
 
-    def test_slow_skip_never_sends_a_second_press(self):
-        self.route(reward(),reward())
+    def test_slow_skip_retries_only_once_on_same_page(self):
+        self.route(reward(),reward(),reward())
         with patch('affairs.time.monotonic',side_effect=count(0,1)):
-            with self.assertRaisesRegex(core.BotError,'未重复点击'):
+            with self.assertRaisesRegex(core.BotError,'未确认跳过并退出'):
                 self.task.enter()
-        self.b.click.assert_called_once_with((414,659))
+        self.assertEqual(self.clicks(),[(414,659)]*2)
+        self.assertIn('retry_check',self.b.click.call_args.kwargs)
 
     def test_receipt_does_not_repeat_claim_or_count_old_round(self):
         self.task.plan=Plan('daily',1,20,retry_cursor=True)
@@ -382,6 +384,29 @@ class Takeover(TestCase):
         self.assertEqual(self.clicks(),[alt,alt,alt])
         self.b.press.assert_called_once_with('space')
         self.assertEqual(self.task.spent,0)
+
+    def test_same_bean_with_new_cup_after_row_transition(self):
+        step=self.cfg.steps[0]
+        old=self.selection(step,(0,),())
+        for lit in ((),(0,)):
+            current=self.selection(step,(0,4),lit)
+            self.assertTrue(order_progressed(old,current))
+            self.assertFalse(order_progressed(current,old))
+        self.assertFalse(order_progressed(old,self.selection(step,(0,4),(1,))))
+        self.assertFalse(order_progressed(old,old))
+
+    def test_recheck_adds_only_new_cup_to_selected_bean(self):
+        bot,_=self.missed_cup()
+        step=self.cfg.steps[0]
+        old=self.selection(step,(0,),())
+        new=self.selection(step,(0,4),(0,))
+        bot.analyzer.pending_selection.return_value=None
+        bot.analyzer.analyze.side_effect=[old,new,new,new,core.Observation(None,{},180,True)]
+        self.b.grab.side_effect=lambda:reward() if self.b.press.called else canvas()
+        bot._wait_for_target_markers.side_effect=[False,True]
+        self.assertEqual(self.task.finish_session()[0],'claim')
+        self.assertEqual(self.clicks(),[bot._card_click(step.candidates[i]) for i in (0,4)])
+        self.b.press.assert_called_once_with('space')
 
     def test_changed_order_after_missed_cup_restarts_recognition_not_the_game(self):
         bot,order=self.missed_cup()

@@ -19,13 +19,13 @@ class LoginView:
     incomplete: bool = False
 
 
-def read_uid(img,reader):
+def read_uid(img,reader,*,digits=10):
     """1280x720 task frame, before preview redaction. Never log OCR text."""
     for scale in (3,4):
-        rows=reader.words(img,8,686,143,720,.82,scale)
+        rows=reader.words(img,8,686,143+max(0,digits-10)*12,720,.82,scale)
         text=''.join(s for s,x,y in sorted(rows,key=lambda row:row[1]) if 698<=y<=715)
-        match=re.fullmatch(r'UID[:：]?([0-9]{10})',text,re.I)
-        if match:return match[1]
+        match=re.fullmatch(r'UID[:：]?([0-9]+)',text,re.I)
+        if match and len(match[1])==digits:return match[1]
     return ''
 
 

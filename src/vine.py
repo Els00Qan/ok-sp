@@ -14,7 +14,7 @@ from vine_roles import role_policy,apply_role_weights
 from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_position,
                         reach_table, card_target, travel_target)
 from vine_route import actor,character_page,cleared,locked,start_next
-from vine_vision import (counters,find,hand_size,informants,levels,lifted,match,positions,preview,
+from vine_vision import (blank_prompt,counters,find,hand_size,informants,levels,lifted,match,positions,preview,
                          read_hand,quill_marks,shop_funds,shop_slot_empty,shop_refresh,store_offers,stamps,table,
                          stamp_symbol,stamp_caption,stamp_cards,unraised_cards)
 
@@ -194,10 +194,6 @@ def settlement_target(reader,img,g):
     right=[(x,y) for t,x,y in labels if t=='红藤尽头' and 760<=x<=866 and 634<=y<=658]
     if len(left)==len(right)==1 and abs(left[0][1]-right[0][1])<=5:
         return left[0]
-
-
-def blank_prompt(g):
-    return find(g,'blanks',.58,(568,623,708,674)) is not None
 
 
 def round_begin(g):

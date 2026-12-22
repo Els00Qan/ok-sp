@@ -719,6 +719,23 @@ class ShopRecovery(TestCase):
         self.assertEqual(b.clicks,[(802,646)]*2)
         self.assertIn('已进入下一回合',b.log[-1])
 
+    def test_next_with_shifted_title_and_changed_table_rim(self):
+        # Native 720p can leave all the prompt lettering intact while the
+        # background no longer matches the full blank-area template.
+        g=gray(screen('foe'))
+        paste(g,BANK['begin'],254,338)
+        paste(g,BANK['blanks'][8:-8,10:-10],588,641)
+        banner=np.repeat(g[:,:,None],3,axis=2)
+        b=TimedRun(self.shop,banner,self.loss,shop=False,retry_loss=False)
+        b.run()
+        self.assertEqual(b.clicks,[(802,646),(640,646)])
+        self.assertEqual((b.started,b.spent),(1,0))
+        self.assertEqual(delayed_click_check(banner,banner,(1280,1292)),('',False))
+        for area in (np.s_[325:375,235:370],np.s_[325:375,840:950],np.s_[623:675,568:708]):
+            missing=g.copy()
+            missing[area]=45
+            self.assertNotEqual(stage(missing),'begin')
+
     def test_next_never_retries_after_balance_change(self):
         self.shop[29:55,237:253]=220
         changed=self.shop.copy()

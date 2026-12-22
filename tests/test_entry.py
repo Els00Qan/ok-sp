@@ -264,9 +264,10 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((6,4),s))
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
-               launch=True,starting=0,sole=None,monthly=True,uid=''):
+               launch=True,starting=0,sole=None,monthly=True,uid='',valid_path=True,profile=entry.DEFAULT_SERVER,channel=None):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
+        task.server_profile=profile
         task.plan=Mock(background=bool(background),launch=launch,monthly_prompt=monthly)
         tick=[-1]
         launches=[]
@@ -292,6 +293,7 @@ class TestEntry(unittest.TestCase):
             if isinstance(uid,list):stub('read_uid',side_effect=uid)
             else:stub('read_uid',return_value=uid)
             stub('down',return_value=False)
+            stub('game_channel',return_value=channel)
             stub('game_pids',side_effect=lambda:{21,22} if tick[0]<overlap else
                  ({10} if tick[0]<starting else ({game()} if game() else set())))
             stub('multiple_game_windows',return_value=multiple)
@@ -300,7 +302,7 @@ class TestEntry(unittest.TestCase):
             stub('launcher_window',side_effect=lambda _:state()[0])
             stub('is_launcher',return_value=True)
             stub('is_game',return_value=True)
-            stub('official',return_value=True)
+            stub('official',return_value=valid_path)
             stub('subprocess.Popen',side_effect=lambda *a,**k:launches.append(a))
             stub('owner',side_effect=lambda h:(h,h))
             stub('read_only',return_value=denied)
@@ -327,6 +329,57 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(count,2)
             self.assertEqual(events,[(1,(1100,575)),(10,(642,474)),(1,(1100,575)),(12,(642,575))])
             self.assertEqual({p.name for p in Path(d).iterdir()},{'confirm.jpg','loading.jpg'})
+
+    def test_global_waits_for_manual_server_and_saved_login_then_resumes(self):
+        from server_profile import ServerProfile
+        profile=ServerProfile('global','EU')
+        for text in ('选择服务器','切换区服','Select Server','Switch Server'):
+            cue=classify([(text,600,300),('Start Game',1100,575)],True)
+            self.assertEqual(cue,Cue('server'))
+        self.assertEqual(classify([('Sign In',555,244)]),Cue('auth'))
+        frames=[(10,classify(SAVED))]*5+[(10,cue)]*4+[(10,Cue('world'))]*12
+        self.assertEqual(self.replay(frames,profile=profile),(entry.READY,[],0))
+
+    def test_pinned_daily_requires_two_uid_reads_before_resume_or_world(self):
+        from server_profile import ServerProfile
+        uid='1000000001'
+        other='1000000002'
+        profile=ServerProfile('global','Asia',uid=uid)
+        for kind in ('world','resume','monthly'):
+            frames=[(10,Cue(kind))]*12
+            for bad in ('',other,[uid,other]):
+                msg,events,count=self.replay(frames,uid=bad,profile=profile)
+                self.assertIn('UID',msg)
+                self.assertEqual((events,count),([],0))
+        for kind in ('world','resume'):
+            self.assertEqual(self.replay([(10,Cue(kind))]*12,uid=uid,profile=profile,monthly=False),
+                             (entry.READY,[],0))
+
+    def test_global_monthly_receipt_requires_verified_uid_and_is_scoped(self):
+        from server_profile import ServerProfile
+        profile=ServerProfile('global','EU')
+        uid='1000000001'
+        frames=[(11,Cue('monthly',(640,565),'28'))]*3+[(11,Cue('world'))]*4
+        ledger=entry.monthly_ledger
+        with tempfile.TemporaryDirectory() as d,patch.object(ledger,'ACCOUNTS',Path(d)):
+            self.assertEqual(self.replay(frames,profile=profile)[1],[])
+            self.assertEqual(self.replay(frames,uid=uid,profile=profile),(entry.READY,[(11,(640,565))],0))
+            self.assertFalse(ledger.needs_check(uid,profile))
+            self.assertTrue(ledger.needs_check(uid))
+
+    def test_running_wrong_channel_never_clicks(self):
+        trace=[(11,Cue('monthly',(640,565),'28'))]*3
+        msg,events,count=self.replay(trace,channel=entry.GLOBAL_LAUNCHER)
+        self.assertIn('客户端与区服配置不符',msg)
+        self.assertEqual((events,count),([],0))
+
+    def test_stale_setting_never_silently_launches_another_channel(self):
+        with patch('entry.discover') as discover:
+            result,events,count=self.replay([(0,None)]*4,valid_path=False)
+            self.assertIn('启动器无效',result)
+            self.assertEqual((events,count),([],0))
+            discover.assert_not_called()
+            self.assertEqual(self.replay([(10,Cue('world'))]*12,valid_path=False),(entry.READY,[],0))
 
     def test_visible_launcher_is_reused(self):
         trace=[(10,classify(UPDATE))]*4+[(1,classify(LAUNCH,True))]*14+[(12,Cue('world'))]*10

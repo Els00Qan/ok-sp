@@ -127,6 +127,9 @@ def build_settings(p,cfg):
     p.entry_path.setAttribute(Qt.WA_TransparentForMouseEvents,False)
     box.addWidget(p.entry_path)
     show_path(p)
+    from server_ui import edit_profile,summary
+    p.server_settings=control(Icon.SETTING,'区服设置',lambda:edit_profile(p))
+    field(box,'游戏区服与刷新时间',summary(p.server_profile),p.server_settings)
     field(box,'保存加载样本','只在本地保存已识别的更新提示和加载画面。',saved('entry_record','保存加载样本'))
     box=section('游戏窗口')
     field(box,'截图与交互','设置截图方式、前台或后台输入及预览标记。',control(Icon.SETTING,'窗口设置',p.open_window_panel))
@@ -135,7 +138,7 @@ def build_settings(p,cfg):
     field(box,'每日任务','管理游戏启动、历练预算、补活跃和完成后退出。',control(Icon.CALENDAR,'任务设置',daily))
     field(box,'后台点击同步光标','在「窗口设置 → 交互方式」下可关闭鼠标同步。咖啡工坊的补点开关单独设置。',control(Icon.SETTING,'窗口设置',p.open_window_panel))
     box=section('月卡配置')
-    field(box,'自动领取小月卡','所有账号共用开关，领取记录按账号分开，每天凌晨 4 点刷新。关闭后遇到小月卡会暂停并提醒手动处理，普通奖励照常继续。',saved('monthly_prompt','自动领取小月卡'))
+    field(box,'自动领取小月卡','所有账号共用开关，按区服和 UID 记录，刷新时间见「区服设置」。关闭后遇到小月卡会暂停并提醒手动处理，普通奖励照常继续。',saved('monthly_prompt','自动领取小月卡'))
     box=section('运行日志')
     field(box,'本地记录','查看任务进度和异常提示。',control(Icon.HISTORY,'查看日志',lambda:p.switchTo(p.pages['logs'])))
     if getattr(p,'lumine',False):

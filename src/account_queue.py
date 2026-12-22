@@ -25,6 +25,13 @@ class AccountQueue:
         q.sessions.page.widget().layout().insertWidget(2,panel)
         box=layout(panel,margins=(16,16,16,16),gap=12)
         box.addWidget(label('多账号轮换',17,True))
+        if not q.server.rotation_allowed:
+            box.addWidget(caption('当前为国际服或已绑定 UID，请手动登录并选服。多个账号可分别使用子会话。'))
+            outer=box
+            editor=surface()
+            editor.hide()
+            outer.addWidget(editor)
+            box=layout(editor)
         box.addWidget(caption('同一游戏窗口按顺序运行。先在「计划任务」保存方案，再按游戏登录列表填写手机号前 3 位和后 4 位。UID 见游戏左下角。仅在本机保存。'))
         self.phone=QLineEdit()
         self.phone.setPlaceholderText('138****1234 或 1381234')
@@ -122,7 +129,7 @@ class AccountQueue:
     def account_goals(self,uid):
         from training_goals import TrainingGoals
         if not re.fullmatch('[0-9]{10}',uid):raise ValueError('UID 格式无效')
-        goals=TrainingGoals(None,self.path.parent/'accounts'/uid)
+        goals=TrainingGoals(None,self.path.parent/'accounts'/uid,server=self.q.server)
         goals.account_uid=uid
         return goals
 

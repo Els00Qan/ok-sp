@@ -96,7 +96,7 @@ def scan_inventory(route,items):
 def world_scan(route,items,uid):
     from account_switch import read_uid
     def check_world(img):
-        if dv.navigation(img)=='world' and (not uid or read_uid(img,route.reader)==uid):return True
+        if dv.navigation(img)=='world' and (not uid or read_uid(img,route.reader,digits=len(uid))==uid):return True
     route.stable(check_world,'未确认当前账号或大世界，未读取库存')
     route.menu('bag')
     current=route.stable(lambda a:tab(a,route.reader),'未确认背包，停止自动扫描')

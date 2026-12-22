@@ -20,9 +20,9 @@ from diagnostics import VERSION, build_diagnostics
 from panel_kit import Button, Glyph, caption, label, layout, rule, scroll, surface
 
 try:
-    from screen import CAPTURE_HEALTH, locate, read_only, redact_preview_uid
+    from screen import CAPTURE_HEALTH, game_window_issue, locate, read_only, redact_preview_uid
 except Exception:  # Keep the pages usable in offline UI tests.
-    CAPTURE_HEALTH = locate = read_only = redact_preview_uid = None
+    CAPTURE_HEALTH = game_window_issue = locate = read_only = redact_preview_uid = None
 
 
 FRAME_SIZE = (1280, 720)
@@ -695,7 +695,7 @@ class DeveloperTools:
             window = locate()
             if not window:
                 connection = _widget_text(getattr(self.panel, 'connection', None))
-                return '未检测到游戏窗口' + (
+                return '未检测到游戏窗口 · ' + game_window_issue() + (
                     '（主界面：' + connection + '）' if connection else '')
             observed = bool(read_only(window)) if callable(read_only) else False
             return '仅识别（权限不足）' if observed else '可交互（权限一致）'

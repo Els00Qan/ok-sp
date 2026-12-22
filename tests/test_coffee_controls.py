@@ -51,7 +51,14 @@ class CoffeeControls(unittest.TestCase):
 
                 self.assertTrue(p.cafe_entry_restore.isEnabled())
                 p.cafe_entry_restore.setChecked(False)
+                p.cafe_quick_finish.setChecked(True)
+                self.assertTrue(p.cafe_quick_finish.isEnabled())
+                p.brew.click()
+                self.assertEqual(start.call_args.args[1],app.Plan('daily',None,300,quick_finish=True))
+                self.assertFalse(p.cafe_quick_finish.isEnabled())
+                p.coffee_done('结束')
                 p.cafe_mode.setCurrentIndex(1)
+                self.assertFalse(p.cafe_quick_finish.isEnabled())
                 p.cafe_reserve.setValue(30)
                 self.assertIn('预计消耗 20 点',p.fee_hint.text())
                 p.brew.click()
@@ -67,6 +74,7 @@ class CoffeeControls(unittest.TestCase):
                 p.cafe_entry_restore.setChecked(True)
                 p.tasks.reset['coffee'].click()
                 self.assertFalse(p.cafe_entry_restore.isChecked())
+                self.assertFalse(p.cafe_quick_finish.isChecked())
                 self.assertFalse(p.cafe_claim.isChecked() or p.cafe_reserve.isEnabled())
                 self.assertEqual((p.cafe_mode.currentData(),p.cafe_reserve.value()),('daily',0))
             finally:

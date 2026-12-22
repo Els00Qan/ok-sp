@@ -4,13 +4,13 @@ from pathlib import Path
 import psutil
 import win32ts
 
-from entry import GAME, LAUNCHER, launcher_entry, official, owner
+from entry import GAME, LAUNCHER, GLOBAL_LAUNCHER, launcher_channel, launcher_entry, official, owner
 from screen import w
 
 # Task Manager shows the UE bootstrap's FileDescription, not its file name.
 BOOT='silverpalaceclient.exe'
 MONITOR='silverpalacemonitorcn.exe'
-HELPERS={BOOT,'launcher.exe',LAUNCHER,MONITOR}
+HELPERS={BOOT,'launcher.exe',LAUNCHER,GLOBAL_LAUNCHER,MONITOR}
 
 
 def _session(proc):
@@ -42,6 +42,11 @@ def snapshot(pid,path):
     session=_session(game)
     root=exe.parents[3] if exe.parent.match('SilverPalace/Binaries/Win64') else None
     launcher=_launcher_root(root,path)
+    # A manually selected version may share a folder with another channel.
+    stub=launcher/'Launcher.exe' if launcher else None
+    if not official(stub):stub=None
+    channel=launcher_channel(stub or path) if launcher and (stub or path) else None
+    allowed={channel,MONITOR} if channel==LAUNCHER else {channel}
     helpers=[]
     for proc in _clients(HELPERS,session):
         try:
@@ -52,8 +57,8 @@ def snapshot(pid,path):
         if name==BOOT and binary.parent==root:
             helpers.append(proc)
         elif launcher and (
-                binary==launcher/'Launcher.exe' or
-                (name in (LAUNCHER,MONITOR) and
+                binary==stub or
+                (name in allowed and
                  (binary.parent==launcher or binary.parent.parent==launcher))):
             helpers.append(proc)
     return game,session,helpers

@@ -15,7 +15,7 @@ from screen import u, w, is_game
 DEFAULTS=dict(background=True, talk=True, skip=False,
               auto_combat=False, assume_combat=False, combat_background=True, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False,
-              hotel=False, hotel_start=False, hotel_route=False, hotel_return=True, hotel_click_ms=100,
+              hotel=False, hotel_start=False, hotel_route=False, hotel_grapple=False, hotel_return=True, hotel_click_ms=100,
               hotel_level='', hotel_difficulty=0, hotel_team=0,
               hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
               cursor_sync=True)

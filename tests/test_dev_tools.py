@@ -44,6 +44,11 @@ class DeveloperPages(unittest.TestCase):
         )
         self.tools = DeveloperTools(self.panel, self.folder)
 
+    def test_window_diagnosis_is_shown_when_not_connected(self):
+        with patch.object(dev_tools,'game_window_issue',return_value='窗口已最小化'):
+            self.tools.refresh_diagnostics()
+            self.assertIn('窗口已最小化',self.tools.summary_label.text())
+
     def test_three_scroll_pages_and_builtin_scripts_are_read_only(self):
         for name in ('scripts', 'templates', 'diagnostics'):
             page = getattr(self.tools, name)

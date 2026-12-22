@@ -188,6 +188,7 @@ def trigger_pages(p,cfg):
     p.hotel_status=add('hotel','旅馆自动战斗固定使用简化模式。本次运行首次从大世界启动时核对，房间内接手只提醒，不打开设置。商店和事件由你操作，F8 停止。',[
         ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次交互键。'),
         ('hotel_route','自动选卡和过门（测试）','需开启自动开战。按阵容、增益和等级选卡，识别不全时选中间卡。后台自定义选卡键优先。选普通或困难战斗，跳过随机事件和无限战斗。必经补给房只通过，终点打首领。'),
+        ('hotel_grapple','过门时使用钩索（测试）','选定路线并确认 F 钩索提示后尝试一次，落地后重新找门。没有提示或使用其他交互键时步行。'),
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
@@ -410,6 +411,7 @@ def manual_pages(p,cfg):
     def reset_coffee():
         p.cafe_claim.setChecked(False)
         p.cafe_entry_restore.setChecked(False)
+        p.cafe_quick_finish.setChecked(False)
         p.cafe_mode.setCurrentIndex(0)
         p.cafe_reserve.setValue(0)
     p.brew=control(RunIcon.PLAY,'开始制作',p.toggle_coffee,True)
@@ -424,6 +426,9 @@ def manual_pages(p,cfg):
     field(box,'营业模式','可中途接手。先做完当前局，下一局按所选模式开局。',p.cafe_mode)
     p.cafe_reserve=number(0,300,0,1,' 点')
     field(box,'保留体力','仅在领取奖励时生效。保留的是空闲行程，设为 0 时尽量用完。',p.cafe_reserve)
+    p.cafe_quick_finish=toggle(cfg['cafe_quick_finish'],'满 5 单快速结算')
+    field(box,'满 5 单快速结算（测试）','仅限日常末关。确认完成 5 单后退出经营，按领奖设置处理奖励，不保证三星。',p.cafe_quick_finish)
+    p.cafe_quick_finish.checkedChanged.connect(p.save_config)
     p.cafe_entry_restore=toggle(cfg['cafe_entry_restore'],'后台补点后归位')
     field(box,'后台补点后归位','入口、制作或续局漏点时，等鼠标空闲后补点归位。领奖除外。',p.cafe_entry_restore)
     p.cafe_entry_restore.checkedChanged.connect(p.save_config)

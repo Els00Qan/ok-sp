@@ -83,6 +83,20 @@ class LauncherPreferences(unittest.TestCase):
         self.assertFalse(fresh.entry_browse.isEnabled())
         fresh.entry_done('模拟完成')
 
+    def test_global_launcher_selection_is_saved_without_launching(self):
+        binary=self.root/'Global'/'SilverPalaceLauncherGlobal.exe'
+        binary.parent.mkdir()
+        binary.touch()
+        p=self.panel()
+        with patch.object(ui.QFileDialog,'getOpenFileName',return_value=(str(binary),'')) as picker:
+            self.respond(p,settings=True,browse=True)
+        self.assertIn(binary.name,picker.call_args.args[-1])
+        self.assertIn('国际服',p.entry_path.text())
+        self.assertEqual(self.data()['launcher_path'],str(binary))
+        self.discover.return_value=str(self.exe)
+        self.assertEqual(self.panel().launcher_candidate,str(binary))
+        self.daily.assert_not_called()
+
     def test_launcher_is_valid_when_game_folder_is_elsewhere(self):
         # A custom game install path leaves only the launcher and its version
         # folder under SilverPalaceLauncherCN.
@@ -149,6 +163,57 @@ class LauncherPreferences(unittest.TestCase):
         self.respond(fresh,accept=False,settings=True)
         self.assertEqual(self.data()['launcher_path'],str(self.exe))
         self.daily.assert_not_called()
+
+    def test_server_settings_reload_isolates_queue_and_goals(self):
+        import server_ui
+        from server_profile import ServerProfile
+        profile=ServerProfile('global','EU',60,265,2,'1000000001')
+        old=self.panel()
+        previous=old.suite.j.path
+        old.suite.j.save()
+        before=previous.read_bytes()
+        class SaveDialog(server_ui.ServerDialog):
+            def exec(self):
+                self.channel.setCurrentIndex(1)
+                self.server.setText('EU')
+                self.uid.setText(profile.uid)
+                self.zone.setCurrentIndex(self.offsets.index(60))
+                self.reset.setTime(server_ui.QTime(4,25))
+                self.weekday.setCurrentIndex(2)
+                self.save()
+                return self.result()
+        with patch.object(server_ui,'ServerDialog',SaveDialog), \
+             patch.object(server_ui.QMessageBox,'information',side_effect=AssertionError('settings blocked')):
+            server_ui.edit_profile(old)
+        self.assertTrue(old.reload_profile)
+        self.assertIsNotNone(old.next_session)
+        fresh=self.panel()
+        self.assertEqual(fresh.server_profile,profile)
+        self.assertEqual(fresh.daily.server_profile,profile)
+        self.assertEqual(fresh.suite.goals.server,profile)
+        self.assertEqual(fresh.suite.j.path.parent,profile.workspace(previous.parent))
+        self.assertEqual(fresh.suite.goals.folder,fresh.suite.j.path.parent)
+        self.assertFalse(fresh.suite.rotate_at_time.isEnabled())
+        self.assertFalse(fresh.suite.start(rotation=[]))
+        self.assertEqual(previous.read_bytes(),before)
+        self.assertNotIn(profile.uid,server_ui.summary(profile))
+        self.daily.assert_not_called()
+
+    def test_bad_profile_cannot_be_saved_or_change_active_task(self):
+        import server_ui
+        p=self.panel()
+        dialog=server_ui.ServerDialog(p,p.server_profile)
+        dialog.server.setText('../bad')
+        dialog.save()
+        self.assertFalse(dialog.error.isHidden())
+        self.assertNotEqual(dialog.result(),ui.QDialog.Accepted)
+        with patch.object(p.suite,'busy',return_value=True), \
+             patch.object(server_ui.QMessageBox,'information') as warn, \
+             patch.object(server_ui,'ServerDialog') as editor:
+            server_ui.edit_profile(p)
+            warn.assert_called_once()
+            editor.assert_not_called()
+        self.assertIsNone(p.next_session)
 
     def test_legacy_auto_path_does_not_interrupt_upgrade(self):
         self.cfg.write_text('{"launcher_path":"","entry_record":false}',encoding='utf-8')

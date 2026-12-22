@@ -187,6 +187,7 @@ class CafeAnalyzer(core.Analyzer):
     CUP_MIN_LOW,CUP_MIN_HIGH=12,17
     CUP_MARGIN_LOW,CUP_MARGIN_HIGH=3,5
     source_width_reader=None
+    order_observer=None
     SYRUP_SIM=.85
     SYRUP_MARGIN=.25
 
@@ -234,6 +235,8 @@ class CafeAnalyzer(core.Analyzer):
         finally:
             self.frame=None
         step=obs.step
+        if self.order_observer and step and not obs.is_end:
+            self.order_observer(step.name,frame)
         if not step or step.action!='match_and_advance':
             self.lookup.idle()
             return obs
@@ -597,6 +600,7 @@ class Plan:
     daily_activity: bool=False
     retry_cursor: bool=False
     reserve: int=0
+    quick_finish: bool=False
 
     def __post_init__(self):
         if type(self.reserve)!=int or not 0<=self.reserve<=LEISURE_CAP:
@@ -695,14 +699,90 @@ def order_progressed(previous,current):
     new={m.slot_index:m.candidate_index for m in current.target_matches}
     if new==old:
         return all(current.marker_states[i] for i in new.values())
+    # On a row change the same bean can survive for a few frames before the
+    # new cup appears. wait() requires two identical readings to accept it.
+    if current.step.name=='step1' and old and old.items()<new.items():
+        return all(i in new.values() for i,on in enumerate(current.marker_states) if on)
     # A single missing icon during a transition does not identify a new order.
     return not any(current.marker_states) and any(new[i]!=old[i] for i in new.keys() & old.keys())
+
+
+class _QuickFinishReady(Exception):
+    """Interrupt brewing before clicking any ingredients of the next order."""
+
+
+def coffee_revenue(reader,frame):
+    # The banknote icon left of the number can itself be read as a zero.
+    words=reader.words(color720(frame),1184,22,1253,59,.85,2)
+    scores=[int(t) for t,x,y in words if x>1202 and re.fullmatch(r'[1-9][0-9]{1,3}',t)]
+    return scores[0] if len(scores)==1 else None
+
+
+def coffee_pause_exit(reader,frame):
+    img=color720(frame)
+    title=reader.words(img,24,20,211,110,.83,1.5)
+    if len(title)!=1 or title[0][0]!='暂停中':return None
+    buttons=reader.words(img,79,566,226,681,.83,2)
+    if not any(t=='继续制作' and 580<=y<=611 for t,x,y in buttons):return None
+    return next(((x,y) for t,x,y in buttons
+                 if t=='退出经营' and 103<=x<=150 and 642<=y<=670),None)
+
+
+def coffee_end_confirm(reader,frame):
+    words=reader.words(color720(frame),385,244,889,461,.83,2)
+    if len(words)!=4:return None
+    if not any(t=='结束经营' and 262<=y<=291 for t,x,y in words):return None
+    if not any(t.rstrip('?？')=='是否结束当前的日常营业关卡' and 335<=y<=369 for t,x,y in words):return None
+    if not any(t=='取消' and 493<=x<=556 and 411<=y<=441 for t,x,y in words):return None
+    return next(((x,y) for t,x,y in words
+                 if t=='确认' and 725<=x<=783 and 411<=y<=441),None)
+
+
+class CoffeeOrders:
+    """Count a delivery once on return from brewing, never on a click or an attempted round."""
+    def __init__(self,task):
+        self.task=task
+        self.pending=False
+        self.revenue=self.delivered=0
+
+    def observe(self,step,frame):
+        from screen import CaptureUnavailable,StaleFrame
+        if step in ('step2','step3','step4'):
+            self.pending=True
+            return
+        if step!='step1' or not self.pending:return
+        self.pending=False
+        task=self.task
+        try:
+            score=coffee_revenue(task.v,frame)
+            task.pause(.07)
+            fresh=task.bridge.grab()
+            if selection_page(gray720(fresh))!='step1':return
+            current=coffee_revenue(task.v,fresh)
+            # Step1 can fade in a frame ahead of the new total.
+            if (score is None or score<=self.revenue) and current and current>self.revenue:
+                score=current
+                task.pause(.07)
+                fresh=task.bridge.grab()
+                if selection_page(gray720(fresh))!='step1':return
+                current=coffee_revenue(task.v,fresh)
+            if score is None or score<=self.revenue or current!=score:
+                task.report('快速结算 · 未核实本单营收增长，未计入交付数')
+                return
+        except (CaptureUnavailable,StaleFrame):
+            return
+        self.revenue=score
+        self.delivered+=1
+        task.report(f'快速结算 · 已交付 {self.delivered}/5 单，营业额 {score} PT')
+        if self.delivered>=5:
+            raise _QuickFinishReady(score)
 
 
 class Affairs:
     """Advance only after verifying the destination of each input."""
     def __init__(self,bridge,bot,report,plan,reader):
         self.plan = plan
+        self.quick_verified=False
         self.v = reader
         self.spent = self.done = self.coins = self.failures = 0
         self.bridge = bridge
@@ -920,10 +1000,10 @@ class Affairs:
         return self.open_service(stage,frame)
 
     def result_click(self,action,point):
-        """Only these three navigation targets can be retried. Never retry a debit."""
+        """Only these navigation targets can be retried. Never retry a debit."""
         from screen import CaptureUnavailable,StaleFrame
         from vine_entry import same_entry
-        label={'score':'评分页空白处','replay':'重新挑战','skip_pending':'跳过奖励确认'}[action]
+        label={'score':'评分页空白处','replay':'重新挑战','skip_exit':'跳过并退出','skip_pending':'跳过奖励确认'}[action]
         if action!='score' and (not self.manual or self.plan.budget):
             raise core.BotError('跳过奖励与当前设置冲突，未操作')
 
@@ -936,6 +1016,8 @@ class Affairs:
             elif action=='replay':
                 if service_screen(g)=='claim' and visible(g,'retry',.82,(548,630,742,693)):
                     return (640,659)
+            elif action=='skip_exit':
+                if can_skip_exit(g):return (414,659)
             else:
                 return coffee_skip_prompt(frame,g,self.v)
 
@@ -974,16 +1056,14 @@ class Affairs:
         return self.wait({'claim','receipt','failed'},15,'已确认营业评分，未进入奖励页，未操作奖励')
 
     def skip_and_exit(self,stage):
-        """Leave an unclaimed result once. Never use the reward or replay buttons."""
+        """Leave an unclaimed result. Never use the reward or replay buttons."""
         if not self.manual or self.plan.budget:
             raise core.BotError('跳过奖励与当前设置冲突，请手动确认')
         destinations={'daily','peak','counter'}
         if stage=='claim':
-            if not can_skip_exit(gray720(self.bridge.grab())):
-                raise core.BotError('未确认「跳过并退出」，已保留奖励')
             self.report('入口复核 · 不领奖，跳过并退出')
-            click720(self.bridge,414,659)
-            stage,frame=self.wait(destinations|{'skip_pending'},15,'未确认跳过并退出，未重复点击')
+            self.result_click('skip_exit',(414,659))
+            stage,frame=self.wait(destinations|{'skip_pending'},15,'未确认跳过并退出，已停止操作')
             if stage!='skip_pending':return stage,frame
         self.result_click('skip_pending',self.entry_point)
         return self.wait(destinations|{'playing'},30,'未确认跳过奖励后的页面，已停止操作',True)
@@ -1018,6 +1098,7 @@ class Affairs:
         return self.start_menu(stage,frame)
 
     def start_menu(self,stage,frame):
+        self.quick_verified=False
         if stage not in ('daily','peak'):
             return stage
         if stage!=self.plan.mode:
@@ -1051,6 +1132,7 @@ class Affairs:
                        retry=lambda p:self.click_entry(stage,label,p,retry=True))
         self.wait({'playing'},self.bridge.config.wait_for_first_step_seconds,
                   '未确认进入咖啡制作，未计入局数',allow_session=True,starting=True)
+        self.quick_verified=(stage=='daily' and self.manual and self.plan.quick_finish is True)
         self.report('入口复核 · 已进入咖啡制作')
         return stage
 
@@ -1142,11 +1224,49 @@ class Affairs:
         if stage!='playing':
             self.start_menu(stage,frame)
 
+    def end_service(self,score):
+        frame=self.bridge.grab()
+        if selection_page(gray720(frame))!='step1' or coffee_revenue(self.v,frame)!=score:
+            raise core.AbortRequested('快速结算 · 制作画面已变化，未退出经营')
+        self.report('快速结算 · 已核实 5 单，打开营业暂停菜单')
+        self.bridge.interact('menu')
+        self.quick_click(coffee_pause_exit,'退出经营')
+        self.quick_click(coffee_end_confirm,'结束经营 · 日常营业确认')
+
+    def quick_click(self,detector,label):
+        from screen import CaptureUnavailable,StaleFrame
+        from vine_entry import same_entry
+        def target():
+            return detector(self.v,self.bridge.grab())
+        deadline=time.monotonic()+5
+        last=None
+        while time.monotonic()<deadline:
+            self.pause(.12)
+            try:point=target()
+            except (CaptureUnavailable,StaleFrame):point=None
+            if point and same_entry(point,last):
+                self.report(f'快速结算 · 已复核「{label}」')
+                click720(self.bridge,*point,entry_check=lambda:same_entry(target(),point))
+                return
+            last=point
+        raise core.AbortRequested(f'快速结算 · 未确认「{label}」，已停止')
+
+    def brew(self,orders):
+        if orders is None:return self.bot._run_session()
+        self.bot.analyzer.order_observer=orders.observe
+        try:
+            return self.bot._run_session()
+        finally:
+            self.bot.analyzer.order_observer=None
+
     def finish_session(self):
+        orders=CoffeeOrders(self) if self.quick_verified else None
         results={'score','failed_score','claim','receipt','failed'}
         while True:
             try:
-                self.bot._run_session()
+                self.brew(orders)
+            except _QuickFinishReady as ready:
+                self.end_service(ready.args[0])
             except _SelectionInterrupted as exc:
                 if self.plan is None:raise
                 self.report(f'制作复核 · {exc}，暂停点击，等待选中、换单或结算')

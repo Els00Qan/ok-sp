@@ -1,6 +1,7 @@
 """Training goals with offline item associations and user-reviewed stock."""
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date
+from server_profile import DEFAULT as DEFAULT_SERVER
 from pathlib import Path
 import json
 
@@ -24,13 +25,6 @@ MANUAL_HINT=('在背包的「养成材料」页扫描目标，核对结果后填
              '材料足够或次数用尽即停止，不补充体力。')
 OPTIONS=tuple((f'{group} · {target_label(name)}',group,name)
               for group,names in GROUPS.items() for name in names)
-
-
-def week_start():
-    # Local week boundaries only trigger a fresh probe. A clock change
-    # never grants a claim without the game's own counter.
-    today=date.today()
-    return (today-timedelta(days=today.weekday())).isoformat()
 
 
 @dataclass
@@ -81,9 +75,10 @@ Goal=TrainingGoal
 
 class TrainingGoals(QObject):
     """Build an ordered batch and reconcile its receipts on the UI thread."""
-    def __init__(self,panel,folder:Path):
+    def __init__(self,panel,folder:Path,*,server=None):
         super().__init__()
         self.panel=panel
+        self.server=server or getattr(panel,"server_profile",DEFAULT_SERVER)
         self.folder=Path(folder) if folder is not None else None
         self.enabled=False
         self.goals=[]
@@ -91,7 +86,7 @@ class TrainingGoals(QObject):
         self.last_spent=0
         self._active=None
         self._page=None
-        self._account_uid=''
+        self._account_uid=self.server.uid
         self.load()
 
     @property
@@ -117,7 +112,7 @@ class TrainingGoals(QObject):
 
     def load(self):
         self.auto_scan=False
-        self.quota_week=week_start()
+        self.quota_week=self.server.week_start()
         self.drop_report=''
         self.role=''
         self.candidate=None
@@ -229,7 +224,7 @@ class TrainingGoals(QObject):
         self.goals[index]=goal
         if goal.group==WEEKLY:
             self._sync_weekly(goal.remaining)
-            if 'remaining' in changes:self.quota_week=week_start()
+            if 'remaining' in changes:self.quota_week=self.server.week_start()
         self.save()
         if self._page is not None:
             if rebuild:self._rebuild_goals()
@@ -261,7 +256,7 @@ class TrainingGoals(QObject):
         first=bosses[0][1].name if priority and bosses else ''
         if first:
             rows=sorted(bosses,key=lambda pair:not pair[1].gap)+[(i,g) for i,g in rows if g.group!=WEEKLY]
-        refresh=self.quota_week<week_start() and any(g.gap or first for _,g in bosses)
+        refresh=self.quota_week!=self.server.week_start() and any(g.gap or first for _,g in bosses)
         if refresh:
             # Include exhausted bosses in navigation only. The saved zero
             # remains intact until a stable on-screen counter replaces it.
@@ -304,7 +299,7 @@ class TrainingGoals(QObject):
             return '培养目标未启用 · 保持原每日任务设置'
         active=[g for _,g in self.candidates()]
         bosses=[g for _,g in sorted(self.candidates()) if g.group==WEEKLY]
-        if self.quota_week<week_start() and bosses:
+        if self.quota_week!=self.server.week_start() and bosses:
             return '已跨周 · 下次历练先核对周本难度页，按游戏内实际剩余次数领取'
         if bosses and self._weekly_remaining():
             first=next((g for g in bosses if g.gap),bosses[0])
@@ -387,7 +382,7 @@ class TrainingGoals(QObject):
             raise ValueError('培养目标分项账单与已确认消耗不符，请核对')
         if any(n.group==WEEKLY for n in batch.needs) and (not batch.refresh_weekly or progress.quota_checked):
             self._sync_weekly(0 if weekly_trial or progress.exhausted else progress.weekly)
-            if progress.quota_checked:self.quota_week=week_start()
+            if progress.quota_checked:self.quota_week=self.server.week_start()
         stock,review,self.drop_report=progress.reconcile()
         for goal in self.goals:
             if goal.item in stock:goal.actual=stock[goal.item]
@@ -493,7 +488,7 @@ class TrainingGoals(QObject):
             return
         old=self._weekly_remaining()
         old_week=self.quota_week
-        self.quota_week=week_start()
+        self.quota_week=self.server.week_start()
         self._sync_weekly(remaining)
         if self.save():
             self.weekly_status.setText(status+' · 已同步全部周本目标')
@@ -666,7 +661,7 @@ class TrainingGoals(QObject):
         for widget in (self.read_one,self.read_all,self.read_weekly):
             widget.setEnabled(not self.account_uid and self._active is None)
         if self.account_uid:
-            self.stock_status.setText('轮换账号仅在核对 UID 后自动读取，不能从当前窗口手动导入。')
+            self.stock_status.setText('绑定或轮换账号仅在核对 UID 后自动读取，不能从当前窗口手动导入。')
             self.weekly_status.setText('进本前自动核对账号的共享次数。')
         for spin in self.weekly_spins:
             blocked=spin.blockSignals(True)

@@ -15,6 +15,7 @@ from screen import is_game, win32process, w
 from sound_observer import SoundObserver
 from task_plan import TASKS, MODES, Journal, success
 from training_goals import TrainingGoals
+from server_profile import DEFAULT as DEFAULT_SERVER
 from combat_profiles import CombatProfiles
 from sessions import Sessions
 from account_queue import AccountQueue
@@ -120,7 +121,9 @@ class Suite:
         self.stop_reason=''
         self.p=p
         folder=p.cfgpath.parent/'runtime'/'automation'
-        self.j=Journal(folder)
+        self.server=getattr(p,'server_profile',DEFAULT_SERVER)
+        workspace=self.server.workspace(folder)
+        self.j=Journal(workspace)
         self.sessions=Sessions(p)
         self.notices=Notifications(p,folder)
         self.tools=DeveloperTools(p,None)
@@ -141,7 +144,7 @@ class Suite:
         self.cli=None
         self.pause_after=False
         self.spending=False
-        self.goals=TrainingGoals(p,folder)
+        self.goals=TrainingGoals(p,workspace,server=self.server)
         self.bindings=KeyBindings(p,folder)
         self.profiles=CombatProfiles(p,folder)
         self.patrol=Patrol(p,folder/'routes')
@@ -235,7 +238,9 @@ class Suite:
         self.weekly_days.setVisible(j.mode=='每周')
         self.mode.currentTextChanged.connect(lambda mode:self.weekly_days.setVisible(mode=='每周'))
         self.rotate_at_time=toggle(bool(j.timed_rotation),'定时轮换账号')
-        row(fields,self.rotate_at_time,label('到点执行「子会话」中的账号轮换，需要游戏已启动'))
+        self.rotate_at_time.setEnabled(self.server.rotation_allowed)
+        rotation_hint='到点执行「子会话」中的账号轮换，需要游戏已启动' if self.server.rotation_allowed else '国际服或绑定 UID 时不自动轮换账号'
+        row(fields,self.rotate_at_time,label(rotation_hint))
         fields.addWidget(label('按本地时间执行，每周可多选，未勾选则沿用起始日期的星期。错过或忙碌时跳过。修改后需重新注册 Windows 定时启动。',13,ink='dim',wrap=True))
         from plan_tools import PlanTools
         self.plans=PlanTools(self,fields,row)
@@ -434,12 +439,16 @@ class Suite:
             self.last_signal=time.monotonic()
 
     def start(self,*,cli=None,rotation=None,spend=False):
+        if getattr(self.p,'invalid_server',False):
+            self.show_plan(self.p.config_warning)
+            return False
         if self.busy() or self.running or self.j.pending or self.j.blocked:
             self.show_plan('已有任务或未完成的队列')
             return False
         self.cli=cli
         single=cli.task if cli is not None and cli.task!='queue' else None
         if rotation is not None:
+            if not self.server.rotation_allowed:return False
             if cli or not self.store(lambda:self.j.begin_rotation(rotation)):return False
         elif not self.store(lambda:self.j.begin(single)):return False
         self.spending=spend if rotation else self.j.paid and cli is None
@@ -456,6 +465,9 @@ class Suite:
 
     def configure_run(self):
         if self.j.rotation:
+            if not self.server.rotation_allowed:
+                self.interrupt('当前区服配置不允许自动轮换账号')
+                return False
             try:self.rotation_ui.apply()
             except (TypeError,KeyError,ValueError,OSError) as exc:
                 self.interrupt('轮换方案无法应用 · '+str(exc))
@@ -741,7 +753,7 @@ class Suite:
                 item=r['entries'][0]
                 self.handoff.identity=identity
                 self.handoff.account=dict(phone=item['phone'],uid=item['uid'],allow_switch=r['first'],
-                                          monthly=p.monthly_prompt.isChecked(),resume=self.recovering)
+                                          monthly=p.monthly_prompt.isChecked(),resume=self.recovering,profile=self.server)
             self.handoff.thread.start()
 
     def watchdog(self,h):

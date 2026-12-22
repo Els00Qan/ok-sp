@@ -184,13 +184,21 @@ def door_objective(v,img,g):
     quality=score(g,'doors')
     if v is None or quality<.40:return False
     line=''.join(t for t,_,_ in v.words(img,33,185,216,222,.65,2.5))
-    if '选择' not in line or '房间' not in line:return False
-    # At the merchant, the floating label can overlap the middle of the
-    # objective. Require a stronger template and both undamaged ends.
-    # On bright wallpaper OCR can drop just 门 although both ends and the
-    # objective icon are clear. Keep the exact remaining sentence in this case.
-    return ('门进入' in line or (quality>.63 and '扇门进' in line)
-            or (quality>.73 and line=='选择一扇进入下一房间'))
+    if '选择' in line and '房间' in line:
+        if ('门进入' in line or (quality>.63 and '扇门进' in line)
+                or (quality>.73 and line=='选择一扇进入下一房间')):
+            return True
+    # The floating 补给商店 sign can obscure the entire left half of the
+    # objective. Verify the unobscured half independently in the room HUD.
+    if (line.endswith('进入下一房间') and quality>.55
+            and score(g,'exit')>.75 and score(g,'level')>.76 and not timed_battle(g)):
+        x,y=T['xy_doors']
+        h,w=T['doors'].shape
+        tail=T['doors'][:,w//2:]
+        strip=g[y-4:y+h+4,x+w//2-4:x+w+4]
+        _,q,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(strip,tail,cv2.TM_CCOEFF_NORMED))
+        return q>.78 and strip[dy:dy+h,dx:dx+tail.shape[1]].std()>.55*tail.std()
+    return False
 
 
 def timed_battle(g):
@@ -806,7 +814,9 @@ class Hotel:
                 if self.chest.floor and not self.chest.phase:
                     # Loading the saved room is not time spent walking to its chest.
                     self.chest.reset_room()
+                attempted=self.route.grapple_floors
                 self.route=Route(self.route.build)
+                self.route.grapple_floors=attempted
                 self.path=Approach()
                 self.started=False
                 self.start_attempts=self.start_hits=0
@@ -946,6 +956,7 @@ class Hotel:
                     self.route.interrupt()
                     return self.phone.approach(img,g,v,now,score(g,'key'),background=self.route.background)
                 self.route.click_ms=cfg.get('hotel_click_ms',100)
+                self.route.grapple_enabled=bool(cfg.get('hotel_grapple') and cfg.get('hotel_start') and interaction_label()=='F')
                 route=self.route.observe(img,g,stage,now,v)
                 if stage in ('doors','shop_exit') and v is not None and now>=self.route.until:
                     # A vendor prompt can coexist with the exit objective.

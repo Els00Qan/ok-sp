@@ -41,6 +41,26 @@ class ExitTests(unittest.TestCase):
             self.assertEqual(ge.snapshot(0,None)[2],procs[1:5])
             self.assertEqual(ge._launcher_root(None,self.version/ge.LAUNCHER),self.root)
 
+    def test_global_cleanup_stays_under_client_installation(self):
+        binary=self.version/ge.GLOBAL_LAUNCHER
+        binary.parent.mkdir()
+        binary.touch()
+        self.paths[2].touch()
+        game,helper,other=[Mock(pid=i) for i in range(3)]
+        game.exe.return_value=str(self.paths[0])
+        helper.exe.return_value=str(binary)
+        other.exe.return_value=str(self.root/'other'/'1.2'/ge.LAUNCHER)
+        with patch.object(psutil,'Process',return_value=game), \
+             patch.object(ge,'_session',return_value=1), \
+             patch.object(ge,'_clients',return_value=[helper,other]):
+            self.assertEqual(ge.snapshot(0,None)[2],[helper])
+            # Two channels sharing the same installation root cannot share cleanup.
+            other_path=self.version/ge.LAUNCHER
+            other_path.touch()
+            other.exe.return_value=str(other_path)
+            self.assertEqual(ge.snapshot(0,None)[2],[])
+            self.assertEqual(ge.snapshot(0,binary)[2],[helper])
+
     def test_cancel_reopened_game_and_pid_reuse(self):
         game,helper=Mock(),Mock()
         targets=(game,1,[helper])

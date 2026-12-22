@@ -30,7 +30,12 @@ def find(g,key,q=.80,region=None):
     t=BANK[key]
     h,w=t.shape
     x,y=BANK['xy_'+key]
-    x1,y1,x2,y2=region or (x-4,y-4,x+w+4,y+h+4)
+    return _find_template(g,t,q,region or (x-4,y-4,x+w+4,y+h+4))
+
+
+def _find_template(g,t,q,region):
+    h,w=t.shape
+    x1,y1,x2,y2=region
     area=g[y1:y2,x1:x2]
     if area.shape[0]<h or area.shape[1]<w:return None
     _,strength,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(area,t,cv2.TM_CCOEFF_NORMED))
@@ -38,6 +43,14 @@ def find(g,key,q=.80,region=None):
     patch=area[v:v+h,u:u+w]
     if patch.std()<=.65*t.std():return None
     return x1+u+w//2,y1+v+h//2
+
+
+def blank_prompt(g):
+    if find(g,'blanks',.58,(568,623,708,674)) is not None:return True
+    # At native 720p the gold table rim can shift under 点击空白处继续.
+    # Match the lettering alone, preserving the original centre search range.
+    text=BANK['blanks'][8:-8,10:-10]
+    return _find_template(g,text,.65,(578,631,698,666)) is not None
 
 
 def positions(n=8):

@@ -9,8 +9,9 @@ import threading
 import time
 import resilience
 import monthly_ledger
+from server_profile import DEFAULT as DEFAULT_SERVER
 from account_vision import read_uid
-from screen import binding
+from screen import GAME, binding, game_pids, game_window_issue
 
 import numpy as np
 import pythoncom
@@ -24,9 +25,10 @@ from simple_combat import page
 from vision import Vision
 from viewport import Viewport, client_point, game_frame, physical_shape, task_frame
 
-GAME='silverpalaceclient-win64-shipping.exe'
-LAUNCHER='silverpalacelaunchercn.exe'
-LAUNCHER_NAMES=('launcher.exe',LAUNCHER)
+LAUNCHER_FILES=('Launcher.exe','SilverPalaceLauncherCN.exe','SilverPalaceLauncherGlobal.exe')
+LAUNCHER_NAMES=tuple(name.lower() for name in LAUNCHER_FILES)
+STUB,LAUNCHER,GLOBAL_LAUNCHER=LAUNCHER_NAMES
+LAUNCHER_TITLES={'白银之城','白银之城global','silverpalace','silverpalaceglobal'}
 CARDS=('monthly','monthly_close')
 MONTHLY_DISABLED='月卡自动处理已关闭，请手动领取或关闭小月卡后继续，任务已停止'
 MONTHLY_RECORDED='该账号今日已有领取记录，小月卡仍在，请手动核对后继续'
@@ -38,8 +40,9 @@ with np.load(ASSETS / 'entry_hud.npz',allow_pickle=False) as hud:
                         for s in (.5,.667,1.,.75,.4,.333,.55,.6,.8,.45))
 AUTH='需要手动登录 · 请完成账号或验证操作，正在持续识别'
 SAVED_LOGIN='请手动点击「一键登录」 · 正在持续识别，登录后自动继续'
-LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN}
-STAGE_NAMES={'auth':'账号登录或验证','saved_login':'已有账号 · 一键登录',
+LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN,
+             'server':'请手动确认游戏区服 · 选服完成后自动继续'}
+STAGE_NAMES={'server':'手动选服','auth':'账号登录或验证','saved_login':'已有账号 · 一键登录',
              'enter':'已登录 · 点击进入游戏','monthly':'小月卡 · 点击领取',
              'monthly_close':'小月卡 · 点击空白区域关闭',
              'reward':'奖励页 · 点击空白处继续','resources':'资源下载或校验',
@@ -53,7 +56,7 @@ WORLD_GRACE=8.  # The world HUD can precede the login overlay by several seconds
 RESTART_GRACE=90.
 ENTRY=re.compile(r'(?:请)?(?:点击|轻触)?(?:屏幕|任意位置|任意处)?(?:进入游戏|开始游戏|进入白银之城|进入|开始|继续)')
 ACCOUNT=re.compile('密码|验证码|扫码|二维码|登录账号|账号登录|帐号登录|手机登录|手机号|短信登录|实名|人脸验证|扫码登陆|通行证登录|切换登录方式|[+]86')
-REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|切换服务器|重新下载|卸载游戏')
+REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|重新下载|卸载游戏')
 
 
 def official_identity(path):
@@ -71,27 +74,34 @@ def official_identity(path):
     return False
 
 
-def official_error(path):
-    """Return a specific rejection reason, or '' when the launcher is valid.
+def launcher_types(root):
+    """Identify channels from the installed binaries, not a custom directory name."""
+    return {name for name in (LAUNCHER,GLOBAL_LAUNCHER)
+            if (root/name).is_file() or any(f.is_file() for f in root.glob('*/'+name))}
 
-    Launcher validation is deliberately independent of the game-body path:
-    the game may live on another drive or a custom folder, and the launcher
-    may be a custom-folder copy / the versioned SilverPalaceLauncherCN.exe.
-    """
+
+def launcher_channel(path):
+    """Return the known channel of a selected executable, or None for a generic stub."""
+    target=Path(path)
+    name=target.name.lower()
+    if name in (LAUNCHER,GLOBAL_LAUNCHER):return name
+    channels=launcher_types(target.parent)
+    return next(iter(channels)) if len(channels)==1 else None
+
+
+def official_error(path):
+    """Game files can live on another drive. Check only the launcher itself."""
     if not path:return '未选择启动器文件。'
     target=Path(path)
-    root=target.parent
-    if target.name.lower() not in LAUNCHER_NAMES:
-        return '文件名不是 Launcher.exe 或 SilverPalaceLauncherCN.exe。'
-    if not target.is_file():
-        return '找不到 Launcher.exe / SilverPalaceLauncherCN.exe，文件可能已被移动或删除。'
-    if official_identity(target):return ''
-    if target.name.lower()==LAUNCHER:return ''
-    # Older/renamed folders without readable metadata still work when the
-    # usual Launcher.exe + <version>/SilverPalaceLauncherCN.exe layout exists.
-    if any(root.glob('*/SilverPalaceLauncherCN.exe')):return ''
-    return ('未识别到官方启动器：缺少 SilverPalaceLauncherCN 版本子目录，'
-            '文件也没有 SilverPalace Launcher 版本信息。')
+    files=' / '.join(LAUNCHER_FILES)
+    if target.name.lower() not in LAUNCHER_NAMES:return f'文件名不是 {files}。'
+    if not target.is_file():return f'找不到 {files}，文件可能已被移动或删除。'
+    if target.name.lower()!=STUB:return ''
+    channels=launcher_types(target.parent)
+    if len(channels)>1:return '同一目录检测到国服和国际服，请选择对应的版本程序。'
+    if channels or official_identity(target):return ''
+    return ('未识别到官方启动器，缺少 SilverPalaceLauncherCN 或 SilverPalaceLauncherGlobal '
+            '程序或版本子目录，也没有官方启动器版本信息。')
 
 
 def official(path):
@@ -99,32 +109,33 @@ def official(path):
 
 
 def launcher_entry(path):
-    """Prefer the root Launcher.exe when the versioned binary was selected."""
+    """Prefer a bootstrap only when it belongs to the selected channel."""
     target=Path(path)
-    if target.name.lower()==LAUNCHER:
-        stub=target.parent.parent/'Launcher.exe'
-        if stub.is_file() and official(str(stub)):return str(stub)
+    name=target.name.lower()
+    if name in (LAUNCHER,GLOBAL_LAUNCHER):
+        for folder in (target.parent,target.parent.parent):
+            stub=folder/'Launcher.exe'
+            if stub.is_file() and launcher_types(folder)=={name}:return str(stub)
     return str(target)
+
+
+def launcher_title(text):
+    return ''.join(text.split()).casefold()
 
 
 def _shortcut_links():
     seen=set()
     desktop=(shellcon.CSIDL_DESKTOPDIRECTORY,shellcon.CSIDL_COMMON_DESKTOPDIRECTORY)
-    for folder in desktop:
-        try:link=Path(shell.SHGetFolderPath(0,folder,None,0))/'白银之城.lnk'
+    for folder in (*desktop,shellcon.CSIDL_PROGRAMS,shellcon.CSIDL_COMMON_PROGRAMS):
+        try:
+            base=Path(shell.SHGetFolderPath(0,folder,None,0))
+            links=base.glob('*.lnk') if folder in desktop else base.rglob('*.lnk')
+            for link in links:
+                if launcher_title(link.stem) not in LAUNCHER_TITLES:continue
+                if link not in seen and link.is_file():
+                    seen.add(link)
+                    yield link
         except (OSError,pythoncom.com_error):continue
-        if link.is_file() and str(link).lower() not in seen:
-            seen.add(str(link).lower()); yield link
-    for folder in (getattr(shellcon,'CSIDL_PROGRAMS',None),getattr(shellcon,'CSIDL_COMMON_PROGRAMS',None)):
-        if folder is None:continue
-        try:base=Path(shell.SHGetFolderPath(0,folder,None,0))
-        except (OSError,pythoncom.com_error):continue
-        try:links=list(base.rglob('*.lnk'))
-        except OSError:continue
-        for link in links:
-            if link.name.lower() not in ('白银之城.lnk','silver palace.lnk','silverpalace.lnk'):continue
-            if str(link).lower() in seen:continue
-            seen.add(str(link).lower()); yield link
 
 
 def _shortcut_target(link):
@@ -136,35 +147,32 @@ def _shortcut_target(link):
         return ''
 
 
-def _running_launcher():
-    """Find an already-running official launcher, wherever it is installed."""
-    try:processes=psutil.process_iter(['name','exe'])
-    except (psutil.Error,OSError):return ''
-    for proc in processes:
+def _running_launchers():
+    for proc in psutil.process_iter(['name']):
         try:
-            info=getattr(proc,'info',{}) or {}
-            name=(info.get('name') or '').lower()
+            name=(proc.info.get('name') or '').lower()
             if name not in LAUNCHER_NAMES:continue
-            exe=info.get('exe') or ''
-            if not exe:exe=proc.exe()
-            candidate=Path(exe)
-            if name=='launcher.exe':
-                if official(str(candidate)):return str(candidate)
-                continue
-            stub=candidate.parent.parent/'Launcher.exe'
-            if stub.is_file() and official(str(stub)):return str(stub)
-            if official(str(candidate)):return str(candidate)
-        except (psutil.Error,OSError,AttributeError):
+            path=proc.info.get('exe') or proc.exe()
+            if path and Path(path).name.lower()==name:yield path
+        except (psutil.Error,OSError):
             continue
-    return ''
 
 
 def discover():
-    """Find the launcher: shortcuts first, then an already-running process."""
-    for link in _shortcut_links():
-        path=_shortcut_target(link)
-        if official(path):return launcher_entry(path)
-    return _running_launcher()
+    """Prefer a single running installation. Never pick a channel by iteration order."""
+    shortcuts=(_shortcut_target(link) for link in _shortcut_links())
+    for candidates in (_running_launchers(),shortcuts):
+        found={}
+        try:
+            for path in candidates:
+                if official(path):
+                    target=launcher_entry(path)
+                    found.setdefault(Path(target).resolve(),target)
+                    if len(found)>1:return ''
+        except (psutil.Error,OSError):
+            return ''
+        if found:return next(iter(found.values()))
+    return ''
 
 
 @dataclass(frozen=True)
@@ -216,6 +224,10 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None):
         return pts[0] if len(pts)==1 else ()
     if ACCOUNT.search(words):return Cue('auth')
     if REVIEW.search(words):return Cue('review')
+    if re.search('(?:选择|切换)(?:服务器|区服)|服务器列表|(?:Select|Change|Switch)Server|ServerSelection',words,re.I):
+        return Cue('server')
+    if any(re.fullmatch('SignIn|LogIn|VerificationCode|EmailAddress|邮箱登录|第三方登录|邮箱验证码',s,re.I)
+           for s,_,_ in rows):return Cue('auth')
     # Some OCR passes drop the initial horizontal stroke in 一键登录.
     login=one('一?键登[录陆]',588,432,692,475)
     if not launcher and login and one('登[录陆]其他[账帐]号',560,477,720,513):
@@ -229,8 +241,11 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None):
     if any(s in ('登录','登陆','立即登录','一键登录','注册','登录其他账号','登录其他帐号') for s,_,_ in rows):
         return Cue('auth')
     if launcher:
-        if re.search('游戏运行中|正在启动|下载中|更新中|正在更新|校验中',words):return Cue('busy')
-        btn=one('启动游戏|开始游戏|进入游戏',955,510,1240,654)
+        if re.search('游戏运行中|正在启动|下载中|更新中|正在更新|校验中|GameRunning|StartingGame|'
+                     'Downloading|Updating|Verifying',words,re.I):return Cue('busy')
+        if re.search('SignIn|LogIn|VerificationCode|UserAgreement|PrivacyPolicy|SwitchAccount',words,re.I):
+            return Cue('review')
+        btn=one('启动游戏|开始游戏|进入游戏|(?i:startgame|launchgame)',955,510,1240,654)
         return Cue('start',btn) if btn else Cue('idle')
     if one('提示',565,224,717,297) and one('更新已完成[，,]?请重新启动游戏[。!！]?',433,325,849,390):
         btn=one('确认',583,448,705,498)
@@ -327,7 +342,7 @@ def recognize(img,launcher,reader):
             extra=[(s,x,y) for s,x,y in full if not (350<=x<=930 and 200<=y<=513
                    and (re.fullmatch('一?键登[录陆]|登[录陆]其他[账帐]号',s) or hash(s)==decision.account_key))]
             return classify(center+extra)
-        if decision.kind in ('confirm','auth','saved_login','review'):return decision
+        if decision.kind in ('confirm',*LOGIN_HINTS,'review'):return decision
         if point:
             x,y=point
             local=reader.words(small,x-153,max(0,y-37),x+153,min(720,y+37),.75,2)
@@ -403,10 +418,6 @@ class Flow:
                 and not (cue.kind=='confirm' and self.restarted))
 
 
-def game_pids():
-    return {p.pid for p in psutil.process_iter(['name']) if (p.info.get('name') or '').lower()==GAME}
-
-
 def multiple_game_windows():
     windows=[]
     w.EnumWindows(lambda h,_:windows.append(h) if is_game(h) else None,None)
@@ -435,19 +446,36 @@ def sole_current_game(pids):
 
 def is_launcher(hwnd,path):
     try:
-        if not (path and w.IsWindowVisible(hwnd) and w.GetWindowText(hwnd).strip()=='白银之城'):return False
+        if not path or not w.IsWindowVisible(hwnd):return False
+        title=launcher_title(w.GetWindowText(hwnd))
+        if title not in LAUNCHER_TITLES:return False
         proc=psutil.Process(win32process.GetWindowThreadProcessId(hwnd)[1])
         name=proc.name().lower()
         if name not in LAUNCHER_NAMES:return False
-        try:exe=Path(proc.exe()).resolve()
-        except (psutil.Error,OSError):exe=None
         selected=Path(path).resolve()
-        if exe and exe.parent.parent==selected.parent:return True
-        # Launcher and game may be in different folders, or the selected
-        # Launcher.exe may be a bootstrap outside the running version folder.
-        # Match by the official process name / selected launcher validity.
-        return name==LAUNCHER or official(str(selected)) or bool(exe and official_identity(exe))
+        selected_name=selected.name.lower()
+        if selected_name not in LAUNCHER_NAMES:return False
+        if title.endswith('global') and LAUNCHER in (name,selected_name):return False
+        # Named launchers can move between version directories. A generic
+        # Launcher.exe must match the selected installation by path.
+        if selected_name!=STUB and name!=STUB:return name==selected_name
+        exe=Path(proc.exe()).resolve()
+        if exe.name.lower()!=name:return False
+        if name==STUB:return exe==Path(launcher_entry(selected))
+        return selected.parent in (exe.parent,exe.parent.parent)
     except (psutil.Error,w.error,OSError):return False
+
+
+def game_channel(pid):
+    """Only infer from a client installed beneath an identifiable launcher."""
+    try:
+        exe=Path(psutil.Process(pid).exe()).resolve()
+        if exe.name.lower()==GAME and exe.parent.match('SilverPalace/Binaries/Win64') and len(exe.parents)>4:
+            stub=exe.parents[4]/'Launcher.exe'
+            if stub.is_file():return launcher_channel(stub)
+    except (OSError,psutil.Error):
+        pass
+    return None
 
 
 def launcher_window(path):
@@ -681,12 +709,15 @@ class Entry(QObject):
         background=getattr(getattr(self,'plan',None),'background',False)
         mouse_guard=getattr(getattr(self,'plan',None),'mouse_guard',False)
         monthly_enabled=getattr(getattr(self,'plan',None),'monthly_prompt',True)
+        profile=getattr(self,'server_profile',DEFAULT_SERVER)
+        def sample_uid():
+            return read_uid(task_frame(img),reader,digits=len(profile.uid) or 10)
         login_seen=False
         first_uid=''
         monthly_at=None
         monthly_owner=None
         monthly_uid=''
-        self.game_launcher_path=path
+        self.game_launcher_path=None  # An existing client can belong to another installation.
         valid_path=None
         valid_launcher=lambda h:is_launcher(h,valid_path)
         cams=(Capture(),Capture(validator=valid_launcher))
@@ -705,10 +736,12 @@ class Entry(QObject):
         reader=None
         opened=False
         started=time.monotonic()
+        next_diagnosis=started+5
         deadline=started+300
         loading_limit=started+1200
         overlap_since=None
         candidate=None
+        checked_clients=set()
         focus_tried=set()
         cursor_woken=set()
         manual_login=None
@@ -784,7 +817,10 @@ class Entry(QObject):
                     if watch and watch[2]=='start':watch=None
                 elif pids or now<flow.wait_spawn:
                     flow.previous=None
-                    show('等待游戏窗口出现或还原')
+                    if pids and now>=next_diagnosis:
+                        show('等待游戏窗口 · '+game_window_issue(pids))
+                        next_diagnosis=now+5
+                    elif not last.startswith('等待游戏窗口'):show('等待游戏窗口出现或还原')
                     continue
                 elif not allow_start:return '请先打开游戏，或勾选启动游戏'
                 elif flow.exited_at and now-flow.exited_at<10:
@@ -794,13 +830,19 @@ class Entry(QObject):
                     if watch and watch[2]=='enter':return '进入游戏时客户端已关闭，已停止'
                     if valid_path is None:
                         show('游戏未启动 · 正在检查官方启动器')
-                        valid_path=path if official(path) else discover()
+                        candidate_path=path or discover()
+                        valid_path=launcher_entry(candidate_path) if official(candidate_path) else ''
+                        # Recheck after slow discovery before associating a launcher with this game.
+                        if game_pids() or locate():
+                            valid_path=None
+                            continue
+                        if path and not valid_path:return '已保存的启动器无效，请在「设置 → 游戏启动器」重新选择'
                         if valid_path:
-                            valid_path=launcher_entry(valid_path)
-                            self.game_launcher_path=valid_path
-                        # Recheck the game after potentially slow shortcut discovery.
-                        if game_pids() or locate():continue
-                    if not valid_path:return '未找到官方启动器，请在「设置 → 游戏启动器」选择 Launcher.exe 或 SilverPalaceLauncherCN.exe'
+                            channel=launcher_channel(valid_path)
+                            if channel and (channel==GLOBAL_LAUNCHER)!=profile.international:
+                                return '区服与启动器不符，请在「设置 → 游戏启动器」核对区服'
+                        self.game_launcher_path=valid_path
+                    if not valid_path:return '未找到唯一的官方启动器，请在「设置 → 游戏启动器」选择国服或国际服启动器'
                     h=launcher_window(valid_path)
                     if not h:
                         flow.previous=None
@@ -814,11 +856,16 @@ class Entry(QObject):
                                 if getattr(exc,'winerror',0)==740:return PERMISSION
                                 return '启动器未能打开，请核对安装路径'
                             opened=True
-                        else:show('等待官方启动器')
+                        else:show('等待官方启动器 · 若已打开，请核对所选服、窗口标题和运行权限')
                         continue
                 valid=valid_launcher if launcher else is_game
                 identity=owner(h)
                 if read_only(h):return PERMISSION
+                if not launcher and identity not in checked_clients:
+                    channel=game_channel(identity[1])
+                    if channel and (channel==GLOBAL_LAUNCHER)!=profile.international:
+                        return '运行中的客户端与区服配置不符，请核对「设置 → 游戏启动器 → 区服设置」'
+                    checked_clients.add(identity)
                 if launcher and now>config_check and (w.GetForegroundWindow()!=h or not w.IsWindowEnabled(h)):
                     config_check=now+2.
                     if retried_config:
@@ -873,7 +920,7 @@ class Entry(QObject):
                     return '轮换期间登录状态改变，请重新核对账号'
                 if launcher or cue.kind in (*LOGIN_HINTS,'enter','connecting','loading','resources','confirm'):
                     login_seen=True
-                auto_login=(cue.kind=='saved_login' and not launcher and allow_start and
+                auto_login=(profile.rotation_allowed and cue.kind=='saved_login' and not launcher and allow_start and
                             cue.point and cue.account_key is not None and self.login_sent is None)
                 if cue.kind in LOGIN_HINTS and not auto_login:
                     if cue.kind=='saved_login' and self.login_sent is not None and time.monotonic()-self.login_sent<8:
@@ -882,7 +929,9 @@ class Entry(QObject):
                     if manual_login!=identity:
                         manual_login=identity
                         self.login_required.emit()
-                    show(LOGIN_HINTS[cue.kind])
+                    if cue.kind=='server':show(profile.label+' · '+LOGIN_HINTS['server'])
+                    elif profile.international:show('国际服 · 请手动完成登录和验证，随后自动继续')
+                    else:show(LOGIN_HINTS[cue.kind])
                     # The wait belongs to the user, not to the last launch click.
                     watch=None
                     flow.previous=None
@@ -900,14 +949,26 @@ class Entry(QObject):
                     # Only sample the UID on transitions. Require two matching reads
                     # before using a receipt, never an account inferred from settings.
                     first_uid=''
-                    if monthly_enabled and (cue.kind in CARDS or
-                            (cue.kind=='world' and (not login_seen or monthly_at is not None))):
-                        first_uid=read_uid(task_frame(img),reader)
+                    if ((profile.uid and cue.kind in ('world','resume','reward',*CARDS)) or
+                            (monthly_enabled and (cue.kind in CARDS or
+                             (cue.kind=='world' and (not login_seen or monthly_at is not None))))):
+                        first_uid=sample_uid()
                     continue
                 if manual_login:
                     if cue.kind in ('idle','busy'):continue
                     manual_login=None
                     show('已离开登录页 · 继续识别游戏')
+                # Do not infer identity from the selected server or a single OCR result.
+                uid=''
+                if first_uid:
+                    second_uid=sample_uid()
+                    if second_uid and second_uid!=first_uid and cue.kind in CARDS:
+                        return '月卡账号 UID 发生变化，请手动核对后继续'
+                    uid=first_uid if second_uid==first_uid else ''
+                    first_uid=''
+                if profile.uid and cue.kind in ('world','resume','reward',*CARDS):
+                    if not uid:return '未能连续核对绑定 UID，请回到显示 UID 的大世界后重试'
+                    if uid!=profile.uid:return '当前 UID 与区服配置不符，未执行日常，请手动确认账号和区服'
                 if cue.kind=='resume':return READY
                 wake_key=(identity,'account' if auto_login else 'title')
                 if (allow_start and not launcher and not bg and not manual_login
@@ -922,12 +983,10 @@ class Entry(QObject):
                         flow.previous=None
                         continue
                 if cue.kind=='world':
-                    uid=first_uid if first_uid and read_uid(task_frame(img),reader)==first_uid else ''
-                    first_uid=''
                     if monthly_at is not None:
                         if identity!=monthly_owner or (uid and monthly_uid and uid!=monthly_uid):
                             return '月卡处理期间账号或窗口已变化，未记账，请重新核对后继续'
-                        if uid:monthly_ledger.mark(uid,monthly_at)
+                        if uid:monthly_ledger.mark(uid,monthly_at,profile)
                         show('已离开小月卡页，已回到大世界')
                     elif flow.reward_clicks:
                         show('已关闭奖励提示，已回到大世界')
@@ -935,23 +994,24 @@ class Entry(QObject):
                         # Login can still produce a delayed general reward even with
                         # monthly claims disabled. Only fast-path a running world.
                         remaining=ceil(WORLD_GRACE-(now-world_since))
-                        if remaining>0 and (login_seen or (monthly_enabled and monthly_ledger.needs_check(uid))):
+                        if remaining>0 and (login_seen or (monthly_enabled and monthly_ledger.needs_check(uid,profile))):
                             show(f'已进入大世界 · 等待登录奖励提示，剩余 {remaining} 秒')
+                            if profile.uid:first_uid=uid
                             continue
                         show('已确认大世界，继续日常')
                     return READY
                 if cue.kind in CARDS:
                     if not monthly_enabled:return MONTHLY_DISABLED
                     if monthly_owner and monthly_owner!=identity:return '月卡处理期间窗口已变化，请重新核对后继续'
-                    if first_uid:
-                        uid=read_uid(task_frame(img),reader)
-                        if uid and (uid!=first_uid or (monthly_uid and monthly_uid!=uid)):
-                            return '月卡账号 UID 发生变化，请手动核对后继续'
-                        if uid:
-                            monthly_uid=uid
-                            if cue.kind=='monthly' and not monthly_ledger.needs_check(uid):
-                                return MONTHLY_RECORDED
-                        first_uid=''
+                    if profile.international and not uid:
+                        return '国际服月卡未能连续核对 UID，请手动处理弹窗后继续'
+                    if uid:
+                        if monthly_uid and monthly_uid!=uid:return '月卡账号 UID 发生变化，请手动核对后继续'
+                        monthly_uid=uid
+                        if cue.kind=='monthly' and not monthly_ledger.needs_check(uid,profile):
+                            return MONTHLY_RECORDED
+                    if profile.international or profile.uid:first_uid=uid
+                if profile.uid and cue.kind=='reward':first_uid=uid
                 if cue.kind=='reward' and flow.reward_clicks>=2 and now-flow.reward_time>4:
                     return '需要手动继续 · 奖励提示仍在，已停止重复点击'
                 if cue.kind in CARDS and not flow.can_send(identity,cue):
