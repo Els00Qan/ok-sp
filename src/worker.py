@@ -301,6 +301,7 @@ class Worker(QObject):
         previous_layout=None
         setup_wait=None
         last_state=None
+        last_drop=None
         try:
             while not self.exit.wait(.025):
                 if not self.live and not self.preparing and not self.probe :
@@ -664,11 +665,17 @@ class Worker(QObject):
                             self.objective.emit(current)
                             prev_task=current
                     mode=("后台" if bg else "前台")+("仅识别" if observing or probe else "运行")
+                    age_ms=round((CLOCK()-stamp)*1000)
                     state_key=(seen.label,seen.action,tuple(seen.point))
                     if state_key!=last_state:
                         self.journal.add('state',label=seen.label,action=seen.action,
                                          point=list(seen.point),background=bool(bg),
                                          observing=bool(observing or probe))
+                        # The GUI status line is otherwise invisible to the log
+                        # file. Record it with the frame age so a dropped click
+                        # can be told apart from a click the game ignored.
+                        print(time.strftime('%Y-%m-%d %H:%M:%S'),
+                              f'状态 · {mode} · {seen.label} · 帧龄 {age_ms}ms',flush=True)
                         last_state=state_key
                     self.status.emit(f"{mode} · {cam.method} · {warning or seen.label} / {layout.label}")
                     if probe or stamp>=update:
@@ -747,6 +754,18 @@ class Worker(QObject):
                             cfg=dict(cfg,refresh=refresh_card)
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
                     if not stable or (not nav and CLOCK()-stamp>.85):
+                        if not stable:
+                            reason_key='窗口或前台状态变化'
+                        else:
+                            reason_key='整帧门 0.85s'
+                        # A stuck page repeats this every frame. Log one line per
+                        # distinct reason so the file stays readable.
+                        key=(mode,seen.label,reason_key)
+                        if last_drop!=key:
+                            print(time.strftime('%Y-%m-%d %H:%M:%S'),
+                                  f'丢弃 · {mode} · {seen.label} · {reason_key} · 帧龄 {round((CLOCK()-stamp)*1000)}ms',
+                                  flush=True)
+                            last_drop=key
                         if director:director.interrupt(CLOCK())
                         attack.release()
                         gate.hits=0
@@ -802,7 +821,15 @@ class Worker(QObject):
                     if hotel_on:
                         recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
                         limit=battle_limit if battle else .8 if recovering else HOTEL_ACTION_TTL
-                        move=seen.action if card_move or CLOCK()-nav_stamp<limit else None
+                        fresh=bool(card_move) or CLOCK()-nav_stamp<limit
+                        move=seen.action if fresh else None
+                        if seen.action and not fresh:
+                            key=('动作门',mode,seen.label,seen.action)
+                            if last_drop!=key:
+                                print(time.strftime('%Y-%m-%d %H:%M:%S'),
+                                      f'丢弃 · {mode} · {seen.label} · 动作门 {limit:g}s · 帧龄 {round((CLOCK()-nav_stamp)*1000)}ms · 动作 {seen.action}',
+                                      flush=True)
+                                last_drop=key
                     elif battle:
                         gate=Gate()
                         move=seen.action if CLOCK()-stamp<battle_limit else None
@@ -927,6 +954,12 @@ class Worker(QObject):
                         result='sent' if sent else ('unknown' if attempt.pressed else 'not_sent')
                         self.journal.add('input',move=move,label=seen.label,background=bool(bg),
                                          pressed=bool(attempt.pressed),result=result)
+                        # Journal records live in memory only. Mirror the input
+                        # outcome to the log file so a refused press is visible.
+                        print(time.strftime('%Y-%m-%d %H:%M:%S'),
+                              f'输入 · {mode} · {seen.label} · {move} · {result} · 帧龄 {round((CLOCK()-stamp)*1000)}ms',
+                              flush=True)
+                        if sent:last_drop=None
                         if door_move and last_door_report!=(hotel.route.floor,result):
                             last_door_report=hotel.route.floor,result
                             message={'sent':'后台投递' if bg else '前台发送',

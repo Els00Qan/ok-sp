@@ -28,6 +28,7 @@ from daily_vision import Plan as DailyPlan, DEFAULT_GROUP, DEFAULT_NAME, DEFAULT
 from entry import AUTH,STOP
 import launcher_ui
 import server_profile
+import detail_log
 from dataclasses import asdict
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
@@ -351,6 +352,21 @@ class Panel(Shell):
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
+    def set_detail_mode(self,enabled):
+        """Session-only verbose logging. Never touches the settings file."""
+        if enabled:
+            path=detail_log.start(ROOT)
+            self.note(('详细模式已开启 · '+Path(path).name+' · 重启后失效') if path
+                      else '详细模式已在运行')
+        else:
+            self.note('详细模式已关闭' if detail_log.stop() else '详细模式已关闭')
+
+    def reveal_detail_log(self):
+        try:
+            detail_log.reveal(ROOT)
+        except OSError:
+            self.note('无法打开日志目录')
+
     def rotation_enabled(self):
         return (self.combat_mode.currentData()=='rotation' and not self.hotel_active
                 and not self.suite.running and not self.suite.patrol.active
@@ -463,6 +479,9 @@ class Panel(Shell):
         cfg.pop('managed_task',None)
         cfg.pop('queue_resume_stay',None)
         cfg.pop('team_rotation',None)
+        # Verbose logging is session-only by design: never persist it.
+        cfg.pop('detail',None)
+        cfg.pop('detail_log',None)
         cfg['combat_mode']=self._hotel_mode if self.hotel_active else self.combat_mode.currentData()
         cfg['assume_combat']=self.buttons['assume_combat'].isChecked()
         cfg.pop('vine_switch_at',None)
