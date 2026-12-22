@@ -1,6 +1,9 @@
 import os,sys,time,json,logging,traceback,ctypes
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
+# Keep the public launcher at the checkout root. Prefer the current modules
+# over loose .py files left by an older portable installation.
+sys.path.insert(0,str(ROOT/'src'))
 # PyAppify stores the Standard checkout and its ignored user files here.
 PACKAGED=(ROOT.name=='working' and ROOT.parent.name=='ok-sp' and ROOT.parent.parent.name=='apps')
 SCHEDULE_WAKE=next((s.partition('=')[2] for s in sys.argv[1:] if s.startswith('--schedule-wake=')),'')
@@ -26,13 +29,14 @@ import launcher_ui
 from vine import VinePlan
 from vine_rules import DEFAULT_STRATEGY
 from affairs import Plan, COFFEE_ESTIMATE, LEISURE_CAP, ACTIVITY_CAP
-from panel_kit import Shell
+from panel_kit import Shell, RunIcon
 from plan_tools import TASK_PREFERENCES
+from task_plan import TASKS
 import psutil
-from PySide6.QtCore import Qt,QTimer,Signal,QLockFile
+from PySide6.QtCore import Qt,QTimer,Signal,QLockFile,QSignalBlocker
 from PySide6.QtGui import QPixmap,QImage,QIcon
 from PySide6.QtWidgets import QApplication,QMessageBox,QSystemTrayIcon
-from qfluentwidgets import FluentIcon, Theme, setTheme
+from qfluentwidgets import Theme, setTheme
 import dashboard
 from update_ui import Updates, VERSION
 from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
@@ -97,6 +101,8 @@ class Panel(Shell):
         self.vine_active=False
         self.running=False
         self.hotel_active=False
+        self._timing_key=''
+        self._timing_start=0.
         self.buttons={}
         self.prev={}
         self.packaged=PACKAGED
@@ -106,7 +112,7 @@ class Panel(Shell):
         self.config_warning=''
         self.config_write_blocked=False
         self.config_corrupt_backup=None
-        cfg=dict(DEFAULTS,**TASK_PREFERENCES,theme='dark',mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
+        cfg=dict(DEFAULTS,**TASK_PREFERENCES,combat_mode='simple',theme='dark',mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  close_launcher_after_start=True,background_mute=False,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
@@ -172,6 +178,7 @@ class Panel(Shell):
         self.preview_updates.toggled.connect(self.updates.clear_preview)
         self.daily.progress.connect(self.entry_note)
         self.daily.login_required.connect(self.prompt_login)
+        self.daily.gate_warning.connect(self.show_gate_warning)
         self.daily.finished.connect(self.entry_done)
         self.worker.objective.connect(self.goal.setText)
         self.worker.objective.connect(self.task_state.setText)
@@ -187,6 +194,7 @@ class Panel(Shell):
         self.worker.status.connect(self.status.setText)
         self.worker.status.connect(self.summary.setText)
         self.worker.event.connect(self.note)
+        self.worker.mode_warning.connect(self.show_mode_warning)
         self.worker.halted.connect(self.halt)
         self.worker.preview.connect(self.picture)
         self.coffee.finished.connect(self.coffee_done)
@@ -260,10 +268,36 @@ class Panel(Shell):
         stop=stop or self.worker.preparing
         if self.power_text.text()!=title:
             self.power_text.setText(title)
-            self.power_icon.symbol=FluentIcon.PAUSE_BOLD if self.running or stop else FluentIcon.POWER_BUTTON
+            symbol=RunIcon.STOP if stop else RunIcon.PAUSE if self.running else RunIcon.POWER
+            self.start.set_kind(symbol.value)
+            self.power_icon.symbol=symbol
+            self.power_icon.tint='danger' if stop else 'ink' if self.running else '#ffffff'
             self.power_icon.refresh()
         self.start.setAccessibleName(title+' F8')
         self.summary.setText(self.status.text())
+        self.refresh_elapsed()
+
+    def refresh_elapsed(self):
+        q=self.suite
+        key=''
+        if self.entering:key='daily'
+        elif self.brewing:key='vine' if self.vine_active else 'coffee'
+        elif self.hotel_active:key='hotel'
+        elif q.patrol.active:key='巡游'
+        elif self.worker.inventory_scanning:key='背包扫描'
+        elif self.running:key='助手'
+        now=time.monotonic()
+        if key!=self._timing_key:
+            self._timing_key=key
+            self._timing_start=now
+            self.elapsed_label.setVisible(bool(key))
+            self.elapsed_label.setToolTip(TASKS.get(key,key)+' · 本次运行耗时' if key else '')
+        if key:
+            start=q.attempt[1] if q.running and q.attempt and q.attempt[0]==key else self._timing_start
+            minutes,seconds=divmod(max(0,int(now-start)),60)
+            hours,minutes=divmod(minutes,60)
+            elapsed=(f'{hours:02d}:' if hours else '')+f'{minutes:02d}:{seconds:02d}'
+            self.elapsed_label.setText(elapsed)
 
     def power(self):
         if self.suite.patrol.active:
@@ -292,12 +326,17 @@ class Panel(Shell):
         self.events.insertItem(0,time.strftime("%H:%M:%S")+"     "+msg)
         if self.events.count()>80:self.events.takeItem(80)
 
+    def rotation_enabled(self):
+        return (self.combat_mode.currentData()=='rotation' and not self.hotel_active
+                and not self.suite.running and not self.suite.patrol.active
+                and not getattr(self,'managed_task',False))
+
     def sync(self,*_):
         if self.entering:return
         cfg=self.worker.edition_config(DEFAULTS)
         cfg.update({k:v.isChecked() for k,v in self.buttons.items()})
         cfg.update(capture_preference=self.capture_preference,show_marks=self.show_marks,hotel=self.hotel_active,
-                   cursor_sync=self.cursor_sync)
+                   cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard)
         cfg['combat_background']=cfg['background']
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
@@ -309,6 +348,15 @@ class Panel(Shell):
         for key in ('navigate','quest_fight'):
             self.buttons[key].setEnabled(cfg['quest'] and not self.brewing)
         editable=not (self.brewing or self.hotel_active)
+        self.combat_mode.setEnabled(editable)
+        self.buttons['assume_combat'].setEnabled(editable and self.combat_mode.currentData()=='simple')
+        if self.hotel_active:
+            cfg['assume_combat']=False
+        elif self.rotation_enabled() and cfg['auto_combat']:
+            cfg['assume_combat']=True
+            if self.running and not self.brewing:
+                from team_workshop import automatic_rotation
+                cfg['team_rotation']=automatic_rotation()
         self.buttons['hotel_start'].setEnabled(editable)
         self.buttons['hotel_route'].setEnabled(editable and cfg['hotel_start'])
         claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
@@ -385,6 +433,9 @@ class Panel(Shell):
         cfg.pop('hotel',None)
         cfg.pop('managed_task',None)
         cfg.pop('queue_resume_stay',None)
+        cfg.pop('team_rotation',None)
+        cfg['combat_mode']=self._hotel_mode if self.hotel_active else self.combat_mode.currentData()
+        cfg['assume_combat']=self.buttons['assume_combat'].isChecked()
         cfg.pop('vine_switch_at',None)
         if self.hotel_active:
             cfg.update(hotel_claim=self.buttons['hotel_claim'].isChecked(),hotel_budget=self.hotel_budget.value(),
@@ -411,6 +462,8 @@ class Panel(Shell):
         if self.hotel_active:
             if self.suite.running and self.suite.j.active:self.suite.interrupt()
             self.hotel_active=self.running=False
+            with QSignalBlocker(self.combat_mode):
+                self.combat_mode.setCurrentIndex(self.combat_mode.findData(self._hotel_mode))
             timer=self.worker.room_timer
             self.worker.room_timer=None
             if timer is not None:self.suite.plans.record(rooms=timer.finish())
@@ -421,6 +474,8 @@ class Panel(Shell):
         else:
             self.worker.cancel_setup()
             self.worker.ledger=self.suite.ledger if self.suite.launching else None
+            self._hotel_mode=self.combat_mode.currentData()
+            with QSignalBlocker(self.combat_mode):self.combat_mode.setCurrentIndex(0)
             self.hotel_active=self.running=True
             from run_details import RoomTimer
             self.worker.room_timer=RoomTimer()
@@ -430,9 +485,7 @@ class Panel(Shell):
                                if w.isEnabled()]
             for widget in self.hotel_locked:widget.setEnabled(False)
             text='希尔伯特旅馆已启动 · 请勿最小化游戏，F8 停止'
-        self.hotel_go.setText('停止任务    F8' if self.hotel_active else '运行任务')
-        self.hotel_go.symbol=FluentIcon.PAUSE if self.hotel_active else FluentIcon.PLAY_SOLID
-        self.hotel_go.refresh()
+        self.hotel_go.set_task_action('停止任务    F8' if self.hotel_active else '运行任务',self.hotel_active)
         self.sync()
         self.hotel_status.setText(text)
         self.status.setText(text)
@@ -497,6 +550,7 @@ class Panel(Shell):
                            tier=self.daily_tier.currentIndex(),double=self.daily_double.isChecked(),
                            budget=self.suite.limit('daily',self.daily_limit()),
                            auto_combat=self.daily_auto_combat.isChecked(),
+                           assume_combat=self.rotation_enabled() or self.buttons['assume_combat'].isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
                            dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard)
@@ -515,7 +569,7 @@ class Panel(Shell):
             self.vine_go,*self.vine_options) if w.isEnabled()]
         for control in self.entry_controls:control.setEnabled(False)
         self.daily_go.setEnabled(True)
-        self.daily_go.setText('停止任务    F8')
+        self.daily_go.set_task_action('停止任务    F8',True)
         self.refresh_power()
         self.tasks.refresh()
         self.entry_note(' → '.join(name for enabled,name in (
@@ -527,6 +581,10 @@ class Panel(Shell):
         self.daily.account_locked=self.suite.account_mode
         self.suite.goals.page.setEnabled(False)
         self.daily.ledger=self.suite.ledger if self.suite.launching else None
+        self.daily.rotation_plan=None
+        if plan.auto_combat and self.rotation_enabled():
+            from team_workshop import automatic_rotation
+            self.daily.rotation_plan=automatic_rotation(instance=True)
         self.record_daily=self.daily.begin(plan,self.launcher_path,folder) is not False
         if not self.record_daily:
             if self.goal_active:
@@ -582,7 +640,7 @@ class Panel(Shell):
                 self.note('培养目标需核对 · '+str(exc))
         if was_running:self.suite.finish('daily',text,self.daily.stop.is_set())
         for control in self.entry_controls:control.setEnabled(True)
-        self.daily_go.setText('运行任务')
+        self.daily_go.set_task_action('运行任务',False)
         self.daily_exit.setChecked(False)
         self.sync()
         self.entry_note(text)
@@ -646,7 +704,7 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
+        items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
         return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values()]
 
     def toggle_coffee(self,*,vine=None):
@@ -659,21 +717,21 @@ class Panel(Shell):
         if self.running:self.toggle()
         self.worker.cancel_setup()
         self.brewing=True
+        self.vine_active=bool(vine)
         self.delay.setEnabled(False)
         self.brew.setEnabled(not vine)
         for item in self.vine_options:item.setEnabled(False)
         self.vine_go.setEnabled(bool(vine))
         if vine:
-            self.vine_go.setText('停止闯关    F8')
+            self.vine_go.set_task_action('停止闯关    F8',True)
             self.vine_status.setText('正在读取手牌…' if vine.advice else '正在识别红藤秘弈当前进度…')
         else:
-            self.brew.setText("停止咖啡工坊    F8")
+            self.brew.set_task_action('停止咖啡工坊    F8',True)
         for item in self.shared_controls():
             item.setEnabled(False)
         self.tasks.refresh()
         self.refresh_power()
         self.cafe_log.clear()
-        self.vine_active=bool(vine)
         self.advice_only=bool(vine and vine.advice)
         self.coffee_note("正在识别当前进度 · F8 可随时停止" if vine and not vine.advice
                          else "等待游戏画面 · F8 可随时停止")
@@ -706,10 +764,10 @@ class Panel(Shell):
             if PACKAGED and text.startswith(('桌边服务','选牌复核','识别复核','印章复核','回合 ')):
                 print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
             self.vine_status.setText(text)
-            self.goal.setText('红藤秘弈 · '+text[:60])
+            self.goal.setText('红藤秘弈 · '+text)
         self.cafe_log.insertItem(0,time.strftime("%H:%M:%S")+"    "+text)
         if self.cafe_log.count()>80:self.cafe_log.takeItem(80)
-        self.status.setText(("红藤 · " if getattr(self,'vine_active',False) else "工坊 · ")+text[:42])
+        self.status.setText(("红藤 · " if self.vine_active else "工坊 · ")+text)
 
         self.refresh_power()
 
@@ -720,12 +778,12 @@ class Panel(Shell):
             print(time.strftime('%Y-%m-%d %H:%M:%S'),'红藤秘弈',text,flush=True)
         was_running=self.brewing
         self.brewing=False
-        self.vine_go.setText('自动闯关')
+        self.vine_go.set_task_action('自动闯关',False)
         self.vine_go.setEnabled(True)
         for item in self.vine_options:item.setEnabled(True)
         self.vine_hint()
         self.delay.setEnabled(self.buttons["dodge"].isChecked())
-        self.brew.setText('开始制作')
+        self.brew.set_task_action('开始制作',False)
         self.brew.setEnabled(True)
         for item in self.shared_controls():
             item.setEnabled(True)
@@ -747,7 +805,8 @@ class Panel(Shell):
             self.toggle_hotel()
             self.hotel_status.setText(msg)
         elif self.running:self.toggle()
-        self.status.setText(msg[:110])
+        self.status.setText(msg)
+        self.refresh_power()
         self.note(msg)
         if resilience.is_retry_exhausted_message(msg):
             self.notify_paused(msg)
@@ -769,6 +828,18 @@ class Panel(Shell):
             QApplication.beep()
         except Exception:
             logging.exception('任务栏提醒失败')
+        self.tray_warning('OK-SP 任务已暂停',msg)
+
+    def show_gate_warning(self,msg):
+        if self.entering and not self.daily.stop.is_set():
+            self.tray_warning('OK-SP 历练入口提醒',msg)
+            QApplication.alert(self,15000)
+
+    def show_mode_warning(self,msg):
+        if self.running:
+            self.tray_warning('OK-SP 战斗模式提醒',msg)
+
+    def tray_warning(self,title,msg):
         try:
             if not hasattr(self,'tray'):
                 self.tray=QSystemTrayIcon(self.brand_icon or self.windowIcon(),self)
@@ -776,10 +847,10 @@ class Panel(Shell):
                 self.tray.messageClicked.connect(self.bring_forward)
             if QSystemTrayIcon.isSystemTrayAvailable():
                 self.tray.show()
-                self.tray.showMessage('OK-SP 任务已暂停',msg[:240],
+                self.tray.showMessage(title,msg[:240],
                                       QSystemTrayIcon.Warning,15000)
         except Exception:
-            logging.exception('任务暂停托盘提醒失败')
+            logging.exception('托盘提醒失败')
 
     def keys(self):
         if self.updates.installing or (QApplication.activeModalWidget() and not self.updates.busy()):return
@@ -876,8 +947,7 @@ def run_managed(app,win,request):
         target=(choices['hotel_level'].currentText()+' '+choices['hotel_difficulty'].currentText()
                 if choices['hotel_level'].currentData() else '未指定关卡，仅接手当前旅馆')
         command_log('旅馆 · '+target+' · 体力预算 '+str(request.budget))
-        command_log('战斗设置 · '+('沿用游戏当前设置' if win.buttons['assume_combat'].isChecked()
-                             else '需在大世界核对简化模式和战斗辅助'))
+        command_log('旅馆固定使用简化模式 · 首次从大世界核对，房间内接手只提醒')
     if request.check_config:
         problem=win.suite.command_problem(request)
         command_log('配置检查失败 · '+problem if problem else '配置检查通过，未启动任务')
