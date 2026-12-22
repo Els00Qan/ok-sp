@@ -16,10 +16,12 @@ METHODS=(
     ('窗口 RenderFull','BitBlt_RenderFull','兼容模式，速度较慢，适合排查黑屏。'),
 )
 INPUTS=((True,'允许后台运行 · PostMessage','切出后向游戏窗口发送消息，不主动切回游戏。请勿最小化。'),
-        (False,'仅前台运行 · SendInput','切到其他窗口时暂停任务，切回游戏后继续。'))
+        (False,'仅前台运行 · SendInput','切到其他窗口时暂停任务，切回游戏后继续。'),
+        ('child','子会话（鼠标隔离）','开始任务时自动连接独立桌面。首次使用需登录 Windows。'))
 
 
 def configure(p,cfg):
+    p.child_mode=cfg.get('child_mode') is True
     p.capture_preference=cfg.get('capture_preference','WGC')
     if p.capture_preference not in {key for key,_,_ in METHODS}:p.capture_preference='WGC'
     Capture.preferred=p.capture_preference
@@ -57,8 +59,13 @@ class WindowPanel(QFrame):
         root.addWidget(area,1)
         content=layout(area.widget(),margins=(0,0,6,1),gap=5)
         content.setAlignment(Qt.AlignTop)
-        self.capture=self.radios(content,'截图方式',METHODS,self.prefer)
         self.interact=self.radios(content,'交互方式',INPUTS,self.input)
+        self.child=Button('secondary','打开独立桌面（测试）',Icon.FULL_SCREEN,self.child_desktop,34)
+        self.child.setToolTip('在 Windows 子会话中运行游戏和助手。需要重新打开游戏，不会接管主桌面鼠标。')
+        content.addWidget(self.child)
+        self.child_hint=label('',12,ink='dim',wrap=True)
+        content.addWidget(self.child_hint)
+        self.capture=self.radios(content,'截图方式',METHODS,self.prefer)
         self.cursor=toggle(p.cursor_sync,'后台点击时短暂移动鼠标并归位')
         self.cursor.checkedChanged.connect(self.set_cursor)
         cursor=QHBoxLayout()
@@ -122,11 +129,28 @@ class WindowPanel(QFrame):
         self.p.refresh_window()
         self.status.setText(self.p.connection.text())
         self.capture[self.p.capture_preference].setChecked(True)
-        self.interact[self.p.buttons['background'].isChecked()].setChecked(True)
-        ready=not (self.p.entering or self.p.brewing or self.p.worker.preparing)
-        for widget in (*self.capture.values(),*self.interact.values(),self.marks,self.cursor,self.guard,self.preview):
+        isolated=self.p.child_mode
+        self.interact['child' if isolated else self.p.buttons['background'].isChecked()].setChecked(True)
+        remote=getattr(getattr(self.p,'child_control',None),'active',False)
+        ready=not (remote or self.p.entering or self.p.brewing or self.p.worker.preparing)
+        for widget in (*self.capture.values(),self.marks,self.cursor,self.guard,self.preview):
             widget.setEnabled(ready)
-        self.ocr.setEnabled(ready and not self.p.running)
+        self.preview.setEnabled(ready and not isolated)
+        self.ocr.setEnabled(ready and not self.p.running and not isolated)
+        from child_desktop import can_switch
+        switch=can_switch(self.p)
+        for key,widget in self.interact.items():
+            widget.setEnabled(switch if isolated or key=='child' else ready)
+        self.child.setText('查看独立桌面' if isolated else '打开独立桌面（测试）')
+        self.child_hint.setText('主助手可直接开始和停止任务。主桌面的游戏不会迁移，请先退出游戏。'
+                                if isolated else '手动切换会关闭主助手。需要自动连接时，请选择上方「子会话」。')
+        self.child.setToolTip(self.child_hint.text())
+        self.child.setEnabled(isolated or switch)
+
+    def child_desktop(self):
+        from child_desktop import request_desktop
+        self.hide()
+        request_desktop(self.p)
 
     def open_panel(self):
         self.refresh()
@@ -143,11 +167,22 @@ class WindowPanel(QFrame):
 
     def prefer(self,key):
         configure(self.p,dict(capture_preference=key,show_marks=self.p.show_marks,cursor_sync=self.p.cursor_sync,
-                              mouse_guard=self.p.mouse_guard))
+                              mouse_guard=self.p.mouse_guard,child_mode=self.p.child_mode))
         self.p.sync()
 
     def input(self,enabled):
-        self.p.buttons['background'].setChecked(enabled)
+        from child_desktop import can_switch
+        isolated=enabled=='child'
+        if self.p.child_mode!=isolated and not can_switch(self.p):
+            self.refresh()
+            return
+        self.p.child_mode=isolated
+        background=self.p.buttons['background']
+        if not isolated and background.isChecked()!=enabled:
+            background.setChecked(enabled)  # checkedChanged calls sync and saves.
+        else:
+            self.p.sync()
+        self.refresh()
 
     def set_marks(self,enabled):
         self.p.show_marks=enabled
@@ -189,6 +224,7 @@ class WindowPanel(QFrame):
             'running':bool(self.p.running),'entering':bool(self.p.entering),
             'brewing':bool(self.p.brewing),'hotel_active':bool(self.p.hotel_active),
             'capture_preference':getattr(self.p,'capture_preference',''),
+            'child_mode':getattr(self.p,'child_mode',False),
             'cursor_sync':bool(getattr(self.p,'cursor_sync',False)),
             'mouse_guard':bool(self.p.mouse_guard),
             'worker':{'live':bool(w.live),'preparing':bool(w.preparing),

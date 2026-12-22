@@ -444,6 +444,44 @@ class ExitPages(unittest.TestCase):
         self.route.click.assert_not_called()
         self.route.send.assert_not_called()
 
+    def test_vine_waits_for_persistent_selector_before_using_close(self):
+        for page in ('hero','selection'):
+            with self.subTest(page=page):
+                self.route.reset_mock()
+                def stable(read,*args,**kwargs):
+                    for _ in range(4):
+                        result=read(None)
+                        if result:return result
+                    raise RuntimeError('timeout')
+                self.route.stable.side_effect=stable
+                frames=[(page,())]*3+[('world',())]
+                with patch.object(handoff,'exit_step',side_effect=frames), \
+                     patch.object(handoff,'monotonic',side_effect=[0,.2,1.6]), \
+                     patch.object(handoff.return_navigation,'observe',return_value=('close',(1230,42))) as observe:
+                    self.assertEqual(handoff.return_world(self.route,'vine',False),'world')
+                self.route.send.assert_called_once_with('menu')
+                observe.assert_called_once()
+                self.route.home.assert_not_called()
+                self.route.click.assert_called_once()
+                self.assertEqual(self.route.click.call_args.args,(1230,42))
+                verify=self.route.click.call_args.kwargs['nav_check']
+                with patch.object(handoff,'exit_step',return_value=('world',())):
+                    self.assertIsNone(verify(None))
+
+    def test_vine_does_not_repeat_escape_or_guess_close(self):
+        with patch.object(handoff,'exit_step',return_value=('hero',())), \
+             patch.object(handoff,'monotonic',side_effect=[0,2]), \
+             patch.object(handoff.return_navigation,'observe',return_value=('esc',())):
+            def stable(read,*a,**kw):
+                result=read(None)
+                if result:return result
+                raise RuntimeError('timeout')
+            self.route.stable.side_effect=stable
+            with self.assertRaisesRegex(RuntimeError,'timeout'):
+                handoff.return_world(self.route,'vine',False)
+        self.route.send.assert_called_once_with('menu')
+        self.route.home.assert_not_called()
+
     def test_vine_back_to_world(self):
         events=[('receipt',(467,659)),('selection',()),('hero',()),('world',())]
         with patch.object(handoff,'exit_step',side_effect=events):

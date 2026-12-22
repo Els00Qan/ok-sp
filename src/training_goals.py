@@ -499,6 +499,9 @@ class TrainingGoals(QObject):
         self._refresh()
 
     def _scan(self,*_,batch=False):
+        if getattr(self.panel,'child_mode',False):
+            self.stock_status.setText('手动读取背包需要在独立桌面内操作。')
+            return
         if self.account_uid:return
         self.candidate=None
         self.use_count.setEnabled(False)

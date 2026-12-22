@@ -1,4 +1,5 @@
 """Launcher and game-body locations are separate; custom launcher folders work."""
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ import entry
 
 class Proc:
     def __init__(self,name,exe):
+        self.pid=os.getpid()
         self.info={'name':name,'exe':exe}
     def name(self):return self.info['name']
     def exe(self):return self.info['exe']

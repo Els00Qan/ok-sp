@@ -291,7 +291,7 @@ class Updates(QObject):
     def busy(self):
         p = self.panel
         suite=getattr(p,'suite',None)
-        return p.running or p.entering or p.brewing or p.worker.preparing or bool(suite and (suite.running or suite.patrol.active))
+        return getattr(getattr(p,"child_control",None),"active",False) or p.running or p.entering or p.brewing or p.worker.preparing or bool(suite and (suite.running or suite.patrol.active))
 
     def ready(self):
         p = self.panel

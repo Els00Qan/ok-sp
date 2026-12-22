@@ -21,6 +21,20 @@ class ClientWindows(unittest.TestCase):
         self.proc.name.return_value='SilverPalaceClient-Win64-Shipping.exe'
         self.proc.create_time.return_value=100
 
+    def test_child_session_excludes_parent_and_exited_processes(self):
+        from types import SimpleNamespace
+        import entry
+        processes=[SimpleNamespace(pid=pid,info={'name':name,'exe':name})
+                   for pid,name in ((10,screen.GAME),(11,screen.GAME),(12,screen.GAME),
+                                    (13,entry.LAUNCHER),(14,entry.GLOBAL_LAUNCHER))]
+        def session(pid):
+            if pid==12:raise screen.pywintypes.error(87,'ProcessIdToSessionId','process exited')
+            return 1 if pid in (10,13) else 2
+        with patch.object(screen.psutil,'process_iter',return_value=processes), \
+                patch.object(screen.win32ts,'ProcessIdToSessionId',side_effect=session):
+            self.assertEqual(screen.game_pids(),{11})
+            self.assertEqual(list(entry._running_launchers()),[entry.GLOBAL_LAUNCHER])
+
     def test_game_variants_preserve_identity(self):
         for title in ('SilverPalace  ','SilverPalaceGlobal','SilverPalace (EU)','白银之城Global',
                       'Silver Palace','Silver Palace - Win64','SilverPalace【测试】'):

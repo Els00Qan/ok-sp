@@ -11,7 +11,7 @@ import resilience
 import monthly_ledger
 from server_profile import DEFAULT as DEFAULT_SERVER
 from account_vision import read_uid
-from screen import GAME, binding, game_pids, game_window_issue
+from screen import GAME, binding, game_pids, game_window_issue, session_processes
 
 import numpy as np
 import pythoncom
@@ -148,10 +148,9 @@ def _shortcut_target(link):
 
 
 def _running_launchers():
-    for proc in psutil.process_iter(['name']):
+    for proc in session_processes(LAUNCHER_NAMES):
         try:
-            name=(proc.info.get('name') or '').lower()
-            if name not in LAUNCHER_NAMES:continue
+            name=proc.info['name'].lower()
             path=proc.info.get('exe') or proc.exe()
             if path and Path(path).name.lower()==name:yield path
         except (psutil.Error,OSError):

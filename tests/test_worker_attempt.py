@@ -234,6 +234,98 @@ class WorkerPressed(unittest.TestCase):
         self.assertEqual([r['age_ms'] for r in worker.journal.snapshot()
                           if r['kind']=='hotel_move_skipped'],[450,450])
 
+    def test_slow_entry_confirmation_survives_until_verified_click(self):
+        # Exercise the real Entry two-frame latch and still_valid, including
+        # a third, low-cost visual check if the OCR recheck is itself slow.
+        for changed,focus in ((False,False),(True,False),(False,True)):
+            with self.subTest(changed=changed,focus=focus):
+                worker=Worker()
+                worker.configure(dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
+                                      hotel_claim=False,assume_combat=True,background=True),True)
+                image=np.zeros((720,1280,3),np.uint8)
+                latest=image.copy()
+                if changed:latest[624:656,910:1020]=255
+                def candidate(*args):
+                    clock.return_value+=1.05
+                    return '续订客房',(960,640)
+                def observe(hotel,img,battle,v,cfg,now):
+                    return hotel.entry.observe(img,v,now,img[:,:,0],cfg)
+                def grab(h):
+                    if capture.call_count==4:
+                        if focus:win.GetForegroundWindow.return_value=2
+                        return latest
+                    return image
+                with (patch('worker.Capture') as cam,patch('worker.Vision'),
+                      patch('worker.w') as win,patch('worker.is_game',return_value=True),
+                      patch('worker.locate',return_value=1),patch('worker.read_only',return_value=False),
+                      patch('worker.CLOCK',return_value=1.) as clock,patch('worker.Guard.observe',return_value=None),
+                      patch('worker.Hotel.observe',observe),patch('hotel.Entry.candidate',side_effect=candidate),
+                      patch('worker.perform',return_value=True) as front,patch('worker.background_input') as back,
+                      patch.object(worker.exit,'wait',side_effect=lambda _:capture.call_count>=4)):
+                    win.GetForegroundWindow.return_value=1
+                    win.IsWindow.return_value=True
+                    win.IsIconic.return_value=False
+                    capture=cam.return_value.grab
+                    capture.side_effect=grab
+                    worker.loop()
+                back.assert_not_called()
+                if changed or focus:front.assert_not_called()
+                else:
+                    front.assert_called_once()
+                    self.assertEqual(front.call_args.args[1],'click')
+                self.assertEqual(capture.call_count,4)
+
+    def test_slow_hotel_click_whitelist_and_skip_reports(self):
+        from hotel import PREFIX
+        cases=(('续订客房','',True,1.094,True),('登记入住','',True,.9,True),
+               ('续订客房','',False,.91,False),('续订客房','',True,3.,False),
+               ('确认通关奖励','',True,.55,False),('领取','chest',True,.55,False))
+        for word,stage,valid,delay,expected in cases:
+            with self.subTest(word=word,valid=valid,delay=delay):
+                worker=Worker()
+                worker.configure(dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,
+                                      hotel_claim=False,assume_combat=True,background=True),True)
+                messages=[]
+                worker.event.connect(messages.append)
+                def observe(hotel,*args):
+                    hotel.stage=stage
+                    hotel.entry.word=word
+                    hotel.entry.target=(word,(960,640))
+                    clock.return_value+=delay
+                    return Seen(PREFIX+word,'click',(1920,1280))
+                with (patch('worker.Capture') as cam,patch('worker.Vision'),
+                      patch('worker.w') as win,patch('worker.is_game',return_value=True),
+                      patch('worker.locate',return_value=1),patch('worker.read_only',return_value=False),
+                      patch('worker.CLOCK',return_value=1.) as clock,patch('worker.Guard.observe',return_value=None),
+                      patch('worker.Hotel.observe',autospec=True,side_effect=observe) as seen,
+                      patch('hotel.Entry.still_valid',return_value=valid) as check,
+                      patch('worker.perform') as front,patch('worker.background_input',return_value=True) as back,
+                      patch.object(worker.exit,'wait',side_effect=lambda _:back.called or seen.call_count>=4)):
+                    win.GetForegroundWindow.return_value=2
+                    win.IsWindow.return_value=True
+                    win.IsIconic.return_value=False
+                    cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
+                    worker.loop()
+                front.assert_not_called()
+                self.assertEqual(back.called,expected)
+                if expected:
+                    self.assertTrue(check.called)
+                    self.assertEqual(back.call_args.args[1],'click')
+                if not valid:
+                    skips=[r for r in worker.journal.snapshot() if r['kind']=='hotel_entry_skipped']
+                    self.assertEqual([r['consecutive'] for r in skips],[1,2,3,4])
+                    self.assertEqual(sum('连续 3 次未点击' in msg for msg in messages),1)
+                if delay>=3 or word not in ('登记入住','续订客房'):check.assert_not_called()
+
+    def test_navigation_window_tracks_latency_but_stays_bounded(self):
+        from worker import HotelNavigation
+        nav=HotelNavigation()
+        first=nav.window(1.1)
+        self.assertGreater(nav.window(1.5),first)
+        self.assertLessEqual(nav.window(3.),1.8)
+        for _ in range(10):nav.window(.05)
+        self.assertEqual(nav.window(.05),first)
+
     def test_pressed_false_result_still_records_cooldown(self):
         w=Worker()
         w.configure(dict(DEFAULTS,background=False,auto_combat=False),True)

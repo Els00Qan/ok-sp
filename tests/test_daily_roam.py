@@ -152,7 +152,8 @@ class Roam(unittest.TestCase):
         r=Mock()
         r.stable.side_effect=[(364,245,9,False,6),'粗糙燕麦棒',((524,480),(752,480)),(524,480),True,True]
         roam.use_food(r)
-        self.assertEqual(r.click.call_args_list,[call(364,245),call(1108,659),call(752,480),call(524,480),call(1182,41)])
+        self.assertEqual(r.click.call_args_list,[call(364,245),call(1108,659),call(752,480),call(524,480)])
+        r.home.assert_called_once_with()
         r.reset_mock()
         r.stable.side_effect=[(364,245,9,True,6),'粗糙燕麦棒',((524,480),(752,480)),RuntimeError('unknown')]
         with self.assertRaises(RuntimeError):roam.use_food(r)

@@ -48,10 +48,14 @@ def world(g):
     if active(g):return False
     # After leaving the hotel the shortcut bar folds over bright scenery.
     # Require the same three world keycaps as daily navigation in that case.
-    if all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h')) and not page(g):return True
+    hud=page(g)
+    # With the shortcuts expanded, Esc + F1 replace Alt. H and Tab can
+    # appear as bare keycaps after a child desktop reconnect.
+    if hud=='world':return world_key(g,'mini_h') or world_key(g,'mini_tab')
+    if not hud and all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h')):return True
     if not has(g,'mini_h',.70):return False
     if not (has(g,'mini_tab',.70) or match(g,'venue',.85)):return False
-    return page(g)=='world' or has(g,'mini_alt',.70)
+    return has(g,'mini_alt',.70)
 
 
 def movement_hud(g):

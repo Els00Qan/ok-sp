@@ -16,6 +16,9 @@ from PySide6.QtCore import QObject,Signal
 import pythoncom
 
 CONFIG=ROOT/'spcoffee'/'config.json'
+# Keep per-gesture diagnostics in assistant.log, out of the UI event stream.
+vine_log=logging.getLogger('oksp.vine')
+vine_log.setLevel(logging.INFO)
 # Bounds of the top-anchored selection panel on the 2560 x 1440 input canvas.
 CARD_LEFT,CARD_BOTTOM=1880,1100
 
@@ -36,14 +39,15 @@ TASK_RETRY_DELAY=1.0
 
 
 class Bridge:
-    def __init__(self,h,config,stop,background,preview,cursor_sync=True,*,mouse_guard=False):
+    def __init__(self,h,config,stop,background,preview,cursor_sync=True,*,mouse_guard=False,capture=None):
         self.h=h
         self.config=config
         self.stop=stop
         self.background=background
         self.cursor_sync=cursor_sync
         self.mouse_guard=mouse_guard
-        self.cam=Capture()
+        self.owns_capture=capture is None
+        self.cam=Capture() if self.owns_capture else capture
         self.preview=preview
         self.next_preview=0
         self.deadline=None
@@ -214,12 +218,21 @@ class Bridge:
         def note(text):
             if self.vine_report:self.vine_report(text)
             else:core.log.info(text.replace('识别复核','点击复核'))
+        missing_frame=False
+        def verify_entry():
+            nonlocal skip_retry,missing_frame
+            try:skip_retry=not entry_check()
+            except (StaleFrame,CaptureUnavailable):
+                # Retry only an unreadable pre-press check. A known change
+                # or an uncertain payment must never trigger another input.
+                missing_frame=vine and self.payment_check is None and not attempt.pressed
+                skip_retry=not missing_frame
+                return False
+            return not skip_retry
         def refreshed(switched=False):
             nonlocal issue,skip_retry,recovering
             if entry and not switched and bg and (self.cursor_sync or vine):
-                try:skip_retry=not entry_check()
-                except (StaleFrame,CaptureUnavailable):skip_retry=True
-                return not skip_retry
+                return verify_entry()
             if coffee_retry:
                 # User activity may have delayed us while the first click took effect.
                 try:skip_retry=not retry_check()
@@ -304,9 +317,23 @@ class Bridge:
                     if skip_retry:return
                     if attempt.switched:continue
                     break
-            if pixel:self.bg_clicked |= bg
-            method=background_input if bg else perform
-            if method(self.h,move,seen,opts,self.valid,self.dims):return
+            missing_frame=False
+            # Uncovered foreground clicks go straight to SendInput. Validate
+            # before moving the cursor, just like the background callback.
+            if vine and entry and not bg and not verify_entry():
+                sent=False
+            else:
+                if pixel:self.bg_clicked |= bg
+                method=background_input if bg else perform
+                sent=method(self.h,move,seen,opts,self.valid,self.dims)
+            if vine and pixel:
+                vine_log.info('红藤点击 mode=%s capture=%s point=%s pressed=%s sent=%s '
+                              'switched=%s busy=%s check=%s elapsed_ms=%d',
+                              'background' if bg else 'foreground',self.cam.method,pixel,
+                              attempt.pressed,bool(sent),attempt.switched,attempt.cursor_busy or '-',
+                              'no_frame' if missing_frame else 'refused' if skip_retry else 'ok' if sent else 'interrupted',
+                              round((time.monotonic()-since)*1000))
+            if sent:return
             if skip_retry:return False
             if issue:break
             current=self.check()
@@ -321,7 +348,11 @@ class Bridge:
                 now=time.monotonic()
                 if recovery_end is None:recovery_end=now+30
                 sample=.18
-                if attempt.cursor_busy:
+                if missing_frame:
+                    if now>=notice_at:
+                        note('红藤 · 点击前未获取新画面，等待恢复后重新核对，尚未按下')
+                        notice_at=now+3
+                elif attempt.cursor_busy:
                     # A busy check before SetCursorPos costs time, not a move or press.
                     # Keep a single deadline across short idle gaps. If the user took
                     # back the cursor, wait longer and cap actual repositioning.
@@ -415,7 +446,8 @@ class Bridge:
                 w.PostMessage(self.h,win32con.WM_ACTIVATE,win32con.WA_INACTIVE,0)
         except w.error:
             logging.debug('Game window closed during cleanup')
-        finally:self.cam.close()
+        finally:
+            if self.owns_capture:self.cam.close()
 
 class Coffee(QObject):
     finished=Signal(str)
@@ -434,7 +466,16 @@ class Coffee(QObject):
         self.thread.start()
 
     def run(self,background,plan=None,cursor_sync=True,mouse_guard=True):
-        pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+        # Native WGC dispatches frame callbacks on pool threads. Give the
+        # dedicated Vine worker an MTA without changing the UI or coffee STA.
+        vine_task=isinstance(plan,VinePlan)
+        apartment=(pythoncom.COINIT_MULTITHREADED if vine_task and threading.current_thread() is self.thread
+                   else pythoncom.COINIT_APARTMENTTHREADED)
+        try:pythoncom.CoInitializeEx(apartment)
+        except pythoncom.com_error as exc:
+            self.ledger=None
+            self.finished.emit('事务停止 · 无法初始化采集线程 · '+str(exc))
+            return
         handler=CoffeeLog(self.event.emit)
         old=core.log.level
         # Only the embedded coffee engine uses this callback. Standalone
@@ -444,7 +485,11 @@ class Coffee(QObject):
         core.log.addHandler(handler)
         core.log.setLevel(logging.INFO)
         message='事务已停止'
+        capture=None
         try:
+            # Keep the working backend across same-task retries. Each new
+            # Bridge still starts with no input state or authorizing frame.
+            if vine_task:capture=Capture(sticky_fallback=True)
             ledger=self.ledger
             vine_state={}
             def attempt():
@@ -460,10 +505,11 @@ class Coffee(QObject):
                 cfg=core.load_config(CONFIG)
                 # Coffee follows the global setting. Vine has its own cursor flag.
                 sync=plan.cursor_sync if isinstance(plan,VinePlan) else cursor_sync
-                bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync,mouse_guard=mouse_guard)
+                bridge=Bridge(h,cfg,self.stop,background,self.preview.emit,cursor_sync=sync,
+                              mouse_guard=mouse_guard,capture=capture)
                 v=None
                 try:
-                    if isinstance(plan,VinePlan):
+                    if vine_task:
                         bridge.vine_reader=Vision()
                         v=Vine(bridge,self.event.emit,plan,bridge.vine_reader)
                         v.ledger=ledger
@@ -522,6 +568,9 @@ class Coffee(QObject):
                 core.esc_pressed=original_stop
                 core.log.removeHandler(handler)
                 core.log.setLevel(old)
+                if capture is not None:
+                    try:capture.close()
+                    except Exception:logging.exception('Vine capture close')
             finally:
                 pythoncom.CoUninitialize()
                 self.ledger=None

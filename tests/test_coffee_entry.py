@@ -47,6 +47,25 @@ class CoffeeEntry(unittest.TestCase):
             return frames[self.b.interact.call_count+self.b.click.call_count]
         self.b.grab.side_effect=current
 
+    def test_expanded_world_at_vine_table_enters_coffee_by_menu(self):
+        from daily_vision import T as hud, _KEYCAPS
+        from tests.test_vine_entry import TABLE_TEXT,TABLE_ICON
+        g=canvas()
+        paste(g,hud['mini_h'],*hud['xy_mini_h'])
+        paste(g,_KEYCAPS['mini_tab'],*_KEYCAPS['xy_mini_tab'])
+        for key,x in [('esc',1225),('f1',889)]:
+            h,w=SIMPLE[key].shape
+            paste(g,SIMPLE[key],x-w//2,69-h//2)
+        paste(g,cv2.resize(ANCHORS['f'],(19,19),interpolation=cv2.INTER_AREA),621,366)
+        paste(g,TABLE_TEXT,706,367)
+        paste(g,TABLE_ICON,675,367)
+        self.feed(g)
+        self.b.interact.side_effect=core.BotError('menu authorized')
+        with self.assertRaisesRegex(core.BotError,'menu authorized'):
+            self.task.enter()
+        self.b.interact.assert_called_once_with('menu')
+        self.b.click.assert_not_called()
+
     def test_daily_hub_requires_home_and_recognized_destination(self):
         import daily,daily_vision as dv
         city=canvas()
@@ -67,6 +86,24 @@ class CoffeeEntry(unittest.TestCase):
         with self.assertRaises(CafeHubBlocked):self.task.enter()
         self.assertEqual(self.b.click.call_count,2)
         self.assertFalse(self.task.spent)
+
+    def test_unknown_start_closes_only_then_rechecks_coffee_route(self):
+        from tests.test_return_navigation import screen
+        menu=canvas()
+        for k,x,y in (('menu',238,202),('gear',1039,217)):
+            h,w=SIMPLE[k].shape
+            paste(menu,SIMPLE[k],x-w//2,y-h//2)
+        paste(menu,UI['city_icon'],205,362)
+        paste(menu,UI['city_menu'],271,389)
+        # The menu itself is recognized but its destination changes. No
+        # progress is inferred from the success of the close click.
+        self.route(screen('close'),menu,scene('cafe','peak','peak_start'))
+        with patch('vine_entry.activate_entry',side_effect=core.BotError('stop after recheck')) as activate:
+            with self.assertRaisesRegex(core.BotError,'stop after recheck'):self.task.enter()
+        self.assertEqual(activate.call_args.args[0],'城中动向')
+        self.assertEqual(self.b.click.call_args.args,((1233,45),))
+        self.assertFalse(self.b.click.call_args.kwargs['entry_check']())
+        self.b.interact.assert_not_called()
 
     def test_full_route_with_one_short_step(self):
         menu=canvas()

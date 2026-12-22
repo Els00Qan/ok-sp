@@ -768,39 +768,52 @@ def map_line(rows,label):
     return max(ys)-min(ys)<=7 and all(8<=b[1]-a[1]<=90 for a,b in zip(rows,rows[1:]))
 
 
-def map_cost(v,img):
-    """Reread a missing fee at a different scale, never replace a conflicting amount."""
+def map_cost(v,img,evidence=None):
+    """Confirm one fee on this frame. Never resolve a contradiction by voting."""
+    def read(label,box,scale,threshold):
+        rows=v.words(img,*box,threshold,scale)
+        if evidence is not None:
+            detail=' '.join(f'{text[:14]}@{x},{y}' for text,x,y in rows[:4]) or '空'
+            evidence.setdefault('cost_ocr',[]).append(f'{label} {detail}')
+        return sorted((x,y,number(s)) for s,x,y in rows if abs(y-614)<=12)
+
     anchored=False
     seen=None
     for box,scale in (((973,588,1197,636),3),((993,594,1180,634),2)):
-        rows=sorted((x,y,number(s)) for s,x,y in v.words(img,*box,.76,scale)
-                    if abs(y-614)<=12)
+        rows=read(f'{scale}倍',box,scale,.76)
         if not rows:continue
-        if max(y for x,y,s in rows)-min(y for x,y,s in rows)>7:return None
         line=''.join(s for x,y,s in rows)
         amounts=re.findall(r'\d+',line)
         if amounts:
             if len(amounts)!=1 or amounts[0] not in ('30','60'):return None
             if seen and amounts[0]!=seen:return None
             seen=amounts[0]
-            if re.fullmatch(r'消耗[精体]力:?[^0-9]?(30|60)',line):return int(seen)
-            # A bare amount needs a complete second reading on the same frame.
-            if not re.fullmatch(r':?(30|60)',line):return None
+        # Misaligned fragments or icon noise need a new observation. Keep
+        # the numeric evidence above, including on a rejected line.
+        if max(y for x,y,s in rows)-min(y for x,y,s in rows)>7:continue
+        if re.fullmatch(r'消耗[精体]力:?[^0-9]?(30|60)',line):return int(seen)
         if re.fullmatch(r'消耗[精体]力:?[^0-9]?',line) and abs(rows[0][0]-1055)<=24:
             anchored=True
-    if anchored:
-        # The blue stamina icon sometimes absorbs the amount into its OCR box.
-        digits=v.words(img,1113,598,1153,631,.85,5)
-        if len(digits)==1:
-            s,x,y=digits[0]
-            if seen and s!=seen:return None
-            if s in ('30','60') and abs(x-1128)<=10 and abs(y-614)<=12:return int(s)
+
+    # Isolate the text and digits on opposite sides of the blue stamina icon.
+    # Neither the plan nor a bare number can stand in for the missing label.
+    if not anchored:
+        label=read('标签',(997,588,1101,636),4,.82)
+        if not label or not re.fullmatch(r'消耗[精体]力:?', ''.join(s for x,y,s in label)):return None
+        if abs(label[0][0]-1055)>26:return None
+    digits=read('金额',(1113,598,1153,631),5,.85)
+    if len(digits)==1:
+        x,y,s=digits[0]
+        if seen and s!=seen:return None
+        if s in ('30','60') and abs(x-1128)<=10:return int(s)
 
 
 def travel(v,img,plan,evidence=None):
     def wait(reason):
         if evidence is not None:evidence['wait']=reason
-    if evidence is not None:evidence.pop('wait',None)
+    if evidence is not None:
+        evidence.pop('wait',None)
+        evidence.pop('cost_ocr',None)
     if scene(img)!='map':return wait('未识别到副本地图')
     titles=sorted(v.words(img,922,20,1209,66,.76,3),key=lambda p:p[1])
     if not titles:
@@ -808,10 +821,11 @@ def travel(v,img,plan,evidence=None):
     if not map_line(titles,plan.name):
         actual=''.join(s for s,x,y in titles)[:16] or '未读到'
         return wait(f'地图副本名称未匹配「{plan.name}」，识别为「{actual}」')
-    fee=map_cost(v,img)
+    fee=map_cost(v,img,evidence)
     if fee!=plan.unit:
         actual=f'{fee} 点' if fee is not None else '未读到完整费用'
         return wait(f'地图费用未匹配每份 {plan.unit} 点，{actual}')
+    if evidence is not None:evidence.pop('cost_ocr',None)
     g=gray(img)
     if has(g,'travel',box=MAP_TRAVEL_BOX):return (1087,658)
     # Keep the one-button map distinct from the pair that leads to a nearby pin.

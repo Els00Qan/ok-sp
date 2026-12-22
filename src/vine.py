@@ -1,4 +1,5 @@
 """One round set of 红藤秘弈 through the existing window-only input bridge."""
+import logging
 import re
 import time
 from collections import Counter
@@ -666,13 +667,26 @@ class Vine:
         if page!='begin':return True
         # Only the same opening banner may be tapped twice. Never repeat
         # the shop, a play, a reward or a settlement to recover a missed tap.
+        def banner(g):
+            return (blank_prompt(g) and not final_buttons(g)
+                    and cv2.absdiff(original[368:402,240:380],g[368:402,240:380]).mean()<10)
         def unchanged():
             g=gray(self.sample())
-            return (stage(g)=='begin' and blank_prompt(g) and not final_buttons(g)
-                    and cv2.absdiff(original[368:402,240:380],g[368:402,240:380]).mean()<10)
-        if not unchanged():return True
-        self.pause(.28)
-        if not unchanged():return True
+            return stage(g)=='begin' and banner(g)
+        # The two titles can fade in before the blank-area hint. A single
+        # unavailable or transitional frame should not cost the entire turn.
+        hits=0
+        for delay in (0,.28,.18,.18,.18,.18):
+            if delay:self.pause(delay)
+            try:g=gray(self.sample())
+            except (StaleFrame,CaptureUnavailable):
+                hits=0
+                continue
+            page=stage(g)
+            if page and page!='begin':return True
+            hits=hits+1 if page=='begin' and banner(g) else 0
+            if hits>=2:break
+        else:return True
         self.report('识别复核 · 回合开始仍在原位，补点空白处一次')
         self.click(640,646,.45,entry_check=unchanged)
         return True
@@ -805,34 +819,47 @@ class Vine:
         for j in removals+additions:
             remove=j in chosen
             target=tuple(i for i in chosen if i!=j) if remove else tuple(sorted((*chosen,j)))
-            action='取消选择' if remove else '选中'
-            def result(a,g):
-                seen=selection(a,g)
-                if seen==target:return 'done'
-                if seen==chosen and time.monotonic()>=retry_at:return 'missed'
-            def already_done(a):
-                return selection(a,gray(a))==target
-            for attempt in range(3):
-                if attempt:
-                    # A slow release can land between the timeout and the retry.
-                    status,img=self.wait(result,'补点前手牌或选择已变化，未继续',1.5)
-                    if status=='done':break
-                    self.report(f'选牌复核 · 第 {j+1} 张未{action}，手牌和选中位置未变，准备补点 {attempt}/2')
-                self.b.card_retry=already_done if attempt else None
-                def unchanged():
-                    a=self.sample()
-                    return selection(a,gray(a))==chosen
-                try:self.click(xs[j]+off,557 if remove else 588,.23,entry_check=unchanged)
-                finally:self.b.card_retry=None
-                # A delayed success is valid throughout the wait. Only two
-                # stable reads of the original state after the grace period
-                # permit another toggle. Unknown and changed hands never do.
-                retry_at=time.monotonic()+.75
-                status,img=self.wait(result,f'第 {j+1} 张{action}后未核对到原手牌或预期选择，未继续',4)
-                if status=='done':break
-            else:
-                raise core.AbortRequested(f'第 {j+1} 张未能{action}，补点两次仍无响应，未提交')
+            img=self._toggle_card(j,xs[j]+off,chosen,target,selection)
             chosen=target
+        return img
+
+    def _toggle_card(self,j,x,chosen,target,selection):
+        """Use one retry policy for fully read hands and lift-only recovery."""
+        remove=j in chosen
+        action='取消选择' if remove else '选中'
+        last=None
+        def result(a,g):
+            nonlocal last
+            last=seen=selection(a,g)
+            if seen==target:return 'done'
+            if seen==chosen and time.monotonic()>=retry_at:return 'missed'
+        def already_done(a):
+            return selection(a,gray(a))==target
+        for attempt in range(3):
+            if attempt:
+                # A slow release can land between the timeout and the retry.
+                status,img=self.wait(result,'补点前手牌或选择已变化，未继续',1.5)
+                if status=='done':break
+                self.report(f'选牌复核 · 第 {j+1} 张未{action}，手牌和选中位置未变，准备补点 {attempt}/2')
+            self.b.card_retry=already_done if attempt else None
+            def unchanged():
+                a=self.sample()
+                return selection(a,gray(a))==chosen
+            try:self.click(x,557 if remove else 588,.23,entry_check=unchanged)
+            finally:self.b.card_retry=None
+            # A delayed success is valid throughout the wait. Only two
+            # stable reads of the original state after the grace period
+            # permit another toggle. Unknown and changed hands never do.
+            retry_at=time.monotonic()+.75
+            try:
+                status,img=self.wait(result,f'第 {j+1} 张{action}后未核对到原手牌或预期选择，未继续',4)
+            finally:
+                logging.getLogger('oksp.vine').info(
+                    '红藤选牌 slot=%d attempt=%d before=%s expected=%s observed=%s',
+                    j+1,attempt+1,chosen,target,last)
+            if status=='done':break
+        else:
+            raise core.AbortRequested(f'第 {j+1} 张未能{action}，补点两次仍无响应，未提交')
         return img
 
     def select_stamp(self,name,cards,idx):
@@ -1075,41 +1102,38 @@ class Vine:
         if cards:return self.set_selection(cards,picked,())
         # The raised card face could not be read (e.g. hovered/enlarged at a
         # non-16:9 scale). Deselect by verified lift positions only.
-        require(unraised_cards(img,picked),'未确认选牌，未操作')
+        original=unraised_cards(img,picked)
+        require(original,'未确认选牌，未操作')
         g=gray(img); n=hand_size(g)
         require(n in (8,10),'未确认选牌，未操作')
         xs=positions(n); off=29 if n==10 else 36
+        def selection(a,g):
+            page=stage(g)
+            if page in OVERLAYS:
+                raise ResumablePageChange('取消选牌期间打开道具详情，取消原点击')
+            if page=='table' and hand_size(g)==n:
+                raised=lifted(g)
+                if not raised:return raised
+                visible=unraised_cards(a,raised)
+                if visible and all(old==new for i,(old,new) in enumerate(zip(original,visible))
+                                   if i not in picked and i not in raised):
+                    return raised
         chosen=picked
         steps=0
         while chosen and steps<len(picked)+6:
             steps+=1
             j=chosen[-1]
             target=tuple(i for i in chosen if i!=j)
-            def cleared(a,g):
-                return stage(g)=='table' and lifted(g)==target
-            before=lifted(gray(self.sample()))
-            if before!=chosen:
-                # User/game changed the selection; replan from the live state
-                # instead of marking an unclicked card as removed.
-                chosen=before
+            live=self.sample()
+            seen=selection(live,gray(live))
+            require(seen is not None,'取消选择前手牌或选中位置异常，未继续')
+            if seen!=chosen:
+                # User/game changed the selection; replan from the verified
+                # live state instead of marking an unclicked card as removed.
+                chosen=seen
                 continue
-            for attempt in range(3):
-                def still_lifted():
-                    a=self.sample()
-                    g=gray(a)
-                    return stage(g)=='table' and hand_size(g)==n and lifted(g)==chosen and unraised_cards(a,chosen)
-                self.click(xs[j]+off,557,.23,entry_check=still_lifted)
-                try:
-                    self.wait(cleared,f'第 {j+1} 张未能取消选择，未继续',4)
-                    chosen=target
-                    break
-                except FrameTimeout:
-                    now=lifted(gray(self.sample()))
-                    if now==target:
-                        chosen=target;break
-                    if now!=chosen:
-                        chosen=now;break
-                    if attempt==2:raise core.AbortRequested(f'第 {j+1} 张取消选择未生效，已暂停，未提交')
+            self._toggle_card(j,xs[j]+off,chosen,target,selection)
+            chosen=target
         require(not chosen,'取消选择状态反复变化，未继续')
         def hand_back(a,g):
             return stage(g)=='table' and not lifted(g) and read_hand(a)

@@ -492,6 +492,9 @@ class Patrol(QObject):
         self._notify('已保存路线：'+path.stem)
 
     def start_record(self):
+        if getattr(self.panel,'child_mode',False):
+            self._notify('巡游路线需要在独立桌面内手动启动助手')
+            return
         if self.active:
             self._notify('已有巡游操作进行中')
             return
@@ -501,6 +504,9 @@ class Patrol(QObject):
         self._begin('record',None)
 
     def start_playback(self):
+        if getattr(self.panel,'child_mode',False):
+            self._notify('巡游路线需要在独立桌面内手动启动助手')
+            return
         if self.active:
             self._notify('已有巡游操作进行中')
             return

@@ -600,13 +600,45 @@ class Budgets(unittest.TestCase):
             return dv.map_cost(v,None)
         self.assertEqual(read(label,[],digits),30)
         self.assertEqual(read(digits,[('消耗体力：30',1082,614)]),30)
-        self.assertIsNone(read(digits,[]))
+        self.assertIsNone(read(digits,[],[]))
         self.assertIsNone(read(digits,[('消耗体力：60',1082,614)]))
         self.assertIsNone(read(label,[],[('30',1092,615)]))
         self.assertIsNone(read(label,[],[('30',1127,630)]))
         self.assertIsNone(read(label,[],digits*2))
-        self.assertIsNone(read(label+[('30',1129,625)]))
+        self.assertIsNone(read(label+[('30',1129,625)],[],[]))
         self.assertIsNone(read([('消耗体力：130',1087,614)]))
+
+    def test_map_cost_rechecks_separate_label_and_digits_without_guessing(self):
+        label=[('消耗精力：',1058,614)]
+        digits=[('30',1127,615)]
+        split=[('消耗精力：',1058,610),('30',1128,618)]
+        noisy=[('消耗精力：☆·30',1083,614)]
+        def read(*rows):
+            reader=Mock()
+            reader.words.side_effect=rows
+            evidence={}
+            value=dv.map_cost(reader,None,evidence)
+            return value,evidence['cost_ocr']
+        for bad in (split,noisy,[]):
+            value,detail=read(bad,bad,label,digits)
+            self.assertEqual(value,30)
+            self.assertIn('金额 30@1127,615',detail)
+        self.assertEqual(read([],[],label,[('60',1127,615)])[0],60)
+        self.assertIsNone(read(split,noisy,label,[('60',1127,615)])[0])
+        self.assertIsNone(read(split,[('消耗精力：60',1083,614)])[0])
+        self.assertIsNone(read(split,[],[('购买精力：',1057,614)])[0])
+        self.assertIsNone(read([('消耗精力：30/60',1083,614)])[0])
+        self.assertIsNone(read([],[],label,[])[0])
+
+    def test_unverified_map_does_not_fall_through_to_login_wait(self):
+        reader=Mock()
+        reader.words.return_value=[]
+        plan=Plan(budget=210)
+        with patch.object(dv,'navigation',return_value='map'),patch.object(dv,'travel') as travel:
+            travel.return_value=None
+            self.assertEqual(start_stage(None,reader,plan),'return_ui')
+            travel.return_value=(1087,658)
+            self.assertEqual(start_stage(None,reader,plan),'map')
 
     def test_travel_requires_matching_dungeon_price_and_button_pair(self):
         import daily_vision as dv

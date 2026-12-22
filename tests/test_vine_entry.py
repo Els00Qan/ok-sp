@@ -48,6 +48,18 @@ class Navigation(unittest.TestCase):
         with patch('vine_entry.active',return_value=True):
             self.assertFalse(entrance(world_frame()))
 
+    def test_expanded_shortcuts_with_only_one_exploration_key(self):
+        from simple_combat import T as simple
+        g=canvas()
+        for key,x in [('esc',1225),('f1',889)]:
+            h,w=simple[key].shape
+            paste(g,simple[key],x-w//2,69-h//2)
+        self.assertFalse(entrance(g))
+        paste(g,T['mini_h'],*T['xy_mini_h'])
+        self.assertEqual(entrance(g),'world')
+        with patch('vine_entry.active',return_value=True):
+            self.assertFalse(entrance(g))
+
     def test_centered_menu_requires_icon_and_label(self):
         from simple_combat import T as simple
         g=canvas()

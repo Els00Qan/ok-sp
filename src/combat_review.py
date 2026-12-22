@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout
 KIND_LABELS = {'defense':'防御','trial_end':'挑战结束','trial_stats':'挑战统计','rotation': '打轴', 'input': '输入', 'state': '画面状态', 'error': '错误', 'skill_feedback': '技能复核', 'combat_focus': '焦点', 'configure': '配置', 'setup_cached': '设置缓存',
-               'cancel_setup': '取消核对', 'hotel_move_skipped': '移动跳过', 'defense_skipped': '防御跳过', 'attack_resumed': '普攻恢复', 'background_attack': '后台普攻', 'hotel_cursor': '光标恢复'}
+               'cancel_setup': '取消核对', 'hotel_move_skipped': '移动跳过', 'hotel_entry_skipped': '入住跳过', 'defense_skipped': '防御跳过', 'attack_resumed': '普攻恢复', 'background_attack': '后台普攻', 'hotel_cursor': '光标恢复'}
 COLS = ('时间', '类型', '回合', '队伍', '槽位', '步骤', '按键', '详情')
 THEMES = {'dark': dict(bg='#17171e', panel='#1d1d26', alt='#20202a', head='#27272c', ink='#f3f4fa', dim='#a3a4b3', edge='#2a2a34', sel='#15283a'), 'light': dict(bg='#f8f9fc', panel='#ffffff', alt='#f3f5f9', head='#ebedf2', ink='#191c26', dim='#5f6574', edge='#dfe2ea', sel='#e2f1ff')}
 STYLE = """QDialog{background:%(bg)s;color:%(ink)s} QLabel{color:%(ink)s;background:transparent}

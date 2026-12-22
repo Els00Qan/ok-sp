@@ -13,6 +13,8 @@ import cv2
 import numpy as np
 import win32gui as w
 import win32process
+import win32ts
+import pywintypes
 import win32api, win32con, win32security
 import psutil
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
@@ -276,8 +278,19 @@ def game_identity(h):
         return None
 
 
+def session_processes(names):
+    # psutil spans Windows sessions, whereas the game windows and input do not.
+    session=win32ts.ProcessIdToSessionId(os.getpid())
+    for proc in psutil.process_iter(['name']):
+        if (proc.info.get('name') or '').lower() not in names:continue
+        try:
+            if win32ts.ProcessIdToSessionId(proc.pid)==session:yield proc
+        except (pywintypes.error,OSError,psutil.NoSuchProcess):
+            continue
+
+
 def game_pids():
-    return {p.pid for p in psutil.process_iter(['name']) if (p.info.get('name') or '').lower()==GAME}
+    return {p.pid for p in session_processes((GAME,))}
 
 
 def game_window_issue(pids=None):
@@ -353,9 +366,10 @@ class Capture:
     preferred='WGC'
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
-    def __init__(self, validator=None, health=None):
+    def __init__(self, validator=None, health=None, sticky_fallback=False):
         self.validator=validator
         self.health=health or CAPTURE_HEALTH
+        self.sticky_fallback=sticky_fallback
         self.failures={}
         self.backoff={}
         self.cam = self.sig = None
@@ -386,8 +400,16 @@ class Capture:
         sig = h, width, height, win32process.GetWindowThreadProcessId(h)[1]
         preference=self.preferred if not self.validator else 'WGC'
         self.health.target(h,width,height,preference)
-        if (self.sig!=sig or getattr(self,'requested',None)!=preference
-                or self.method!=preference and time.monotonic()>self.retry_after):
+        # A healthy RenderFull fallback must not be torn down mid-hand
+        # just to probe WGC again. A changed target gets a clean selection.
+        keep_fallback=(self.sticky_fallback and self.method=='窗口 RenderFull'
+                       and preference.startswith('WGC'))
+        if self.sig!=sig or getattr(self,'requested',None)!=preference:
+            if self.sticky_fallback and self.sig is not None:
+                self.failures.clear()
+                self.backoff.clear()
+            self.close()
+        elif self.method!=preference and not keep_fallback and time.monotonic()>self.retry_after:
             self.close()
         self.requested=preference
         choices=sorted(self.backends,key=lambda pair:pair[0]!=preference)

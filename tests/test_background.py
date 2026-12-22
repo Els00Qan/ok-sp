@@ -562,7 +562,7 @@ class Background(unittest.TestCase):
     def test_cursor_click_moves_clicks_and_restores(self):
         from actions import cursor_click
         old,goal=(11,12),(803,218)
-        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+        with patch('actions.down',return_value=False),patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
                 patch('actions.time.sleep') as sleep:
             win.ClientToScreen.return_value=goal
             win.GetCursorPos.return_value=old
@@ -576,7 +576,7 @@ class Background(unittest.TestCase):
     def test_cursor_click_restores_even_when_the_game_grabs_the_cursor(self):
         from actions import cursor_click
         goal=(803,218)
-        with patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
+        with patch('actions.down',return_value=False),patch('actions.w') as win,patch('actions.win32api.SetCursorPos') as move, \
                 patch('actions.time.sleep'):
             win.ClientToScreen.return_value=goal
             # The game keeps pulling the cursor away from where we put it.
@@ -587,6 +587,15 @@ class Background(unittest.TestCase):
             self.assertEqual([c.args[0] for c in move.call_args_list],[goal,(640,360)])
             self.assertEqual([c.args[1] for c in win.PostMessage.call_args_list],
                              [wc.WM_MOUSEMOVE,wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
+
+    def test_cursor_click_releases_mouse_to_user_when_button_held(self):
+        from actions import cursor_click
+        with patch('actions.down',return_value=True),patch('actions.w') as win, \
+                patch('actions.win32api.SetCursorPos') as move,patch('actions.time.sleep'):
+            win.ClientToScreen.return_value=(803,218)
+            win.GetCursorPos.side_effect=[(11,12),(803,218)]
+            self.assertTrue(cursor_click(10,780,180,123,lambda:True,lambda:True))
+            move.assert_called_once_with((803,218))
 
     def test_cursor_click_default_on_for_background_click(self):
         from actions import DEFAULTS

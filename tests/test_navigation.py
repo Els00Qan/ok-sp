@@ -113,6 +113,19 @@ class Navigation(unittest.TestCase):
             next(b for b in p.pages['settings'].findChildren(Button) if b.text()=='窗口设置').click()
             show.assert_called_once_with()
 
+    def test_desktop_is_optional_and_blocked_while_running(self):
+        p=self.p
+        before=p.buttons['background'].isChecked(),p.cursor_sync,p.mouse_guard
+        p.window_panel.refresh()
+        self.assertTrue(p.window_panel.child.isEnabled())
+        with patch('child_desktop.request_desktop') as ask:
+            p.window_panel.child.click()
+            ask.assert_called_once_with(p)
+        self.assertEqual(before,(p.buttons['background'].isChecked(),p.cursor_sync,p.mouse_guard))
+        with patch.object(p.suite,'running',True):
+            p.window_panel.refresh()
+            self.assertFalse(p.window_panel.child.isEnabled())
+
     def test_mouse_protection_default_and_opt_out(self):
         p=self.p
         self.assertTrue(p.window_panel.guard.isChecked())

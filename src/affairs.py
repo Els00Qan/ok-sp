@@ -28,6 +28,11 @@ def gray720(frame):
 
 
 def visible(g,key,threshold=.80,region=None,bank=T,*,dimmed=False):
+    return visible_point(g,key,threshold,region,bank,dimmed=dimmed) is not None
+
+
+def visible_point(g,key,threshold=.80,region=None,bank=T,*,dimmed=False):
+    '''Return the center of the same patch that passed the visibility checks.'''
     t = bank[key]
     h,w = t.shape
     if region is None:
@@ -38,12 +43,14 @@ def visible(g,key,threshold=.80,region=None,bank=T,*,dimmed=False):
     _,value,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
     # Correlation alone also matches a disabled or dimmed control behind a modal.
     if value < threshold:
-        return False
+        return None
     patch = roi[v:v+h,u:u+w]
     if dimmed:
         # Only for identifying the page underneath a confirmation dialog.
-        return .18*t.std() < patch.std() < .72*t.std()
-    return patch.std() > t.std()*.72 and patch.max() >= t.max()*.74
+        if not .18*t.std() < patch.std() < .72*t.std():return None
+    elif patch.std() <= t.std()*.72 or patch.max() < t.max()*.74:
+        return None
+    return int(x+u+w//2),int(y+v+h//2)
 
 
 def selection_page(g):
@@ -841,6 +848,9 @@ class Affairs:
                         point=(point,obs.clicks,obs.marker_states)
                 elif self.plan is None and self.bot.analyzer.detect_entry(frame).is_menu:
                     name = 'menu'
+            if not name and 'return_ui' in allowed:
+                from return_navigation import available
+                if available(frame,reader=self.v):name='return_ui'
             # A floating sign moves as the camera settles. The menu buttons must stay put.
             observed = (name,None if name=='approach' else point)
             # Keep the full loading timeout, but fail early on a persistent source menu.
@@ -942,8 +952,14 @@ class Affairs:
         allowed={'world','game_menu','city','affairs','map','approach','counter',
                  'daily','peak','menu','playing','claim','receipt','failed'}
         if self.manual:allowed.update(('score','failed_score','skip_pending'))
-        stage,frame=self.wait(allowed,30 if self.manual else 8,
+        stage,frame=self.wait(allowed | {'return_ui'},30 if self.manual else 8,
                               '未确认咖啡工坊进度，请检查游戏画面或弹窗',True)
+        if stage=='return_ui':
+            from return_navigation import recover
+            def click(point,check):
+                return click720(self.bridge,*point,entry_check=check)
+            recover(self.bridge.grab,click,lambda:self.bridge.interact('menu'),self.pause,self.report,reader=self.v)
+            stage,frame=self.wait({'world','game_menu'},8,'返回后未确认咖啡工坊起点')
         if self.manual:
             # A settlement already present on entry may predate this queue or a crash.
             # Only the handoff that just completed a game may abandon its last reward.

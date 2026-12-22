@@ -10,6 +10,7 @@ from actions import BasicAttack, InputAttempt, down, perform, background_input, 
 from combat import Guard, SimpleModeWatch, active, combat_frame_limit, defense_strip
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
+import return_navigation
 import daily_roam as roam
 import game_exit
 from viewport import Viewport, game_frame, task_frame
@@ -23,6 +24,7 @@ F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
 START_PAGES={
+    'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
     'world':'大世界','menu':'游戏菜单','todo':'待办事项','roam':'城中漫游','training':'历练列表',
     'plan':'阶段计划','pass_tasks':'侦探行令纪事','pass_track':'侦探行令行录','pass_up':'行令升级',
@@ -61,10 +63,13 @@ def start_stage(img,reader,plan):
     if not state and dv.cafe_exit_dialog(reader,img):return 'cafe_exit'
     if state in ('','map') and plan.budget and dv.pin_dialog(reader,img):return 'pin'
     if state=='map':
-        return state if plan.budget and dv.travel(reader,img,plan) else ''
+        # The page is known even if travel isn't authorized. Bounded recovery
+        # can wait for an exit control without going back to the login loop.
+        return 'map' if plan.budget and dv.travel(reader,img,plan) else 'return_ui'
     if state in ('claim','detail') and not plan.budget:return ''
     if state in ('estate_report','estate_team') and not plan.estate:return ''
     if not state and dv.has(dv.gray(img),'home') and roam.in_bag(img,reader):return 'bag'
+    if state not in START_PAGES and return_navigation.available(img,state,reader=reader):return 'return_ui'
     return state if state in START_PAGES else ''
 
 
@@ -720,15 +725,9 @@ class Route:
         self.send('click',(x,y),nav_check=nav_check)
 
     def home(self):
-        def read(img):
-            state=dv.navigation(img)
-            if state in ('world','menu'):return state
-            if state=='estate_city':return 'home'  # estate_page already checked the home icon
-            if state in (*EVENTS,*F2,*PASS,'plan','estate_list') and dv.has(dv.gray(img),'home'):return 'home'
-        state=self.stable(read,'未找到返回大世界按钮',14)
-        if state=='home':
-            self.click(1182,41)
-            state=self.page('world','menu',timeout=16)
+        def click(point,check):
+            self.send('click',point,hotel_button=lambda img:point if check(img) else None)
+        state=return_navigation.recover(self.frame,click,lambda:self.send('menu'),self.wait,self.note,reader=self.reader)
         if state=='menu':
             self.send('menu')
             self.page('world')
@@ -1091,6 +1090,8 @@ class Route:
         try:dest=self.stable(destination,reason)
         except RuntimeError as exc:
             if str(exc)!=reason:raise
+            if evidence.get('cost_ocr'):
+                self.note('历练 · 地图费用核对失败 · '+' / '.join(evidence['cost_ocr']))
             missing=evidence.get('wait','未连续两帧确认同一目标或识别耗时过长')
             raise RuntimeError(f'历练导航未通过核对 · {plan.name} · {missing}') from exc
         if dest[0]=='detail':
@@ -1554,21 +1555,14 @@ class Route:
                 return stage,False
             elif stage in ('settings','combat','cafe_menu'):
                 self.click(1230,42)
-            elif stage in ('city_activity','city_affairs'):
-                # A failed cafe entrance can leave either hub open. Return
-                # home and re-read activity before authorizing the 10 points.
-                def home_target(img):
-                    if coffee_hub(img,self.reader)==stage:return (1182,41)
-                point=self.stable(home_target,'未确认城中动向返回按钮')
-                self.send('click',point,hotel_button=home_target)
+            elif stage in ('return_ui','city_activity','city_affairs','bag'):
+                self.home()
+                return 'world',False
             elif stage=='cafe_exit':
                 self.click(754,427)
             elif stage=='pin':
                 # It may belong to an earlier target. Cancel only this exact free travel prompt.
                 self.click(526,427)
-            elif stage=='bag':
-                # Never use the item currently selected by the player.
-                self.click(1182,41)
             elif stage in (*PASS,*EVENTS,'plan'):
                 if stage=='pass_tasks' and self.plan.rewards:
                     def capped(img):
@@ -1632,6 +1626,9 @@ class Route:
             if self.book.pending or (ledger is not None and ledger.pending):
                 raise roam.ReviewRequired('上次日常账单待核对，未继续操作')
             initial=self.page(*START_PAGES,timeout=16,starting=True)
+            if initial=='return_ui':
+                self.home()
+                initial='world'
             progress=self.book.training
             scan=progress and progress.batch.auto_scan and progress.items
             if scan and progress.before is None:
@@ -1759,6 +1756,10 @@ class Daily(Entry):
             except ValueError:return Cue('idle')
             if not self.plan.launch_only:
                 state=start_stage(task_frame(img),reader,self.plan)
+                if state=='return_ui':
+                    # Login, loading and account prompts have priority over navigation.
+                    cue=super().detect(img,launcher,reader)
+                    if cue.kind!='idle' or cue.stage:return cue
                 if state and state!='world':return Cue('resume',stage=state)
         return super().detect(img,launcher,reader)
 

@@ -256,10 +256,8 @@ def use_food(route):
         route.note(f'已核对 {food} · {point[2]} → {point[2]-1}')
     else:
         route.note('没有绿底物品或库存无法核对，跳过')
-    route.stable(lambda a:True if in_bag(a,v) and dv.has(dv.gray(a),'home') else None,
-                 '未确认背包的返回按钮')
-    route.click(1182,41)
-    route.page('world',timeout=15)
+    route.stable(lambda a:True if in_bag(a,v) else None,'未确认已返回背包')
+    route.home()
 
 
 def run_coffee(route):

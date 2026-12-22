@@ -383,6 +383,7 @@ class Suite:
 
     def busy(self):
         p=self.p
+        if getattr(getattr(p,'child_control',None),'active',False):return True
         if getattr(p.worker,'inventory_scanning',False):return True
         return bool(self.handoff or p.running or p.entering or p.brewing or p.worker.preparing or self.patrol.active or getattr(getattr(p,'updates',None),'installing',False))
 
@@ -445,6 +446,11 @@ class Suite:
         if self.busy() or self.running or self.j.pending or self.j.blocked:
             self.show_plan('已有任务或未完成的队列')
             return False
+        if getattr(self.p,'child_mode',False):
+            if rotation is not None:
+                self.show_plan('多账号轮换请在独立桌面内运行')
+                return False
+            return self.p.child_control.start('command' if cli else 'queue')
         self.cli=cli
         single=cli.task if cli is not None and cli.task!='queue' else None
         if rotation is not None:
@@ -552,6 +558,7 @@ class Suite:
 
     def resume(self):
         if self.running or self.busy() or not self.j.pending or self.j.blocked or self.review_required():return
+        if getattr(self.p,'child_mode',False):return self.p.child_control.start('resume')
         self.spending=False
         self.pause_after=False
         self.cli=None
@@ -780,9 +787,9 @@ class Suite:
         idle=not self.busy() and not self.running
         for key in ('training','bindings','profiles','patrol'):
             self.p.pages[key].setEnabled(idle or (key=='patrol' and self.patrol.active))
-        if not getattr(self,'ready',False):return
+        if not (getattr(self,'ready',False) or getattr(self.p,'executor',False)):return
         now=datetime.now()
-        if not self.j.blocked and not self.p.config_warning and not getattr(self.p,'pending_command',False) and not getattr(self.p,'managed_task',False):
+        if not getattr(self.p,'executor',False) and not self.j.blocked and not self.p.config_warning and not getattr(self.p,'pending_command',False) and not getattr(self.p,'managed_task',False):
             try:scheduled=self.j.scheduled(now)
             except OSError:
                 self.j.blocked=True

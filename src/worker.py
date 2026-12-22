@@ -54,7 +54,8 @@ def story_recheck(cam,h,bg,layout,previous,seen):
 
 
 HOTEL_ACTION_TTL=.4
-DOOR_RECHECK_TTL=.8
+NAV_RECHECK_MIN=1.2
+NAV_RECHECK_MAX=1.8
 SETUP_WAIT=35.
 SETUP_WAIT_MESSAGE='未能识别简化模式设置页，已暂停 · 请停在大世界、菜单或战斗设置页后重试'
 
@@ -78,6 +79,59 @@ def same_door_view(previous,current,reader=None):
     return (delta[88:222,20:220].mean()<3 and delta[196:214,48:210].mean()<3
             and delta[40:465,825:1210].mean()<4 and delta[16:470,24:1256].mean()<5
             and delta[225:440,30:275].mean()<5)
+
+
+class HotelNavigation:
+    """Only a recent navigation observation may be revalidated, never a payment."""
+    def __init__(self):
+        self.latency=0.
+        self.reset()
+
+    def reset(self):
+        self.skips=0
+        self.reported=-100.
+
+    def window(self,age):
+        # Use preceding observations, so a single stall cannot authorize itself.
+        limit=max(NAV_RECHECK_MIN,min(NAV_RECHECK_MAX,1.5*self.latency))
+        self.latency=max(.8*self.latency,min(age,NAV_RECHECK_MAX))
+        return limit
+
+    @staticmethod
+    def recheck(grab,verify,limit):
+        img=grab()
+        at=CLOCK()
+        if img is None or not verify(img):return None,'target_changed'
+        elapsed=CLOCK()-at
+        if elapsed>=limit:return None,'stale_frame'
+        if elapsed>=HOTEL_ACTION_TTL:
+            # OCR itself can be slow. Require another visually unchanged
+            # frame, including small local changes such as a replaced button.
+            latest=grab()
+            at=CLOCK()
+            if latest is None or img.shape!=latest.shape:return None,'target_changed'
+            delta=cv2.absdiff(img,latest)
+            if cv2.resize(delta,(64,36),interpolation=cv2.INTER_AREA).max()>12:
+                return None,'target_changed'
+        return at,''
+
+    def skipped(self,worker,seen,age,limit,bg,reason):
+        door=seen.action in MOVES
+        self.skips+=1
+        ms=round(age*1000)
+        worker.journal.add('hotel_move_skipped' if door else 'hotel_entry_skipped',
+                           label=seen.label,move=seen.action,reason=reason,age_ms=ms,
+                           limit_ms=round(limit*1000),background=bool(bg),consecutive=self.skips)
+        now=CLOCK()
+        if self.skips not in (1,3) and now-self.reported<10:return
+        self.reported=now
+        action='未发送移动' if door else '未点击'
+        target='选门' if door else seen.label.removeprefix(HOTEL_PREFIX)
+        why='画面超时' if reason=='stale_frame' else '新画面未通过复核'
+        count=f'连续 {self.skips} 次' if self.skips>1 else ''
+        note=f'旅馆 · {target}识别耗时 {ms} 毫秒，{why}，{count}{action}，正在重试'
+        worker.status.emit(note)
+        worker.event.emit(note)
 
 
 class Worker(QObject):
@@ -288,6 +342,8 @@ class Worker(QObject):
                     setup_wait=None
                     last_state=None
                     last_door_report=None
+                    door_nav=HotelNavigation()
+                    entry_nav=HotelNavigation()
                     last_hold_report=-100.
                     last_resume_report=-100.
                     resume_defense=None
@@ -644,23 +700,41 @@ class Worker(QObject):
                         hotel.interrupt()
                         if not battle:self.exit.wait(.19)
                         continue
-                    door_move=(hotel_on and not battle and hotel.stage in ('doors','shop_exit')
-                               and seen.action in MOVES)
-                    door_rechecked=False
-                    if door_move:
+                    # A slow first observation must survive until the second
+                    # matching frame. No other click inherits this exception.
+                    navigating=hotel_on and not battle and not hotel.recovery.phase
+                    doors=navigating and hotel.stage in ('doors','shop_exit')
+                    door_move=doors and seen.action in MOVES
+                    entry_target=hotel.entry.target if navigating and not hotel.stage else None
+                    entry_click=bool(entry_target and seen.action=='click' and hotel.entry.word in ENTRY
+                                     and entry_target[0]==hotel.entry.word and seen.label==HOTEL_PREFIX+hotel.entry.word)
+                    nav=None
+                    if doors and (door_move or not seen.action):nav=door_nav
+                    elif entry_click or (entry_target and not seen.action and entry_target[0] in ENTRY):
+                        nav=entry_nav
+                    nav_stamp=stamp
+                    rechecked=False
+                    if nav:
                         age=CLOCK()-stamp
-                        if HOTEL_ACTION_TTL<=age<DOOR_RECHECK_TTL and allowed():
+                        nav_limit=nav.window(age)
+                        if age>=nav_limit:
+                            if entry_target:hotel.entry.target=None
+                            if seen.action or entry_target:
+                                nav.skipped(self,seen,age,nav_limit,bg,'stale_frame')
+                            continue
+                        def grab_nav():
+                            if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return
                             fresh=cam.grab(h)
-                            door_rechecked=(Viewport.detect(fresh)==layout and
-                                            same_door_view(small,task_frame(layout.frame(fresh)),vision))
-                        if age>=HOTEL_ACTION_TTL and not door_rechecked:
-                            self.journal.add('hotel_move_skipped',label=seen.label,move=seen.action,
-                                             reason='stale_frame',age_ms=round(age*1000),background=bg)
-                            note=f'旅馆 · 选门识别耗时 {round(age*1000)} 毫秒，未发送移动，正在复核'
-                            self.status.emit(f'{mode} · {cam.method} · {note} / {layout.label}')
-                            if last_door_report!=(hotel.route.floor,'stale'):
-                                self.event.emit(note)
-                                last_door_report=hotel.route.floor,'stale'
+                            if Viewport.detect(fresh)==layout:return task_frame(layout.frame(fresh))
+                        def verify_nav(current):
+                            if door_move:return same_door_view(small,current,vision)
+                            return hotel.entry.still_valid(current,vision,options)
+                        if seen.action and age>=HOTEL_ACTION_TTL:
+                            nav_stamp,reason=nav.recheck(grab_nav,verify_nav,nav_limit)
+                            if reason:
+                                nav.skipped(self,seen,CLOCK()-stamp,nav_limit,bg,reason)
+                                continue
+                            rechecked=True
                     card_move=(hotel_on and not battle and hotel.stage in ('cards','gift')
                                and hotel.route.pending in ('card_pick','card_f') and bool(seen.action))
                     if card_move:
@@ -679,7 +753,7 @@ class Worker(QObject):
                         if bg and seen.action=='click' and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_card)
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
-                    if not stable or CLOCK()-stamp>.85:
+                    if not stable or (not nav and CLOCK()-stamp>.85):
                         if director:director.interrupt(CLOCK())
                         attack.release()
                         gate.hits=0
@@ -734,9 +808,8 @@ class Worker(QObject):
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
                         recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
-                        limit=(battle_limit if battle else .8 if recovering else
-                               DOOR_RECHECK_TTL if door_rechecked else HOTEL_ACTION_TTL)
-                        move=seen.action if card_move or CLOCK()-stamp<limit else None
+                        limit=battle_limit if battle else .8 if recovering else HOTEL_ACTION_TTL
+                        move=seen.action if card_move or CLOCK()-nav_stamp<limit else None
                     elif battle:
                         gate=Gate()
                         move=seen.action if CLOCK()-stamp<battle_limit else None
@@ -791,13 +864,19 @@ class Worker(QObject):
                         if hotel.entry.word in ENTRY:stay=hotel.entry.retry
                         elif hotel.entry.selecting_tab:stay=hotel.entry.tab_retry
                         def refresh_entry():
-                            if not allowed():return False
+                            if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return False
+                            if entry_click:
+                                _,reason=entry_nav.recheck(grab_nav,verify_nav,nav_limit)
+                                if reason:
+                                    entry_nav.skipped(self,seen,CLOCK()-stamp,nav_limit,bg,reason)
+                                    return False
+                                return allowed() and (w.GetForegroundWindow()!=h)==bg
                             img=cam.grab(h)
                             return (Viewport.detect(img)==layout and
                                     hotel.entry.still_valid(task_frame(layout.frame(img)),vision,options))
                         if bg and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_entry)
-                        elif not refresh_entry():continue
+                        elif not rechecked and not refresh_entry():continue
                     if stay is not None:
                         cfg=dict(cfg,stay_click=True)
                     if hotel_on and move=='F' and hotel.route.pending=='grapple':
@@ -834,6 +913,7 @@ class Worker(QObject):
                                         hotel.chest.payment_visible(vision,task_frame(layout.frame(img)),fee))
                             cfg=dict(cfg,refresh=refresh_payment)
                     sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
+                    if nav and (sent or attempt.pressed):nav.reset()
                     if battle and move in ('guard','dodge') and not sent and not attempt.pressed:
                         # Only an input refused before the press may be retried,
                         # and only after recognizing the prompt on a fresh frame.
