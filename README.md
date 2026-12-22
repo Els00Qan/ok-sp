@@ -12,6 +12,8 @@ Windows 桌面助手，支持每日任务、历练、战斗辅助和小游戏。
 
 **[下载最新正式版](https://github.com/Els00Qan/ok-sp/releases/latest)**　·　[使用说明](使用说明.md)　·　[更新记录](CHANGELOG.md)　·　[项目主页](https://ok-script.com/ok-sp/)　·　[反馈问题](https://github.com/Els00Qan/ok-sp/issues/new)
 
+**OK-SP QQ 交流群**　`837651926`
+
 </div>
 
 > [!WARNING]
