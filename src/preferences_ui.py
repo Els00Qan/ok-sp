@@ -135,7 +135,7 @@ def build_settings(p,cfg):
     field(box,'每日任务','管理游戏启动、历练预算、补活跃和完成后退出。',control(Icon.CALENDAR,'任务设置',daily))
     field(box,'后台点击同步光标','在「窗口设置 → 交互方式」下可关闭鼠标同步。咖啡工坊的补点开关单独设置。',control(Icon.SETTING,'窗口设置',p.open_window_panel))
     box=section('月卡配置')
-    field(box,'自动领取小月卡','后台漏点时，等鼠标空闲，短暂切到游戏核对同一张月卡，左键补点一次后恢复鼠标和原窗口。关闭后停下提醒。',saved('monthly_prompt','自动领取小月卡'))
+    field(box,'自动领取小月卡','所有账号共用开关，领取记录按账号分开，每天凌晨 4 点刷新。关闭后遇到小月卡会暂停并提醒手动处理，普通奖励照常继续。',saved('monthly_prompt','自动领取小月卡'))
     box=section('运行日志')
     field(box,'本地记录','查看任务进度和异常提示。',control(Icon.HISTORY,'查看日志',lambda:p.switchTo(p.pages['logs'])))
     if getattr(p,'lumine',False):

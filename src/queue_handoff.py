@@ -55,7 +55,7 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
             if allow_login and not result:
                 from account_switch import observe
                 view=observe(img,route.reader)
-                if view and view.kind in ('title','signed_out','logout_ready','logout_unselected','login','list','blocked'):
+                if view and view.kind in ('title','signed_out','logout_ready','logout_unselected','login','list','blocked','monthly','monthly_close'):
                     return ('account',view.kind)
         name,point=route.stable(read,'未确认安全出口，请返回大世界后继续队列',timeout=18)
         if name in ('world','account','desk'):return name

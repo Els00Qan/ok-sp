@@ -1,23 +1,13 @@
 """Switch only through the visible saved-login UI in the bound client."""
-import re
+import monthly_ledger
 import time
 import numpy as np
 
-from account_vision import LoginView, detect
+from account_vision import LoginView, detect, read_uid
 from combat import active
 import daily_vision as dv
 import entry
 from simple_combat import menu_gear
-
-
-def read_uid(img,reader):
-    """1280x720 task frame, before preview redaction. Never log OCR text."""
-    for scale in (3,4):
-        rows=reader.words(img,8,686,143,720,.82,scale)
-        text=''.join(s for s,x,y in sorted(rows,key=lambda row:row[1]) if 698<=y<=715)
-        match=re.fullmatch(r'UID[:：]?([0-9]{10})',text,re.I)
-        if match:return match[1]
-    return ''
 
 
 def power_point(img):
@@ -57,11 +47,11 @@ def observe(img,reader,after_power=False):
     elif any(t=='登入' for t,_,_ in side):
         if any(t=='设置' for t,_,_ in side) and not reader.words(img,385,181,895,531,.75):
             return LoginView('signed_out',(1237,238))
-    elif 'UID' in ''.join(t for t,_,_ in reader.words(img,10,686,144,720,.7,2)):
+    else:
         cue=entry.recognize(img,False,reader)
         if cue.kind in ('monthly','monthly_close') and cue.point:
             uid=read_uid(img,reader)
-            if uid:return LoginView(cue.kind,cue.point,uid)
+            return LoginView(cue.kind,cue.point,uid)
 
 
 def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
@@ -73,6 +63,7 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
         return
     sent=set()
     pages=set()
+    monthly_at=None
     deadline=time.monotonic()+110
     while time.monotonic()<deadline:
         def read(img):
@@ -89,8 +80,10 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
         kind=view.kind
         if kind=='blocked':raise RuntimeError('需要手动登录或验证，请处理后继续')
         if kind=='world' and view.account==uid:
+            if monthly_at is not None:monthly_ledger.mark(uid,monthly_at)
             route.note('已核对目标 UID')
             return
+        if kind in entry.CARDS and not monthly:raise RuntimeError(entry.MONTHLY_DISABLED)
         if not allow_switch:raise RuntimeError('未能核对本轮账号，已暂停任务')
         if 'login' in sent and kind not in ('world','title','monthly','monthly_close'):
             raise RuntimeError('登录后画面异常，未继续操作')
@@ -139,10 +132,12 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
                         'logout_ready':'已核对保留登录记录，退出当前账号','signed_out':'打开登入面板'}[kind])
             route.click(*view.point)
         elif kind in ('monthly','monthly_close'):
-            if not monthly or view.account!=uid:
-                raise RuntimeError('请手动处理月卡并核对当前账号')
+            if view.account!=uid:raise RuntimeError('请手动处理月卡并核对当前账号 UID')
+            if kind=='monthly' and not monthly_ledger.needs_check(uid):
+                raise RuntimeError(entry.MONTHLY_RECORDED)
             route.note('目标 UID 已核对，处理登录月卡')
             route.click(*view.point)
+            if monthly_at is None:monthly_at=time.time()
         else:raise RuntimeError('无法确认账号页面')
         sent.add(kind)
     raise RuntimeError('切换账号超时')

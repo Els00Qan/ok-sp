@@ -13,7 +13,7 @@ import daily_vision as dv
 import daily_roam as roam
 import game_exit
 from viewport import Viewport, game_frame, task_frame
-from entry import Entry, Cue, READY, PERMISSION, focus, owner, CARDS
+from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, StaleFrame, is_game, locate, read_only, w
 from simple_combat import Setup, verified_this_run, remember_verified
 from vision import Vision, Seen, interaction_label
@@ -1760,10 +1760,7 @@ class Daily(Entry):
             if not self.plan.launch_only:
                 state=start_stage(task_frame(img),reader,self.plan)
                 if state and state!='world':return Cue('resume',stage=state)
-        cue=super().detect(img,launcher,reader)
-        if cue.kind in (*CARDS,'reward') and not self.plan.monthly_prompt:
-            return Cue('manual_reward')
-        return cue
+        return super().detect(img,launcher,reader)
 
     def stopped(self):
         return '日常已停止 · '+self.book.summary()

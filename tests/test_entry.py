@@ -264,10 +264,10 @@ class TestEntry(unittest.TestCase):
         self.assertFalse(f.can_send((6,4),s))
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
-               launch=True,starting=0,sole=None):
+               launch=True,starting=0,sole=None,monthly=True,uid=''):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
-        if background is not None:task.plan=Mock(background=background,launch=launch)
+        task.plan=Mock(background=bool(background),launch=launch,monthly_prompt=monthly)
         tick=[-1]
         launches=[]
         events=[]
@@ -288,7 +288,9 @@ class TestEntry(unittest.TestCase):
         with ExitStack() as stack:
             def stub(name,**kwargs):
                 return stack.enter_context(patch('entry.'+name,**kwargs))
-            stub('time',monotonic=clock)
+            stub('time',monotonic=clock,time=entry.monthly_ledger.time.time)
+            if isinstance(uid,list):stub('read_uid',side_effect=uid)
+            else:stub('read_uid',return_value=uid)
             stub('down',return_value=False)
             stub('game_pids',side_effect=lambda:{21,22} if tick[0]<overlap else
                  ({10} if tick[0]<starting else ({game()} if game() else set())))
@@ -342,7 +344,8 @@ class TestEntry(unittest.TestCase):
                          (entry.READY,[(11,(642,575)),(11,(640,667))],0))
         self.assertEqual(self.replay(trace+[(11,Cue('idle'))]+[world]*4)[0],entry.STOP)
         self.assertEqual(self.replay(trace+[world]*5),(entry.READY,[(11,(642,575))],0))
-        self.assertIn('已关闭',self.replay(trace+[(11,Cue('manual_reward'))])[0])
+        self.assertEqual(self.replay(trace+[reward]*2+[world]*2,monthly=False),
+                         (entry.READY,[(11,(642,575)),(11,(640,667))],0))
         self.assertEqual(self.replay([(11,Cue('resume'))]*3),(entry.READY,[],0))
 
     def test_wait_for_closed_clients_and_update_restart(self):
@@ -456,6 +459,51 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(self.replay(trace,background=True),
                              (entry.READY,[(10,(640,454)),(10,(642,575))],0))
             signal.emit.assert_called_once()
+
+    def test_monthly_disabled_stops_only_on_blocking_cards(self):
+        for kind in entry.CARDS:
+            frames=[(11,Cue(kind,(640,566),'28'))]*3
+            result,events,_=self.replay(frames,monthly=False)
+            self.assertEqual(result,entry.MONTHLY_DISABLED)
+            self.assertFalse(events)
+        world=[(11,Cue('world'))]*3
+        self.assertEqual(self.replay(world,monthly=False),(entry.READY,[],0))
+        reward=[(11,Cue('reward',(640,667)))]*3
+        self.assertEqual(self.replay(reward+world,monthly=False),(entry.READY,[(11,(640,667))],0))
+        manual=[(11,Cue('auth'))]*3+world+reward+world
+        self.assertEqual(self.replay(manual,monthly=False),(entry.READY,[(11,(640,667))],0))
+
+    def test_monthly_receipt_is_per_uid_and_requires_world(self):
+        card=[(11,Cue('monthly',(640,565),'28'))]*3
+        close=[(11,Cue('monthly_close',(640,566),'28'))]*3
+        world=[(11,Cue('world'))]*3
+        a,b='1000000001','1000000002'
+        ledger=entry.monthly_ledger
+        with tempfile.TemporaryDirectory() as d,patch.object(ledger,'ACCOUNTS',Path(d)):
+            self.replay(card,uid=a)
+            self.assertTrue(ledger.needs_check(a))
+            self.assertEqual(self.replay(card+close+world,uid=a),
+                             (entry.READY,[(11,(640,565)),(11,(640,566))],0))
+            self.assertFalse(ledger.needs_check(a))
+            self.assertTrue(ledger.needs_check(b))
+            self.assertEqual(self.replay(world,uid=a)[0],entry.READY)
+            self.assertEqual(self.replay(world,uid=b)[0],entry.STOP)
+            self.assertEqual(self.replay(card,uid=a),(entry.MONTHLY_RECORDED,[],0))
+            self.assertEqual(self.replay(close+world,uid=a)[0],entry.READY)
+            self.assertEqual(self.replay(card+world,uid=b)[1],[(11,(640,565))])
+            # The post-login grace still covers a delayed non-card reward.
+            trace=[(11,Cue('loading'))]*3+world+[(11,Cue('reward',(640,667)))]*2+world
+            self.assertEqual(self.replay(trace,uid=a),(entry.READY,[(11,(640,667))],0))
+
+    def test_unknown_or_changed_account_does_not_seed_receipt(self):
+        card=[(11,Cue('monthly',(640,565),'28'))]*3
+        world=[(11,Cue('world'))]*3
+        ledger=entry.monthly_ledger
+        with tempfile.TemporaryDirectory() as d,patch.object(ledger,'ACCOUNTS',Path(d)):
+            self.assertEqual(self.replay(card+world)[0],entry.READY)
+            self.assertEqual(self.replay(world)[0],entry.STOP)
+            self.assertIn('未记账',self.replay(card+world,uid=['1000000001']*2+['1000000002']*2)[0])
+            self.assertFalse(list(Path(d).iterdir()))
 
     def test_monthly_claim_needs_both_anchors(self):
         claim=('点击领取',641,566)

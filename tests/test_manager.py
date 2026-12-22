@@ -319,11 +319,11 @@ class ManagerTests(unittest.TestCase):
         with patch('daily.Entry.detect',return_value=Cue('reward',(100,200))) as detect:
             self.assertEqual(flow.detect(None,True,None).kind,'reward')
             flow.plan=app.DailyPlan(monthly_prompt=False)
-            self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
+            self.assertEqual(flow.detect(None,True,None).kind,'reward')
             detect.return_value=Cue('monthly',(640,565))
-            self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
+            self.assertEqual(flow.detect(None,True,None).kind,'monthly')
             detect.return_value=Cue('monthly_close',(640,566),'28')
-            self.assertEqual(flow.detect(None,True,None).kind,'manual_reward')
+            self.assertEqual(flow.detect(None,True,None).kind,'monthly_close')
             detect.return_value=Cue('auth')
             self.assertEqual(flow.detect(None,True,None).kind,'auth')
 

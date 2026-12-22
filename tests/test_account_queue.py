@@ -57,6 +57,39 @@ class Replay(unittest.TestCase):
         route.send.assert_not_called()
         route.click.assert_not_called()
 
+    def test_switch_monthly_requires_target_and_world(self):
+        card=LoginView('monthly',(640,565),V)
+        close=LoginView('monthly_close',(640,566),V)
+        world=LoginView('world',account=V)
+        ledger=flow.monthly_ledger
+        with TemporaryDirectory() as d,patch.object(ledger,'ACCOUNTS',Path(d)):
+            for view in (card,close):
+                with self.assertRaisesRegex(RuntimeError,'已关闭'):
+                    self.run_frames(view,monthly=False)
+                self.route.click.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'UID'):
+                self.run_frames(LoginView('monthly',(640,565),U),monthly=True)
+            self.route.click.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'UID'):
+                self.run_frames(card,LoginView('world',account=U),monthly=True)
+            self.assertTrue(ledger.needs_check(V))
+            self.run_frames(card,close,world,monthly=True)
+            self.assertEqual(self.route.click.call_args_list,[call(*card.point),call(*close.point)])
+            self.assertFalse(ledger.needs_check(V))
+            self.assertTrue(ledger.needs_check(U))
+            with self.assertRaisesRegex(RuntimeError,'已有领取记录'):
+                self.run_frames(card,monthly=True)
+            self.route.click.assert_not_called()
+
+    def test_handoff_resumes_on_monthly_without_clicking_it(self):
+        import queue_handoff as handoff
+        route=Mock()
+        route.stable.side_effect=lambda read,*args,**kw:read(None)
+        with patch.object(handoff,'exit_step',return_value=None), \
+                patch.object(flow,'observe',return_value=LoginView('monthly',(640,565),V)):
+            self.assertEqual(handoff.return_world(route,'daily',False,allow_login=True),'account')
+            route.click.assert_not_called()
+
     def test_default_keep_is_not_toggled(self):
         self.run_frames(LoginView('logout_ready',(734,504)),LoginView('login',(640,452),B),
                         LoginView('world',account=V))

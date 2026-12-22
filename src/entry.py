@@ -8,6 +8,8 @@ import subprocess
 import threading
 import time
 import resilience
+import monthly_ledger
+from account_vision import read_uid
 from screen import binding
 
 import numpy as np
@@ -26,6 +28,8 @@ GAME='silverpalaceclient-win64-shipping.exe'
 LAUNCHER='silverpalacelaunchercn.exe'
 LAUNCHER_NAMES=('launcher.exe',LAUNCHER)
 CARDS=('monthly','monthly_close')
+MONTHLY_DISABLED='月卡自动处理已关闭，请手动领取或关闭小月卡后继续，任务已停止'
+MONTHLY_RECORDED='该账号今日已有领取记录，小月卡仍在，请手动核对后继续'
 BUTTONS={'start','enter','confirm','reward',*CARDS}
 CONTINUE='点击空白处继续'
 with np.load(ASSETS / 'entry_hud.npz',allow_pickle=False) as hud:
@@ -676,6 +680,12 @@ class Entry(QObject):
     def loop(self,path,folder):
         background=getattr(getattr(self,'plan',None),'background',False)
         mouse_guard=getattr(getattr(self,'plan',None),'mouse_guard',False)
+        monthly_enabled=getattr(getattr(self,'plan',None),'monthly_prompt',True)
+        login_seen=False
+        first_uid=''
+        monthly_at=None
+        monthly_owner=None
+        monthly_uid=''
         self.game_launcher_path=path
         valid_path=None
         valid_launcher=lambda h:is_launcher(h,valid_path)
@@ -861,6 +871,8 @@ class Entry(QObject):
                     pending_card=None
                 if getattr(self,'account_locked',False) and cue.kind in (*LOGIN_HINTS,'enter','confirm'):
                     return '轮换期间登录状态改变，请重新核对账号'
+                if launcher or cue.kind in (*LOGIN_HINTS,'enter','connecting','loading','resources','confirm'):
+                    login_seen=True
                 auto_login=(cue.kind=='saved_login' and not launcher and allow_start and
                             cue.point and cue.account_key is not None and self.login_sent is None)
                 if cue.kind in LOGIN_HINTS and not auto_login:
@@ -880,12 +892,17 @@ class Entry(QObject):
                     deadline=time.monotonic()+300
                     loading_limit=deadline+900
                     continue
-                if cue.kind=='manual_reward':return '月卡自动处理已关闭，需要手动领取或继续，任务已停止'
                 if cue.kind=='review':return '需要手动确认协议、验证或异常提示，已停止'
                 stable=flow.stable(identity,cue)
                 now=time.monotonic()
                 if not stable:
                     world_since=now if cue.kind=='world' else None
+                    # Only sample the UID on transitions. Require two matching reads
+                    # before using a receipt, never an account inferred from settings.
+                    first_uid=''
+                    if monthly_enabled and (cue.kind in CARDS or
+                            (cue.kind=='world' and (not login_seen or monthly_at is not None))):
+                        first_uid=read_uid(task_frame(img),reader)
                     continue
                 if manual_login:
                     if cue.kind in ('idle','busy'):continue
@@ -905,13 +922,36 @@ class Entry(QObject):
                         flow.previous=None
                         continue
                 if cue.kind=='world':
-                    remaining=ceil(WORLD_GRACE-(now-world_since))
-                    if not flow.reward_clicks and flow.monthly_time is None and remaining>0:
-                        show(f'已进入大世界 · 检查小月卡提示，剩余 {remaining} 秒')
-                        continue
-                    if flow.monthly_time is not None:show('已离开小月卡页，已回到大世界')
-                    else:show('已关闭奖励提示，已回到大世界' if flow.reward_clicks else '未检测到小月卡提示，继续日常')
+                    uid=first_uid if first_uid and read_uid(task_frame(img),reader)==first_uid else ''
+                    first_uid=''
+                    if monthly_at is not None:
+                        if identity!=monthly_owner or (uid and monthly_uid and uid!=monthly_uid):
+                            return '月卡处理期间账号或窗口已变化，未记账，请重新核对后继续'
+                        if uid:monthly_ledger.mark(uid,monthly_at)
+                        show('已离开小月卡页，已回到大世界')
+                    elif flow.reward_clicks:
+                        show('已关闭奖励提示，已回到大世界')
+                    else:
+                        # Login can still produce a delayed general reward even with
+                        # monthly claims disabled. Only fast-path a running world.
+                        remaining=ceil(WORLD_GRACE-(now-world_since))
+                        if remaining>0 and (login_seen or (monthly_enabled and monthly_ledger.needs_check(uid))):
+                            show(f'已进入大世界 · 等待登录奖励提示，剩余 {remaining} 秒')
+                            continue
+                        show('已确认大世界，继续日常')
                     return READY
+                if cue.kind in CARDS:
+                    if not monthly_enabled:return MONTHLY_DISABLED
+                    if monthly_owner and monthly_owner!=identity:return '月卡处理期间窗口已变化，请重新核对后继续'
+                    if first_uid:
+                        uid=read_uid(task_frame(img),reader)
+                        if uid and (uid!=first_uid or (monthly_uid and monthly_uid!=uid)):
+                            return '月卡账号 UID 发生变化，请手动核对后继续'
+                        if uid:
+                            monthly_uid=uid
+                            if cue.kind=='monthly' and not monthly_ledger.needs_check(uid):
+                                return MONTHLY_RECORDED
+                        first_uid=''
                 if cue.kind=='reward' and flow.reward_clicks>=2 and now-flow.reward_time>4:
                     return '需要手动继续 · 奖励提示仍在，已停止重复点击'
                 if cue.kind in CARDS and not flow.can_send(identity,cue):
@@ -962,7 +1002,7 @@ class Entry(QObject):
                     if watch:show('等待游戏启动' if watch[2]=='start' else '等待进入大世界')
                     else:show('等待官方启动器就绪' if launcher else WAIT)
                     continue
-                if now-captured>1.3 or (not bg and pressed()):continue
+                if time.monotonic()-captured>1.3 or (not bg and pressed()):continue
                 if cue.kind=='confirm':save('confirm',img)
                 retry=cue.kind=='enter' and flow.pending_enter is not None
                 if retry and bg and not launcher:
@@ -995,6 +1035,9 @@ class Entry(QObject):
                     deadline=min(loading_limit,now+300)
                     show('已确认更新 · 等待游戏重启')
                 elif cue.kind in CARDS:
+                    if monthly_at is None:
+                        monthly_at=time.time()
+                        monthly_owner=identity
                     if bg and not launcher and cue.monthly_days and cue.kind not in card_retried:
                         pending_card=(identity,layout,cue)
                     label='点击领取' if cue.kind=='monthly' else '点击空白区域关闭'

@@ -19,6 +19,16 @@ class LoginView:
     incomplete: bool = False
 
 
+def read_uid(img,reader):
+    """1280x720 task frame, before preview redaction. Never log OCR text."""
+    for scale in (3,4):
+        rows=reader.words(img,8,686,143,720,.82,scale)
+        text=''.join(s for s,x,y in sorted(rows,key=lambda row:row[1]) if 698<=y<=715)
+        match=re.fullmatch(r'UID[:：]?([0-9]{10})',text,re.I)
+        if match:return match[1]
+    return ''
+
+
 def _dialog(img):
     """Locate the plain grey account field or second logout option by its shape."""
     h,w = img.shape[:2]
