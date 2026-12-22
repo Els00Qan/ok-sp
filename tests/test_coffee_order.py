@@ -34,6 +34,26 @@ class CoffeeTallPanel(TestCase):
         b.coffee_click=True
         b.next_preview=float('inf')
 
+    def test_tall_score_preserves_center_labels_and_rechecks_footer(self):
+        from affairs import T,gray720,service_screen
+        for height in (800,803,900):
+            for title,expected in (('complete','score'),('failed','failed_score')):
+                with self.subTest(height=height,title=title):
+                    img=np.full((height,1280,3),35,np.uint8)
+                    self.bridge.dims=None
+                    self.bridge.cam.grab.return_value=img
+                    extra=height-720
+                    for key,dy in ((title,0),('score_label',extra//2),('score_orders',extra//2),
+                                   ('score_continue',extra)):
+                        x,y=T['xy_'+key]
+                        y=int(y)+dy
+                        h,w=T[key].shape
+                        img[y:y+h,x:x+w]=T[key][:,:,None]
+                    self.assertEqual(service_screen(gray720(self.bridge.grab())),expected)
+                    self.assertFalse(self.bridge.coffee_panel)
+                    img[y:y+h,x:x+w]=35
+                    self.assertNotIn(service_screen(gray720(self.bridge.grab())),('score','failed_score'))
+
     def light(self,index):
         r=self.rects[index]
         centre=(round((r.x+r.w/2)*1280/2730),round((r.y+r.h/2)*720/1536))

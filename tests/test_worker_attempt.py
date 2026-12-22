@@ -246,7 +246,7 @@ class WorkerPressed(unittest.TestCase):
                 latest=image.copy()
                 if changed:latest[624:656,910:1020]=255
                 def candidate(*args):
-                    clock.return_value+=1.05
+                    clock.return_value+=1.922 if capture.call_count==1 else 1.047
                     return '续订客房',(960,640)
                 def observe(hotel,img,battle,v,cfg,now):
                     return hotel.entry.observe(img,v,now,img[:,:,0],cfg)
@@ -278,6 +278,8 @@ class WorkerPressed(unittest.TestCase):
     def test_slow_hotel_click_whitelist_and_skip_reports(self):
         from hotel import PREFIX
         cases=(('续订客房','',True,1.094,True),('登记入住','',True,.9,True),
+               ('续订客房','',True,1.047,True),('续订客房','',True,1.922,True),
+               ('续订客房','',True,2.,False),
                ('续订客房','',False,.91,False),('续订客房','',True,3.,False),
                ('确认通关奖励','',True,.55,False),('领取','chest',True,.55,False))
         for word,stage,valid,delay,expected in cases:
@@ -315,16 +317,15 @@ class WorkerPressed(unittest.TestCase):
                     skips=[r for r in worker.journal.snapshot() if r['kind']=='hotel_entry_skipped']
                     self.assertEqual([r['consecutive'] for r in skips],[1,2,3,4])
                     self.assertEqual(sum('连续 3 次未点击' in msg for msg in messages),1)
-                if delay>=3 or word not in ('登记入住','续订客房'):check.assert_not_called()
+                if delay>=2 or word not in ('登记入住','续订客房'):check.assert_not_called()
 
-    def test_navigation_window_tracks_latency_but_stays_bounded(self):
-        from worker import HotelNavigation
-        nav=HotelNavigation()
-        first=nav.window(1.1)
-        self.assertGreater(nav.window(1.5),first)
-        self.assertLessEqual(nav.window(3.),1.8)
-        for _ in range(10):nav.window(.05)
-        self.assertEqual(nav.window(.05),first)
+    def test_navigation_recheck_rejects_ocr_at_two_seconds(self):
+        from worker import HotelNavigation,NAV_RECHECK_MAX
+        image=np.zeros((720,1280,3),np.uint8)
+        for delay in (1.922,2.,2.001):
+            with self.subTest(delay=delay),patch('worker.CLOCK',side_effect=[0.,delay,delay]):
+                result=HotelNavigation.recheck(lambda:image,lambda img:True,NAV_RECHECK_MAX)
+                self.assertEqual(result,(delay,'') if delay<2. else (None,'stale_frame'))
 
     def test_pressed_false_result_still_records_cooldown(self):
         w=Worker()

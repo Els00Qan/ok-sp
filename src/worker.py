@@ -5,7 +5,7 @@ from viewport import Viewport, task_frame
 from combat import Guard,SimpleModeWatch,active,combat_frame_limit,defense_strip
 from daily_vision import navigation, weekly_complete
 from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
-from hotel_route import same_card_view,grapple_prompt
+from hotel_route import NAV_RECHECK_MAX,same_card_view,grapple_prompt
 from hotel_resume import PAUSE_LABEL
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
@@ -54,8 +54,6 @@ def story_recheck(cam,h,bg,layout,previous,seen):
 
 
 HOTEL_ACTION_TTL=.4
-NAV_RECHECK_MIN=1.2
-NAV_RECHECK_MAX=1.8
 SETUP_WAIT=35.
 SETUP_WAIT_MESSAGE='未能识别简化模式设置页，已暂停 · 请停在大世界、菜单或战斗设置页后重试'
 
@@ -84,18 +82,11 @@ def same_door_view(previous,current,reader=None):
 class HotelNavigation:
     """Only a recent navigation observation may be revalidated, never a payment."""
     def __init__(self):
-        self.latency=0.
         self.reset()
 
     def reset(self):
         self.skips=0
         self.reported=-100.
-
-    def window(self,age):
-        # Use preceding observations, so a single stall cannot authorize itself.
-        limit=max(NAV_RECHECK_MIN,min(NAV_RECHECK_MAX,1.5*self.latency))
-        self.latency=max(.8*self.latency,min(age,NAV_RECHECK_MAX))
-        return limit
 
     @staticmethod
     def recheck(grab,verify,limit):
@@ -116,7 +107,7 @@ class HotelNavigation:
         return at,''
 
     def skipped(self,worker,seen,age,limit,bg,reason):
-        door=seen.action in MOVES
+        door=seen.action in MOVES or seen.action=='F'
         self.skips+=1
         ms=round(age*1000)
         worker.journal.add('hotel_move_skipped' if door else 'hotel_entry_skipped',
@@ -705,18 +696,19 @@ class Worker(QObject):
                     navigating=hotel_on and not battle and not hotel.recovery.phase
                     doors=navigating and hotel.stage in ('doors','shop_exit')
                     door_move=doors and seen.action in MOVES
+                    grapple=doors and hotel.stage=='doors' and seen.action=='F' and hotel.route.pending=='grapple'
                     entry_target=hotel.entry.target if navigating and not hotel.stage else None
                     entry_click=bool(entry_target and seen.action=='click' and hotel.entry.word in ENTRY
                                      and entry_target[0]==hotel.entry.word and seen.label==HOTEL_PREFIX+hotel.entry.word)
                     nav=None
-                    if doors and (door_move or not seen.action):nav=door_nav
+                    if doors and (door_move or grapple or not seen.action):nav=door_nav
                     elif entry_click or (entry_target and not seen.action and entry_target[0] in ENTRY):
                         nav=entry_nav
                     nav_stamp=stamp
                     rechecked=False
                     if nav:
                         age=CLOCK()-stamp
-                        nav_limit=nav.window(age)
+                        nav_limit=NAV_RECHECK_MAX
                         if age>=nav_limit:
                             if entry_target:hotel.entry.target=None
                             if seen.action or entry_target:
@@ -727,9 +719,10 @@ class Worker(QObject):
                             fresh=cam.grab(h)
                             if Viewport.detect(fresh)==layout:return task_frame(layout.frame(fresh))
                         def verify_nav(current):
+                            if grapple:return same_grapple_view(current,hotel.route.door_hint,seen.point,vision)
                             if door_move:return same_door_view(small,current,vision)
                             return hotel.entry.still_valid(current,vision,options)
-                        if seen.action and age>=HOTEL_ACTION_TTL:
+                        if seen.action and (grapple or age>=HOTEL_ACTION_TTL):
                             nav_stamp,reason=nav.recheck(grab_nav,verify_nav,nav_limit)
                             if reason:
                                 nav.skipped(self,seen,CLOCK()-stamp,nav_limit,bg,reason)
@@ -883,10 +876,8 @@ class Worker(QObject):
                         # Never reuse a hook that has disappeared or changed to an NPC prompt.
                         if not (cfg.get('hotel_grapple') and cfg.get('hotel_start') and cfg.get('hotel_route')
                                 and hotel.stage=='doors' and allowed()):continue
-                        current=cam.grab(h)
-                        if (Viewport.detect(current)!=layout or
-                                not same_grapple_view(task_frame(layout.frame(current)),hotel.route.door_hint,seen.point,vision)
-                                or CLOCK()-stamp>=HOTEL_ACTION_TTL or not allowed()
+                        if (not grapple or not rechecked or CLOCK()-nav_stamp>=HOTEL_ACTION_TTL
+                                or not allowed() or (w.GetForegroundWindow()!=h)!=bg
                                 or any(down(k) for k in (1,2,4,5,6,ord('F')))):
                             self.event.emit('旅馆 · 钩索提示或输入状态变化，改为步行')
                             continue

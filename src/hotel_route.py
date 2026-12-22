@@ -20,6 +20,8 @@ CAPTIONS.update({'战斗':'normal','精英战斗':'hard','战斗困难':'hard'})
 # instead of polling silently forever.
 WAIT_TIMEOUT=3.
 UNCOVER_LIMIT=3
+# Slow navigation OCR may trigger a fresh check, never an old input.
+NAV_RECHECK_MAX=2.0
 
 # Count confirmed attempts across consecutive selection and upgrade pages.
 # Hotel.observe revalidates the page before every click and confirmation.
@@ -1370,7 +1372,7 @@ class Route:
                 previous=self.grapple_check
                 self.grapple_check=(floor,kind,side,x,y,now)
                 if not (previous and previous[:3]==(floor,kind,side) and abs(previous[3]-x)<=40
-                        and abs(previous[4]-y)<=42 and 0<now-previous[5]<=1.5):
+                        and abs(previous[4]-y)<=42 and 0<now-previous[5]<=NAV_RECHECK_MAX):
                     self.last=None
                 result=self.propose('grapple','使用钩索靠近'+DOORS[kind]+'门',hook,'F')
                 # A failed or stale send may never call record(). Do not

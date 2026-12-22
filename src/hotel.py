@@ -4,7 +4,7 @@ from project_paths import ASSETS
 import cv2
 import numpy as np
 from vision import Seen,interaction_badge,interaction_label
-from hotel_route import Route,card_row,PhoneEvent
+from hotel_route import NAV_RECHECK_MAX,Route,card_row,PhoneEvent
 from hotel_chest import Chest,offer,chest_prompt,panel
 from hotel_setup import StaySetup,StayRetry,header,TIERS
 from hotel_resume import DoorRecovery,PAUSE_LABEL,weekly_overlay
@@ -793,7 +793,11 @@ class Hotel:
         if img is None:
             self.interrupt()
             return Seen(PREFIX+'需要至少 1280 × 720 的游戏窗口')
-        if now-self.last_frame>1.25:
+        # Keep the first navigation observation until its matching frame.
+        navigating=(not battle and not self.recovery.phase and
+                    (self.stage in ('doors','shop_exit') or
+                     (not self.stage and self.entry.target and self.entry.target[0] in ENTRY)))
+        if now-self.last_frame>(NAV_RECHECK_MAX if navigating else 1.25):
             self.interrupt(slow_frame=True)
         self.last_frame=now
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)

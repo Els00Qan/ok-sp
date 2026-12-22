@@ -8,7 +8,7 @@ from actions import InputAttempt,down,perform,background_input,send,VIRTUAL
 from vine_entry import marker,world
 from viewport import Viewport, task_frame, physical_shape, client_point
 from vision import Seen,Vision
-from affairs import Affairs,CafeBot,CoffeeInputBusy,gray720,selection_page
+from affairs import Affairs,CafeBot,CoffeeInputBusy,gray720,selection_page,visible,service_screen
 from vine import (Vine,VinePlan,ResumablePageChange,delayed_click_check,
                   RECHECK_DELAY,RECHECK_NOTE,RESUME_NOTE)
 from spcoffee import coffee_bot as core
@@ -114,12 +114,25 @@ class Bridge:
         # general HUD mapping otherwise samples the 雪顶 label as its marker.
         # Keep the unmodified HUD frame for delayed_click_check and previews.
         self.coffee_panel=False
-        if self.coffee_click and layout.vertical and len(layout.logical)==6 and selection_page(gray720(img)):
-            self.coffee_panel=True
+        if self.coffee_click and layout.vertical and len(layout.logical)==6:
+            g=gray720(img)
             h,w=img.shape[:2]
-            left,bottom=round(w*CARD_LEFT/2560),round(h*CARD_BOTTOM/1440)
-            img=img.copy()
-            img[:bottom,left:]=native[:bottom,left:]
+            if selection_page(g):
+                self.coffee_panel=True
+                left,bottom=round(w*CARD_LEFT/2560),round(h*CARD_BOTTOM/1440)
+                img=img.copy()
+                img[:bottom,left:]=native[:bottom,left:]
+            elif visible(g,'score_continue',.82) and (visible(g,'complete') or visible(g,'failed',.88)):
+                # Score and order count are centre-anchored. Both cross the
+                # bands compressed by Viewport; title and footer do not.
+                offset=layout.physical[2]-layout.logical[2]
+                candidate=img.copy()
+                for x,y,r,b in ((594,306,686,349),(420,414,546,456)):
+                    x,r=round(x*w/1280),round(r*w/1280)
+                    y,b=round(y*h/720),round(b*h/720)
+                    candidate[y:b,x:r]=native[y+offset:b+offset,x:r]
+                if service_screen(gray720(candidate)) in ('score','failed_score'):
+                    img=candidate
         return img
 
     def grab(self):

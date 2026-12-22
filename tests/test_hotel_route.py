@@ -292,17 +292,21 @@ class HotelGrapple(unittest.TestCase):
                 self.assertNotEqual(step.action,'F')
             if state=='off':self.assertEqual(step.action,'walk')
 
+    def test_grapple_accepts_two_stable_observations_with_slow_ocr(self):
+        self.assertFalse(self.see(0.).action)
+        self.assertEqual(self.see(1.922).action,'F')
+
     def test_grapple_rechecks_target_and_does_not_spam_on_failed_send(self):
         self.assertFalse(self.see(0.).action)
         self.find.return_value=('normal',460,246)
         self.assertFalse(self.see(.2).action)
-        self.assertFalse(self.see(2.).action)
-        self.assertEqual(self.see(2.2).action,'F')
+        self.assertFalse(self.see(3.).action)
+        self.assertEqual(self.see(3.2).action,'F')
         self.assertEqual(self.r.pending,'grapple')
         # Worker discarded the action. No successful record() or landing.
         self.r.interrupt()
         with patch('hotel_route.floor_number',side_effect=[4,5,5]):
-            for t in (2.4,2.6,2.8):
+            for t in (3.4,3.6,3.8):
                 step=self.see(t)
                 self.assertNotEqual(step.action,'F')
         self.assertEqual(step.action,'turn_left')
@@ -1545,6 +1549,12 @@ class HotelRecovery(unittest.TestCase):
             r.stalls=4
             r.sidesteps=3
             for t in (1.3,1.5):self.assertFalse(step(t))
+
+    def test_renewal_keeps_candidate_for_slow_navigation_only(self):
+        with patch.object(self.hotel.entry,'candidate',return_value=('续订客房',(1020,656))):
+            self.assertFalse(self.observe(0).action)
+            self.assertFalse(self.observe(2.1).action)
+            self.assertEqual(self.observe(4.022).action,'click')
 
     def test_registration_never_repeated_after_interrupt(self):
         with patch.object(self.hotel.entry,'candidate',return_value=('登记入住',(1020,656))):
