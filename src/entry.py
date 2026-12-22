@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import resilience
+import monthly_ledger
 from screen import binding
 
 import numpy as np
@@ -676,6 +677,13 @@ class Entry(QObject):
     def loop(self,path,folder):
         background=getattr(getattr(self,'plan',None),'background',False)
         mouse_guard=getattr(getattr(self,'plan',None),'mouse_guard',False)
+        # 月卡检查：全局开关关闭 → 任何时候都不检查（不识别、不点击、不提示、不等待）。
+        # 开关开启时，同一游戏日（04:00 刷新）已处理过也不再检查。
+        # 单账号阶段使用默认槽位；多账号接入时把 uid 换成账号 UID（见 monthly_ledger 注释）。
+        monthly_uid=monthly_ledger.DEFAULT_ACCOUNT
+        monthly_check=bool(getattr(getattr(self,'plan',None),'monthly_prompt',True))
+        if monthly_check:
+            monthly_check=monthly_ledger.needs_check(monthly_uid)
         self.game_launcher_path=path
         valid_path=None
         valid_launcher=lambda h:is_launcher(h,valid_path)
@@ -847,6 +855,9 @@ class Entry(QObject):
                     previous_layout=layout
                 if not launcher:img=layout.frame(img)
                 cue=self.detect(img,launcher,reader)
+                # 全局关闭或今日已处理：月卡页一律当作未识别，不点击、不提示。
+                if not monthly_check and cue.kind in CARDS:
+                    cue=Cue('idle')
                 if self.stop.is_set():return STOP
                 if matched and (cue.kind not in ('world','resume') or sole_current_game(pids)!=matched):
                     flow.previous=None
@@ -906,10 +917,14 @@ class Entry(QObject):
                         continue
                 if cue.kind=='world':
                     remaining=ceil(WORLD_GRACE-(now-world_since))
-                    if not flow.reward_clicks and flow.monthly_time is None and remaining>0:
+                    # 8 秒宽限只为等月卡页；关闭或今日已处理时直接进日常（reward 逻辑照旧）。
+                    if monthly_check and not flow.reward_clicks and flow.monthly_time is None and remaining>0:
                         show(f'已进入大世界 · 检查小月卡提示，剩余 {remaining} 秒')
                         continue
-                    if flow.monthly_time is not None:show('已离开小月卡页，已回到大世界')
+                    if flow.monthly_time is not None:
+                        # 离开月卡页 = 领取成功（现有逻辑以此为准）；记账，同一游戏日不再处理。
+                        monthly_ledger.mark(monthly_uid)
+                        show('已离开小月卡页，已回到大世界')
                     else:show('已关闭奖励提示，已回到大世界' if flow.reward_clicks else '未检测到小月卡提示，继续日常')
                     return READY
                 if cue.kind=='reward' and flow.reward_clicks>=2 and now-flow.reward_time>4:

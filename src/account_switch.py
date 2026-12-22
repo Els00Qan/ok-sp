@@ -73,11 +73,21 @@ def switch(route,phone,uid,*,allow_switch,monthly=False,resume=False):
         return
     sent=set()
     pages=set()
+    monthly_skipped=False
     deadline=time.monotonic()+110
     while time.monotonic()<deadline:
         def read(img):
+            nonlocal monthly_skipped
             view=observe(img,route.reader,'menu' in sent and 'return' not in sent and 'logout_ready' not in sent)
             if not view:return
+            # 全局开关关闭（monthly=False）：任何时候都不检查月卡——不识别、不点击、不提示。
+            # 月卡页直接忽略，等玩家手动处理；此处为代码层理论推测，作者本机无月卡、未实机验证。
+            # 多账号台账（每日一次）本轮不接入切号路径，接口预留见 monthly_ledger。
+            if not monthly and view.kind in ('monthly','monthly_close'):
+                if not monthly_skipped:
+                    route.note('已关闭月卡检查，切号时若停在月卡页请手动领取')
+                    monthly_skipped=True
+                return
             if view.kind=='world' and 'world' in sent and 'login' not in sent:return
             if view.kind!='world' and view.kind in sent:return
             if view.kind=='title' and (('signout' in sent and 'login' not in sent) or 'enter' in sent):return
