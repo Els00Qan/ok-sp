@@ -340,23 +340,57 @@ def stage_reward(img):
     pt=locate(gray(img),'plan_claim',(22,510,1245,615),.82)
     return pt if pt and red(img,pt[0]+101,pt[1]-269,12) else ()
 
+def _scaled_match(g,key,box,threshold,scales):
+    """Match a prompt template across the HUD/keycap scales in current builds."""
+    t0=T[key]; x,y,r,b=box; roi=g[y:b,x:r]
+    for scale in scales:
+        t=t0 if scale==1 else cv2.resize(t0,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+        h,w=t.shape
+        if roi.shape[0]<h or roi.shape[1]<w:continue
+        _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
+        if score>=threshold and roi[v:v+h,u:u+w].std()>=max(3,.30*t.std()):
+            return x+u+w//2,y+v+h//2
+    return None
+
+
+def _keycap(g,box=(611,352,651,398),threshold=.58):
+    """The reward/gate F can be larger and gold after a HUD scale change."""
+    x,y,r,b=box; roi=g[y:b,x:r]
+    for name in ('key','key_dim'):
+        t0=T[name]
+        for size in range(14,41):
+            t=t0 if size==t0.shape[0] else cv2.resize(t0,(size,size),interpolation=cv2.INTER_AREA)
+            h,w=t.shape
+            if roi.shape[0]<h or roi.shape[1]<w:continue
+            _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
+            if score>=threshold and roi[v:v+h,u:u+w].std()>=max(3,.30*t.std()):
+                return x+u+w//2,y+v+h//2
+    return None
+
+
 def _occluded_gate_f(img):
     # Quest distances and markers can cover the keycap border. Match the
     # gold letter itself with reduced weight on white overlay text.
     roi=img[357:395,611:651].astype(np.float32)
     gold=roi[:,:,2]-.7*roi[:,:,0]
-    glyph=T['key'][1:-1,4:15].astype(np.float32)
-    _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(gold,glyph,cv2.TM_CCOEFF_NORMED))
-    if score>=.80 and gold[y:y+16,x:x+11].std()>=10:
-        return 611+x+5,357+y+8
+    glyph0=T['key'][1:-1,4:15].astype(np.float32)
+    for scale in (1.0,1.15,1.25,1.35,1.45,1.55,1.7,1.85):
+        glyph=cv2.resize(glyph0,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+        h,w=glyph.shape
+        if h>gold.shape[0] or w>gold.shape[1]:continue
+        _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(gold,glyph,cv2.TM_CCOEFF_NORMED))
+        if score>=.68 and gold[y:y+h,x:x+w].std()>=6:
+            return 611+x+w//2,357+y+h//2
 
 def open_prompt(img,reader=None):
     """Distinguish an unreadable key at the gate from a missing action."""
     g=gray(img)
-    word=locate(g,'open',(694,357,800,397),.69) or locate(g,'open_dim',(710,360,789,393),.74)
+    box=(665,338,835,418)
+    word=(_scaled_match(g,'open',box,.60,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.))
+          or _scaled_match(g,'open_dim',box,.66,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)))
     key=None
     if interaction_label()=='F':
-        key=locate(g,'key',(611,352,651,398),.70) or locate(g,'key_dim',(611,352,651,398),.70)
+        key=_keycap(g)
         if not word and not key:return None
         if word and not key:key=_occluded_gate_f(img)
     if not key and reader is not None and interaction_badge(img,reader):
@@ -385,9 +419,10 @@ def prompt(img,kind,reader=None):
     if kind=='open':return open_prompt(img,reader)=='open'
     if kind!='take':return False
     g=gray(img)
-    if not locate(g,kind,(694,357,800,397),.69):return False
+    if not _scaled_match(g,kind,(665,338,835,418),.60,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)):
+        return False
     if interaction_label()!='F':return interaction_badge(img,reader)
-    return any(locate(g,k,(611,352,651,398),.70) for k in ('key','key_dim'))
+    return _keycap(g) is not None
 
 def weekly_complete(img):
     # The arena has no world minimap. Require both the objective and exit HUD.
@@ -791,7 +826,11 @@ def map_cost(v,img,evidence=None):
         # Misaligned fragments or icon noise need a new observation. Keep
         # the numeric evidence above, including on a rejected line.
         if max(y for x,y,s in rows)-min(y for x,y,s in rows)>7:continue
-        if re.fullmatch(r'消耗[精体]力:?[^0-9]?(30|60)',line):return int(seen)
+        if re.fullmatch(r'消耗[精体]力:?[^0-9]?(30|60)',line):
+            # Joining unrelated boxes across the icon can invent a fee.
+            # Confirm split digits in the amount crop, keeping seen as a veto.
+            if rows[-1][2].endswith(seen):return int(seen)
+            if abs(rows[0][0]-1055)<=24:anchored=True
         if re.fullmatch(r'消耗[精体]力:?[^0-9]?',line) and abs(rows[0][0]-1055)<=24:
             anchored=True
 
@@ -802,10 +841,15 @@ def map_cost(v,img,evidence=None):
         if not label or not re.fullmatch(r'消耗[精体]力:?', ''.join(s for x,y,s in label)):return None
         if abs(label[0][0]-1055)>26:return None
     digits=read('金额',(1113,598,1153,631),5,.85)
-    if len(digits)==1:
+    if len(digits)==2:
+        (x,y,a),(u,t,b)=digits
+        if len(a)!=1 or len(b)!=1 or abs(y-t)>4 or not 5<=u-x<=15:return None
+        x,s=(x+u)/2,a+b
+    elif len(digits)==1:
         x,y,s=digits[0]
-        if seen and s!=seen:return None
-        if s in ('30','60') and abs(x-1128)<=10:return int(s)
+    else:return None
+    if seen and s!=seen:return None
+    if s in ('30','60') and abs(x-1128)<=10:return int(s)
 
 
 def travel(v,img,plan,evidence=None):

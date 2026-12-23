@@ -102,6 +102,26 @@ class Flow(unittest.TestCase):
     setUpClass=classmethod(test_task_plan.Dispatch.setUpClass.__func__)
     setUp=test_task_plan.Dispatch.setUp
 
+    def test_manual_daily_explains_queue_block_without_leaving_tasks(self):
+        q,p=self.q,self.p
+        q.j.order=['daily']
+        q.j.begin()
+        q.j.dispatch()
+        p.daily_spend.setChecked(True)
+        with patch.object(p,'switchTo') as switch:
+            p.start_daily()
+            self.assertIn('运行与恢复',p.daily_status.text())
+            q.j.accounts.open('daily',{'energy':60}).reserve('energy',30)
+            p.start_daily()
+            self.assertIn('资源与账单',p.daily_status.text())
+            self.assertEqual(q.j.accounts.pending,('daily','energy',30))
+            q.j.blocked=True
+            p.start_daily()
+            self.assertIn('queue.json',p.daily_status.text())
+            switch.assert_not_called()
+        self.daily.assert_not_called()
+        self.assertEqual(q.j.active,'daily')
+
     def transfer(self,previous):
         q=self.q
         self.locate.return_value=42

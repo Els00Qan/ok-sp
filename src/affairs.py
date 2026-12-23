@@ -75,7 +75,9 @@ def screen_name(g):
 # In the same HUD row the F keycap can be smaller than its usual 37 px
 # while the adjacent icon and title stay the same size.
 _F_KEYS = tuple(cv2.resize(ANCHORS['f'],(size,size),interpolation=cv2.INTER_AREA)
-                for size in (37,33,35,31,39))
+                for size in (37,33,35,31,39,41,43,45,46,47,49,51,53,55,
+                             57,59,61,63,65,67,69,71,73,75,25,27,29,
+                             77,79,81,83,85))
 
 
 def interaction_key(g,reader=None):
@@ -83,9 +85,9 @@ def interaction_key(g,reader=None):
     row=cv2.resize(g[353:400,600:661],(122,94))
     for t in _F_KEYS:
         _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(row,t,cv2.TM_CCOEFF_NORMED))
-        if score<=.79:continue
+        if score<=.68:continue
         patch=row[y:y+t.shape[0],x:x+t.shape[1]]
-        if patch.max()>=.74*t.max() and patch.std()>.50*t.std():
+        if patch.max()>=.62*t.max() and patch.std()>.30*t.std():
             return True
     return False
 

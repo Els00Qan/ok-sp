@@ -194,6 +194,7 @@ class Panel(Shell):
         self.enable_background.clicked.connect(self.resume_background)
         self.worker.ocr_text.connect(self.display_ocr)
         self.updates=Updates(self,PACKAGED)
+        self.updates.refresh_choices()
         self.preview_updates.toggled.connect(self.updates.clear_preview)
         self.daily.progress.connect(self.entry_note)
         self.daily.login_required.connect(self.prompt_login)
