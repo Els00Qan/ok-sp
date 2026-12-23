@@ -797,6 +797,7 @@ class Affairs:
         self.bridge = bridge
         self.bot = bot
         self.report = report
+        self.last_frame=None
 
     @property
     def manual(self):
@@ -814,6 +815,7 @@ class Affairs:
                 last = None
                 self.pause(.15)
                 continue
+            self.last_frame = frame
             g = gray720(frame)
             name,point = cafe_entry(g,self.v)
             if not name:name = service_screen(g,self.v)
@@ -1316,7 +1318,15 @@ class Affairs:
     def settlement_diagnostics(self):
         """Leave enough evidence to identify an unrecognised results layout."""
         try:
-            frame=self.bridge.grab(); g=gray720(frame)
+            try:
+                frame=self.bridge.grab()
+            except Exception as exc:
+                # Stopping the task can make bridge.grab() raise immediately.
+                # Keep the last frame that wait() actually saw for diagnosis.
+                frame=getattr(self,'last_frame',None)
+                if frame is None:raise
+                core.log.error('结算复核 · 当前画面不可取（%r），改用最后一张已读画面',exc)
+            g=gray720(frame)
             flags={key:bool(visible(g,key)) for key in (
                 'complete','claim','chest','exit','retry','obtained',
                 'failed','failure_note','score_label','score_orders','score_continue')}

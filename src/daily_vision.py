@@ -344,9 +344,14 @@ def stage_reward(img):
 def _prompt_word(g,key):
     # A partially covered native caption needs the separate key + stroke check.
     threshold=.74 if key=='open_dim' else .69
+    scales=(1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)
+    if key=='take':
+        threshold=.50
+        scales=(1.,.95,.9,.85,.8,1.05,1.1,1.15,1.2,1.25,1.3,1.35,
+                1.4,1.5,1.6,1.65,1.7,1.8,1.9,2.,2.2)
     native=(710,360,789,393) if key=='open_dim' else (694,357,800,397)
     return (locate(g,key,native,threshold) or
-            _scaled_match(g,key,(665,338,835,418),threshold,(1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)))
+            _scaled_match(g,key,(665,338,835,418),threshold,scales))
 
 
 def _scaled_match(g,key,box,threshold,scales):
@@ -429,9 +434,19 @@ def prompt(img,kind,reader=None):
     if kind!='take':return False
     g=gray(img)
     word=_prompt_word(g,kind)
+    f=interaction_label()=='F'
+    key=_keycap(g) if f else None
+    if not word and f and key is not None:
+        # The template score for 领取奖励 is highly sensitive to a 1-3 px
+        # capture alignment change. Once the F keycap is confirmed, OCR is a
+        # reliable second opinion for this short, fixed caption.
+        try:rows=reader.words(img,660,338,840,418,.82,2) if reader is not None else ()
+        except Exception:rows=()
+        hits=[(x,y) for text,x,y in rows
+              if re.sub(r'\s+','',text) in ('领取奖励','领取奖励。','领取奖励!','领取奖励！')]
+        if len(hits)==1:word=hits[0]
     if not word:return False
-    if interaction_label()!='F':return interaction_badge(img,reader)
-    key=_keycap(g)
+    if not f:return interaction_badge(img,reader)
     return bool(key and abs(key[1]-word[1])<=10)
 
 def weekly_complete(img):

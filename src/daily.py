@@ -517,7 +517,7 @@ class RewardApproach:
                             self.moves+=1
                             route.send('left' if pos[0]<640 else 'right',delay=.15)
                             return False
-                        if self.turns>=96:raise RuntimeError('未能对准奖励点，已停止转向')
+                        if self.turns>=120:raise RuntimeError('未能对准奖励点，已停止转向')
                         self.turns+=1
                         if background:
                             if self.turn_origin and abs(pos[0]-self.turn_origin[0])<9 and abs(pos[1]-self.turn_origin[1])<9:
@@ -534,7 +534,7 @@ class RewardApproach:
                         route.send('turn_left' if pos[0]<640 else 'turn_right',pos,.12)
                     else:
                         self.turn_origin=None
-                        if self.moves>=28:raise RuntimeError('未能靠近奖励点，已停止移动')
+                        if self.moves>=36:raise RuntimeError('未能靠近奖励点，已停止移动')
                         self.moves+=1
                         # The badge sticks to the top of the HUD arc at close
                         # range. A long stride here can cross the entire F zone.

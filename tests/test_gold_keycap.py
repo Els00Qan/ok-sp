@@ -6,6 +6,7 @@ the original 18 px daily templates.  Matching only the native template made
 kept walking.  The prompt/keycap matchers now try the observed HUD scales.
 """
 from unittest import TestCase
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -49,6 +50,29 @@ class DailyTakeKeycapScale(TestCase):
 
     def test_empty_frame_is_not_a_prompt(self):
         self.assertFalse(prompt(np.repeat(canvas()[:,:,None],3,axis=2),'take'))
+
+    def test_blurred_take_caption_uses_looser_threshold(self):
+        # 1-3 px of capture resampling can lower the 领取奖励 score below the
+        # old .69 cutoff while the F keycap is still clear.
+        img=_frame()
+        img[350:405,685:815]=cv2.GaussianBlur(img[350:405,685:815],(0,0),2.0)
+        self.assertTrue(prompt(img,'take'))
+
+    def test_take_prompt_ocr_fallback_when_caption_misses(self):
+        g=canvas()
+        paste(g,cv2.resize(T['key'],(18,18),interpolation=cv2.INTER_AREA),622,366)
+        img=np.repeat(g[:,:,None],3,axis=2)
+        reader=Mock()
+        reader.words.return_value=[('领取奖励',736,380)]
+        self.assertTrue(prompt(img,'take',reader))
+        self.assertFalse(prompt(img,'take'))
+        reader.words.return_value=[('开启历练',736,380)]
+        self.assertFalse(prompt(img,'take',reader))
+
+    def test_take_ocr_fallback_requires_f_keycap(self):
+        reader=Mock()
+        reader.words.return_value=[('领取奖励',736,380)]
+        self.assertFalse(prompt(np.repeat(canvas()[:,:,None],3,axis=2),'take',reader))
 
 
 class DailyOpenKeycapScale(TestCase):
