@@ -194,10 +194,20 @@ def estate_roster(g):
     return ('pick'+str(count+1),*available[0])
 
 
+def _estate_income_visible(img,g,reader):
+    if has(g,'estate_income',.82):return True
+    if reader is None:return False
+    try:
+        rows=reader.words(img,160,50,330,102,.80,2)
+        text=''.join(re.sub(r'\s+','',s) for s,_,_ in rows)
+    except Exception:return False
+    return '当前可领取' in text or ('可领取' in text and len(text)<=8)
+
+
 def estate_action(img,reader,claimed=False,income_pending=False,started=False):
     g=gray(img)
-    if income_pending and has(g,'got') and has(g,'dismiss',.68):
-        return ('income_close',640,661)
+    if income_pending and has(g,'got'):
+        return ('income_close',640,661) if has(g,'dismiss',.68) else None
     state=estate_page(g)
     if state=='estate_report':
         # Clicking the completed icon can go straight to the report.
@@ -207,11 +217,11 @@ def estate_action(img,reader,claimed=False,income_pending=False,started=False):
         if any(_COST.search(s) for s,_,_ in rows):return ('manual',0,0)
         return ('repeat',810,659)
     if state=='estate_city':
+        if _estate_income_visible(img,g,reader):
+            return ('income',237,76)
         if started:
             if has(g,'estate_icon') and not has(g,'estate_done_note'):return ('verify',1225,110)
             return None
-        if not income_pending and has(g,'estate_income',.82):
-            return ('income',237,76)
         return ('open',1225,110)
     if income_pending:return None
     if state=='estate_team':return estate_roster(g)

@@ -358,7 +358,7 @@ def counters(v,img):
 
 def preview(v,img):
     text=''.join(w[0] for w in v.words(img,557,57,724,89,.72,3))
-    return text.split(' ')[0].rstrip('级0123456789 ')
+    return text.split(' ')[0].rstrip('级0123456789 lI|丨.')
 
 def stamps(g):
     found={}

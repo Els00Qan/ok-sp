@@ -522,6 +522,47 @@ class RecognitionRecovery(TestCase):
         self.assertEqual(select.call_count,1)
         self.assertEqual(b.clicks,[(817,462)])
 
+    def test_transient_preview_miss_at_click_does_not_abort(self):
+        from vine_rules import Choice
+        picked=screen('table','wax','hand8','play')
+        for x in positions()[1:3]:picked[496:521,x:x+59]=240
+        b=self.table(picked,self.a)
+        b.frames[0]=picked
+        clicked=[]
+        def click(x,y,delay=.19,**kwargs):
+            check=kwargs.get('entry_check')
+            if check is not None and not check():
+                raise core.AbortRequested('未确认原手牌或出牌状态，已暂停，未重复提交')
+            clicked.append((x,y))
+            return True
+        b.click=click
+        with patch('vine.plan',return_value=('',Choice('成对',(1,2),100))), \
+             patch.object(b,'set_selection',return_value=picked), \
+             patch('vine.preview',side_effect=['成对','','成对']):
+            b.play(self.a)
+        self.assertEqual(clicked,[(817,462)])
+
+    def test_persistent_preview_mismatch_at_click_still_refuses_submit(self):
+        from vine_rules import Choice
+        picked=screen('table','wax','hand8','play')
+        for x in positions()[1:3]:picked[496:521,x:x+59]=240
+        b=self.table(picked,self.a)
+        b.frames[0]=picked
+        clicked=[]
+        def click(x,y,delay=.19,**kwargs):
+            check=kwargs.get('entry_check')
+            if check is not None and not check():
+                raise core.AbortRequested('未确认原手牌或出牌状态，已暂停，未重复提交')
+            clicked.append((x,y))
+            return True
+        b.click=click
+        with patch('vine.plan',return_value=('',Choice('成对',(1,2),100))), \
+             patch.object(b,'set_selection',return_value=picked), \
+             patch('vine.preview',side_effect=['成对','','','','']):
+            with self.assertRaisesRegex(core.AbortRequested,'未确认原手牌'):
+                b.play(self.a)
+        self.assertEqual(clicked,[])
+
     def test_waiting_after_submit_does_not_send_again(self):
         b=self.table()
         b.last_play=(self.nums,self.cards)

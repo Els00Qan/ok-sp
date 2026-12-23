@@ -528,6 +528,24 @@ class Suite:
         self.show_plan(reason)
         if task=='daily':
             self.p.entry_note('未启动 · '+reason)
+        elif task=='vine':
+            text='红藤秘弈未启动 · '+reason
+            self.p.vine_status.setText(text)
+            self.p.status.setText(text)
+            self.p.summary.setText(text)
+            self.p.note(text)
+        elif task=='coffee':
+            text='咖啡工坊未启动 · '+reason
+            self.p.status.setText(text)
+            self.p.summary.setText(text)
+            self.p.note(text)
+            if hasattr(self.p,'fee_hint'):self.p.fee_hint.setText(text)
+        elif task=='hotel':
+            text='希尔伯特旅馆未启动 · '+reason
+            self.p.hotel_status.setText(text)
+            self.p.status.setText(text)
+            self.p.summary.setText(text)
+            self.p.note(text)
         else:
             self.p.switchTo(self.p.pages['schedule'])
         return True
