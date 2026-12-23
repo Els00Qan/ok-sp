@@ -1,5 +1,6 @@
 """Silver Palace daily pages and F2 training checks. Coordinates use 1280 x 720."""
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from training_batch import TrainingBatch
 from project_paths import ASSETS
 import re
@@ -580,6 +581,32 @@ def cost(v,img,result=False):
                  and (m:=re.fullmatch(r'消耗:?(30|60)',number(s)))]
         if len(amounts)==1:return int(amounts[0])
 
+_TIER_VALUE={'一':1,'—':1,'–':1,'二':2,'仁':2,'三':3,'四':4,'五':5,'六':6}
+
+
+def _title_name(text):
+    """Accept a unique near-match when OCR drops a stylised title glyph."""
+    text=text.strip(' ·•.・-–—▪')
+    if text in ALL_NAMES:return text
+    ranked=sorted(((SequenceMatcher(None,text,name).ratio(),name) for name in ALL_NAMES),
+                  reverse=True)
+    if len(ranked)>=2 and ranked[0][0]>=.78 and ranked[0][0]-ranked[1][0]>=.20:
+        return ranked[0][1]
+    return None
+
+
+def _parse_detail_title(title):
+    # OCR also turns 二 into 仁, drops the thin 一/二, or uses a hyphen/dot.
+    m=re.fullmatch(r'(.+?)[-–—·•.・▪]?(一|二|三|四|五|六|仁|—|–)阶',title.strip())
+    if not m:return None
+    # A lone dash may just be the separator with the tier lost.
+    if m[2] in ('—','–') and m.start(2)==m.end(1):return None
+    name=_title_name(m[1])
+    tier=_TIER_VALUE.get(m[2])
+    if name and tier:return name,tier
+    return None
+
+
 def detail_title(v,img):
     # Thin strokes of 一/二 can disappear during downsampling. Change the
     # sampling grid, but never infer the missing rank from the requested one.
@@ -587,9 +614,24 @@ def detail_title(v,img):
         rows=sorted((x,y,number(s)) for s,x,y in v.words(img,*box,.75,scale)
                     if abs(y-81)<=13 and 955<=x<=1220)
         if not rows or len(rows)>3 or max(r[1] for r in rows)-min(r[1] for r in rows)>6:continue
-        title=''.join(r[2] for r in rows)
-        m=re.fullmatch(r'(.+?)[·•.・]?(一阶|二阶|三阶|四阶|五阶|六阶)',title)
-        if m and m[1] in ALL_NAMES:return m[1],TIER.index(m[2])
+        parsed=_parse_detail_title(''.join(r[2] for r in rows))
+        if parsed:return parsed
+    # The stylised 手 in 凶手的执意 can be skipped by the recogniser. A
+    # contrast-enhanced pass restores it while keeping the same strict title
+    # and tier checks (no guessing from the requested difficulty).
+    if not isinstance(img,np.ndarray):return None
+    for box in ((952,56,1192,113),(939,54,1254,109)):
+        x,y,r,b=box
+        roi=img[y:b,x:r]
+        if not roi.size:continue
+        try:enhanced=cv2.detailEnhance(roi,sigma_s=10,sigma_r=.15)
+        except (AttributeError,cv2.error):return None
+        for scale in (2,2.5):
+            rows=sorted((x,y,number(s)) for s,x,y in
+                        v.words(enhanced,0,0,roi.shape[1],roi.shape[0],.75,scale))
+            if not rows or len(rows)>3 or max(r[1] for r in rows)-min(r[1] for r in rows)>8:continue
+            parsed=_parse_detail_title(''.join(r[2] for r in rows))
+            if parsed:return parsed
 
 def detail(v,img,diagnostics=None):
     def missing(field):
