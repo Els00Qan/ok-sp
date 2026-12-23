@@ -355,15 +355,16 @@ class Panel(Shell):
     def set_detail_mode(self,enabled):
         """Session-only verbose logging. Never touches the settings file."""
         if enabled:
-            path=detail_log.start(ROOT)
-            self.note(('详细模式已开启 · '+Path(path).name+' · 重启后失效') if path
+            path=detail_log.start(CONFIG)
+            self.note(('详细模式已开启 · '+Path(path).name+' · 仅当前会话有效') if path
                       else '详细模式已在运行')
         else:
-            self.note('详细模式已关闭' if detail_log.stop() else '详细模式已关闭')
+            detail_log.stop()
+            self.note('详细模式已关闭')
 
     def reveal_detail_log(self):
         try:
-            detail_log.reveal(ROOT)
+            detail_log.reveal(CONFIG)
         except OSError:
             self.note('无法打开日志目录')
 
