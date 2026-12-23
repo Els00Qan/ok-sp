@@ -340,6 +340,14 @@ def stage_reward(img):
     pt=locate(gray(img),'plan_claim',(22,510,1245,615),.82)
     return pt if pt and red(img,pt[0]+101,pt[1]-269,12) else ()
 
+def _prompt_word(g,key):
+    # A partially covered native caption needs the separate key + stroke check.
+    threshold=.74 if key=='open_dim' else .69
+    native=(710,360,789,393) if key=='open_dim' else (694,357,800,397)
+    return (locate(g,key,native,threshold) or
+            _scaled_match(g,key,(665,338,835,418),threshold,(1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)))
+
+
 def _scaled_match(g,key,box,threshold,scales):
     """Match a prompt template across the HUD/keycap scales in current builds."""
     t0=T[key]; x,y,r,b=box; roi=g[y:b,x:r]
@@ -355,6 +363,8 @@ def _scaled_match(g,key,box,threshold,scales):
 
 def _keycap(g,box=(611,352,651,398),threshold=.58):
     """The reward/gate F can be larger and gold after a HUD scale change."""
+    point=locate(g,'key',box,.70) or locate(g,'key_dim',box,.70)
+    if point:return point
     x,y,r,b=box; roi=g[y:b,x:r]
     for name in ('key','key_dim'):
         t0=T[name]
@@ -385,9 +395,7 @@ def _occluded_gate_f(img):
 def open_prompt(img,reader=None):
     """Distinguish an unreadable key at the gate from a missing action."""
     g=gray(img)
-    box=(665,338,835,418)
-    word=(_scaled_match(g,'open',box,.60,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.))
-          or _scaled_match(g,'open_dim',box,.66,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)))
+    word=_prompt_word(g,'open') or _prompt_word(g,'open_dim')
     key=None
     if interaction_label()=='F':
         key=_keycap(g)
@@ -419,10 +427,11 @@ def prompt(img,kind,reader=None):
     if kind=='open':return open_prompt(img,reader)=='open'
     if kind!='take':return False
     g=gray(img)
-    if not _scaled_match(g,kind,(665,338,835,418),.60,(1.,1.15,1.25,1.35,1.5,.9,.8,1.65,1.8,2.)):
-        return False
+    word=_prompt_word(g,kind)
+    if not word:return False
     if interaction_label()!='F':return interaction_badge(img,reader)
-    return _keycap(g) is not None
+    key=_keycap(g)
+    return bool(key and abs(key[1]-word[1])<=10)
 
 def weekly_complete(img):
     # The arena has no world minimap. Require both the objective and exit HUD.
