@@ -2,6 +2,8 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 import daily_vision as dv
 
 
@@ -38,10 +40,57 @@ class TrainingOCR(TestCase):
         reader.words.side_effect=[[],[('60/240',1582,52)]]
         self.assertEqual(dv.energy(reader,None,'training'),60)
 
+    def test_energy_accepts_above_cap_and_low_caps(self):
+        # A stamina potion leaves the current value above the cap; the cap
+        # itself grows with the account level and can start very low.
+        for text,expected in (('300/240',300),('999/240',999),('120/180',120),('35/60',35)):
+            reader=Mock()
+            reader.words.return_value=[(text,1582,52)]
+            self.assertEqual(dv.energy(reader,None,'training'),expected)
+
     def test_energy_rejects_out_of_range_value(self):
-        reader=Mock()
-        reader.words.return_value=[('999/240',1582,52)]
-        self.assertIsNone(dv.energy(reader,None,'training'))
+        for text in ('1000/240','35/241','35/0','35/1000'):
+            reader=Mock()
+            reader.words.return_value=[(text,1582,52)]
+            self.assertIsNone(dv.energy(reader,None,'training'))
+
+    # --- anchored read: the diamond and the buy button must both be present ---
+    def _frame(self,icon_at=(1024,26),plus_at=(1113,33)):
+        """Blank 720p frame with the two real HUD templates pasted in."""
+        img=np.zeros((720,1280,3),np.uint8)
+        for key,at in (('energy',icon_at),('plus',plus_at)):
+            t=dv.T[key]
+            x,y=at
+            for c in range(3):img[y:y+t.shape[0],x:x+t.shape[1],c]=t
+        return img
+
+    def _reader(self,text,icon_at=(1024,26),plus_at=(1113,33)):
+        """Only answer inside the window between the two templates."""
+        r=Mock()
+        def words(img,x,y,right,bottom,threshold=.83,scale=1.):
+            if icon_at[0]+20<=x<=plus_at[0]:return [(text,1100,41)] if text else []
+            return []
+        r.words.side_effect=words
+        return r
+
+    def test_energy_anchored_read_accepts_above_cap(self):
+        for text,expected in (('35/240',35),('300/240',300),('120/60',120)):
+            self.assertEqual(dv.energy(self._reader(text),self._frame(),'training'),expected)
+
+    def test_energy_anchored_read_requires_both_templates(self):
+        # The buy button alone also matches unrelated screens, so a missing
+        # or displaced one must fall back rather than trust the diamond.
+        self.assertIsNone(dv.energy(self._reader('35/240'),
+                                    self._frame(plus_at=(1024,400)),'training'))
+        self.assertIsNone(dv.energy(self._reader('35/240'),
+                                    self._frame(plus_at=(1240,33)),'training'))
+
+    def test_energy_anchored_read_requires_one_token(self):
+        r=Mock()
+        def words(img,x,y,right,bottom,threshold=.83,scale=1.):
+            return [('35/240',1100,41),('99/240',1100,60)]
+        r.words.side_effect=words
+        self.assertIsNone(dv.energy(r,self._frame(),'training'))
 
     def test_training_diagnostics_reports_scene_stamina_and_groups(self):
         reader=Mock()

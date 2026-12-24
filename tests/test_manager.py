@@ -265,10 +265,12 @@ class ManagerTests(unittest.TestCase):
                         self.assertIn(labels[i],p.daily_fee.text())
                         p.daily_go.click()
                         plan=begin.call_args.args[0]
-                        self.assertEqual((plan.group,plan.name,plan.unit,plan.budget),('日常筹备',name,30,210))
+                        self.assertEqual((plan.group,plan.name,plan.unit,plan.budget),('日常筹备',name,30,60))
                         p.entry_done('模拟结束')
                         self.assertTrue(p.daily_spend.isChecked())
                         self.assertTrue(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_spend'])
+                    # Switching category must round the cap down, not adopt it.
+                    p.daily_budget.setValue(210)
                     p.daily_group.setCurrentIndex(4)
                     self.assertEqual(p.daily_limit(),180)
                     self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_budget'],210)
@@ -284,7 +286,7 @@ class ManagerTests(unittest.TestCase):
                 p.daily_budget.setValue(150)
                 self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_budget'],150)
                 p.tasks.reset['daily'].click()
-                self.assertEqual(p.daily_budget.value(),210)
+                self.assertEqual(p.daily_budget.value(),60)
                 self.assertEqual(p.daily_name.currentText(),labels[0])
                 self.assertFalse(p.daily_spend.isChecked())
             finally:
@@ -293,7 +295,7 @@ class ManagerTests(unittest.TestCase):
     def test_daily_resume_preferences_and_preview_do_not_start_a_run(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
               patch('app.read_only',return_value=False)):
-            for cfg,expected in (({},210),({'daily_budget':90,'background':False},90)):
+            for cfg,expected in (({},60),({'daily_budget':90,'background':False},90)):
                 (self.root/'settings-standard.json').write_text(json.dumps(cfg),encoding='utf8')
                 for restart in (False,True):
                     p=app.Panel()

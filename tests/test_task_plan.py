@@ -79,7 +79,7 @@ class Schedule(unittest.TestCase):
             self.assertEqual(command(['--task',task]).budget,0)
         for args in ('--task=x','--daily --coffee','--task hotel --budget 10','--coffee --coffee-claim',
                      '--task queue --budget 120','--daily --coffee-mode daily','--task vine --budget 7',
-                     '--coffee --coffee-rounds=0','--daily --budget=300','--daily --oops'):
+                     '--coffee --coffee-rounds=0','--daily --budget=930','--daily --oops'):
             with self.assertRaises(ValueError):command(args.split())
         self.assertEqual(command(['--coffee','--coffee-budget=10','--coffee-claim']).budget,10)
         self.assertFalse(success('vine','竞秘失败 · 已开局 1 次 · 通关 0 次'))
@@ -375,7 +375,7 @@ class Dispatch(unittest.TestCase):
         q.goals.enabled=True
         q.goals.add_goal('行装整顿','狼王的狩猎',target=100,actual=60,drop=10,remaining=2)
         p.start_daily()
-        self.assertEqual(self.daily.call_args.args[0].budget,120)
+        self.assertEqual(self.daily.call_args.args[0].budget,60)
         p.daily.book.confirmed=30
         p.entry_done('日常结束 · 共领奖 1 次')
         self.assertTrue(q.goals.needs_recheck)

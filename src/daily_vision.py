@@ -26,8 +26,10 @@ ALL_NAMES=sum(GROUPS.values(),())
 DEFAULT_GROUP='日常筹备'
 DEFAULT_NAME=GROUPS[DEFAULT_GROUP][0]
 ENERGY_TARGET=150
-MAX_BUDGET=210
-DEFAULT_BUDGET=MAX_BUDGET
+# The cap is how much one run may spend (30 runs of a 30-point dungeon).
+# The default stays small: a fresh install must not burn the whole balance.
+MAX_BUDGET=900
+DEFAULT_BUDGET=60
 
 def training_unit(group):
     return 60 if group=='重案回顾' else 30
@@ -552,16 +554,75 @@ def marker(img):
 def number(text):
     return re.sub(r'\s+','',text).replace('×','x').replace('X','x').replace('：',':')
 
+# The stamina diamond and the buy button bracket the readout on every page
+# that shows it (city map, training list, reward claim). Both are required:
+# the buy button alone also scores high on unrelated screens, and the cap
+# grows with the account level, so neither "240" nor a fixed box can gate it.
+ENERGY_BAND=(880,0,1276,110)
+ENERGY_MAX=999
+ENERGY_CAP_MAX=240
+_STAMINA=re.compile(r'(\d{1,3})/(\d{1,3})\+?')
+
+def _stamina(text):
+    """Current value only. A stamina potion can leave it above the cap."""
+    m=_STAMINA.fullmatch(number(text).replace('／','/').replace('＋','+'))
+    if not m:return None
+    n,cap=int(m[1]),int(m[2])
+    if n>ENERGY_MAX or not 1<=cap<=ENERGY_CAP_MAX:return None
+    return n
+
+def _anchor(g,key,box,q=.80):
+    """Score and top-left corner of one template inside a 720p band."""
+    x,y,r,b=box
+    t=T[key]
+    h,w=t.shape
+    roi=g[y:b,x:r]
+    if roi.shape[0]<h or roi.shape[1]<w:return 0.,None
+    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
+    if score<q or roi[v:v+h,u:u+w].std()<max(4,.43*t.std()):return 0.,None
+    return score,(x+u,y+v)
+
+def _anchored(v,img,g):
+    """Read only the text between the diamond and the buy button.
+
+    Returns (seen, value). seen is False when the two templates are not both
+    there, which lets the caller fall back to the old fixed boxes. When they
+    are there the pair is authoritative: a second candidate or an
+    out-of-range number is a failed read, never a reason to try another crop.
+    """
+    _,icon=_anchor(g,'energy',ENERGY_BAND)
+    if icon is None:return False,None
+    _,plus=_anchor(g,'plus',ENERGY_BAND)
+    if plus is None:return False,None
+    h,w=T['energy'].shape
+    ph,_=T['plus'].shape
+    # The gap is fixed per layout (89 px on the city and reward pages, 97 on
+    # the training list). A wider or skewed pair is a look-alike, not the HUD.
+    if not 60<=plus[0]-icon[0]<=140 or abs((plus[1]+ph/2)-(icon[1]+h/2))>8:return False,None
+    x0,x1=icon[0]+w-4,plus[0]-1
+    y0,y1=max(0,icon[1]-4),icon[1]+h+4
+    if x1-x0<20:return False,None
+    for scale in (2.5,2.,3.):
+        try: rows=v.words(img,x0,y0,x1,y1,.70,scale)
+        except Exception: return True,None
+        values=[_stamina(s) for s,_,_ in rows]
+        if len(values)==1:return True,values[0]
+        if len(values)>1:return True,None
+    return True,None
+
 def energy(v,img,area):
+    if isinstance(img,np.ndarray):
+        try: seen,value=_anchored(v,img,gray(img))
+        except Exception: seen,value=False,None
+        if seen:return value
     rects={'claim':((1125,20,1220,55),),'detail':((1056,26,1185,56),(1024,18,1195,61)),
            'training':((1005,24,1154,56),(950,10,1210,82))}[area]
     for rect in rects:
         try: rows=v.words(img,*rect,.76,3)
         except Exception: rows=()
         for s,_,_ in rows:
-            text=number(s).replace('／','/').replace('＋','+')
-            m=re.search(r'(?<!\d)(\d{1,3})/240(?!\d)\+?',text)
-            if m and int(m[1])<=240:return int(m[1])
+            value=_stamina(s)
+            if value is not None:return value
 
 def detail_cost(v,img):
     anchored=False
