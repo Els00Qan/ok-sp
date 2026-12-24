@@ -96,8 +96,56 @@ SCANS['trial_holdE']=SCANS['trial_E']
 VIRTUAL['trial_holdE']=VIRTUAL['trial_E']
 DURATION['trial_holdE']=.52
 
+# Holding primitives. ``trial_down`` and ``trial_up`` carry the key after a
+# colon, so a script can hold W, E, Shift or any bound key. The bare names are
+# the mouse buttons. A hold is released by Director.reset() if the frame fails.
+HOLD_MOVES=('trial_down','trial_up','trial_mdown','trial_mup')
+# Keys a script may name. Only what the game binds is listed, so a typo is
+# caught at compile time rather than silently pressing nothing.
+HOLD_KEYS={'W':87,'A':65,'S':83,'D':68,'E':ord('E'),'Q':ord('Q'),'F':ord('F'),
+           'SHIFT':wc.VK_SHIFT,'SPACE':wc.VK_SPACE,'1':ord('1'),'2':ord('2'),
+           '3':ord('3'),'4':ord('4')}
+# Combo-only actions reuse bindings the game already has. Jump is the space
+# key; arc shares E on this client, so it is the same scan code. Walk names a
+# direction, and each direction is the key the hotel navigation already holds.
+SCANS.update({'jump':57,'arc':SCANS['trial_E'],
+              'walk':SCANS['walk'],'back':SCANS['back'],
+              'left':SCANS['left'],'right':SCANS['right']})
+VIRTUAL.update({'jump':wc.VK_SPACE,'arc':VIRTUAL['trial_E'],
+                'walk':VIRTUAL['walk'],'back':VIRTUAL['back'],
+                'left':VIRTUAL['left'],'right':VIRTUAL['right']})
+DURATION.update({'jump':.06,'arc':.06,'l_click':.06,'r_click':.06,
+                 'l_hold':1.5,'r_hold':1.5,'walk':.5})
+
+
+def hold_target(move):
+    """Split ``trial_down:E`` into the primitive and the key name."""
+    if ':' not in move:
+        return move,''
+    name,_,key=move.partition(':')
+    return name,key.upper()
+
+
+def walk_duration(move):
+    """A walk carries its duration after a colon, as ``walk:0.5``."""
+    if ':' not in move:
+        return move,None
+    name,_,value=move.partition(':')
+    try:return name,float(value)
+    except ValueError:return name,None
+
+# Moves only a combo script may issue. They carry no trial_ prefix, so the
+# check below has to name them or a plain click could reach the fight.
+COMBO_MOVES=('l_click','r_click','l_hold','r_hold','jump','arc')
+
 def rotation_allowed(move,cfg):
-    return (not str(move).startswith('trial_') or
+    base=str(move).split(':',1)[0]
+    # A bare walk/near/left/right/back is the daily-navigation move; a combo
+    # walk carries its duration after a colon (``walk:0.5``), which keeps the
+    # two paths separate.
+    if base=='walk' and ':' not in str(move):
+        return True
+    return (not (base.startswith('trial_') or base in COMBO_MOVES) or
             (cfg.get('verified_battle') and cfg.get('auto_combat')
              and (cfg.get('team_rotation') or cfg.get('weekly_trial'))
              and not cfg.get('hotel')
@@ -156,6 +204,34 @@ def send(key,up,*,vk=None):
 
 def down(vk):
     return bool(u.GetAsyncKeyState(vk)&0x8000)
+
+# A combo script may hold a key across frames. Every press is recorded here with
+# the call that undoes it, so a failed frame can never leave a key stuck down.
+HELD={}
+
+def hold_begin(win,key,release):
+    """Remember a press and its release. A repeated press keeps the first."""
+    HELD.setdefault((win,key),release)
+
+def hold_end(win,key,release=None):
+    """Forget a press, calling the stored release unless one is given."""
+    fn=HELD.pop((win,key),None) or release
+    if fn is not None:fn()
+    return fn is not None
+
+def release_held(win=None):
+    """Release everything still held, for one window or for all of them."""
+    done=[]
+    for (owner,key),fn in list(HELD.items()):
+        if win is not None and owner!=win:continue
+        HELD.pop((owner,key),None)
+        try:fn()
+        except Exception:log.exception('松键失败 %s',key)
+        else:done.append(key)
+    return done
+
+def held_keys():
+    return tuple(key for _,key in HELD)
 
 def background_combat(cfg):
     return bool(cfg and cfg.get('auto_combat') and cfg.get('background')
@@ -599,9 +675,106 @@ def story_click(h,x,y,cfg,safe,*,background,target_exists=None):
                 if attempt is not None:attempt.cursor_restored=w.GetCursorPos()==old
 
 
+def combo_input(h,move,cfg,allowed,shape):
+    """One combo action, sent to the game window only.
+
+    These never move the cursor and never touch a menu: a script's click is a
+    swing at whatever is in front of the character, so the centre of the
+    window is the target. The same press/release pair the hotel path uses.
+    """
+    base,hold_seconds=walk_duration(move)
+    height,width=physical_shape(shape)
+    attempt=cfg.get('attempt')
+    def safe():
+        return (allowed() and mode_matches(h,True,attempt) and not w.IsIconic(h)
+                and not down(0x77) and not down(wc.VK_F8)
+                and w.GetClientRect(h)==(0,0,width,height))
+    if not safe() or not is_game(h):return False
+    pos=((height//2)<<16)|(width//2)
+    if base in ('l_click','l_hold','r_click','r_hold'):
+        right=base.startswith('r_')
+        press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON,pos) if right else (wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+        release=(wc.WM_RBUTTONUP,0,pos) if right else (wc.WM_LBUTTONUP,0,pos)
+    elif base in ('jump','arc','walk','back','left','right'):
+        vk=VIRTUAL[base]
+        scan=SCANS[base]
+        flags=(scan<<16)|1|(int(extended_key(vk))<<24)
+        press=(wc.WM_KEYDOWN,vk,flags)
+        release=(wc.WM_KEYUP,vk,flags|0xC0000000)
+    else:
+        return False
+    if not safe():return False
+    w.PostMessage(h,*press)
+    try:
+        if attempt is not None:attempt.pressed=True
+        # A walk holds the key for the seconds the script asked for. A click
+        # or a jump is one short edge.
+        span=hold_seconds if hold_seconds is not None else duration(base,cfg,.06)
+        until=time.monotonic()+span
+        while time.monotonic()<until:
+            if not safe():return False
+            time.sleep(.012)
+    finally:
+        w.PostMessage(h,*release)
+    return True
+
+
+def hold_input(h,base,key,cfg,allowed,shape):
+    """Press or release one key and keep the release on record.
+
+    The frame that pressed a key is gone by the time it must come up, so the
+    release is stored per window and key. ``release_held`` runs it when the
+    script ends, the fight ends, or the frame fails.
+    """
+    height,width=physical_shape(shape)
+    attempt=cfg.get('attempt')
+    def safe():
+        return (allowed() and mode_matches(h,False,attempt) and not down(0x77)
+                and w.GetClientRect(h)==(0,0,width,height)
+                and not any(down(k) for k in (17,18,91,92)))
+    if not safe() or not is_game(h):return False
+    mouse=base in ('trial_mdown','trial_mup')
+    if mouse:
+        vk=1 if base=='trial_mdown' else 2
+        # A physical press of the same button must never be answered by us.
+        if down(vk):return False
+        msg=(wc.WM_LBUTTONDOWN,wc.WM_LBUTTON,((height//2)<<16)|(width//2)) if base=='trial_mdown' \
+            else (wc.WM_LBUTTONUP,0,((height//2)<<16)|(width//2))
+        label='左键'
+        undo=lambda:w.PostMessage(h,wc.WM_LBUTTONUP,0,((height//2)<<16)|(width//2))
+    else:
+        vk=HOLD_KEYS.get(key)
+        if vk is None:return False
+        # Releasing a key the game already sees down would fire a stray edge.
+        if base=='trial_down' and down(vk):return False
+        scan=win32api.MapVirtualKey(vk,0)
+        flags=(scan<<16)|1|(int(extended_key(vk))<<24)
+        if base=='trial_down':
+            msg=(wc.WM_KEYDOWN,vk,flags)
+        else:
+            msg=(wc.WM_KEYUP,vk,flags|0xC0000000)
+        label=key
+        undo=lambda:w.PostMessage(h,wc.WM_KEYUP,vk,flags|0xC0000000)
+    if base in ('trial_down','trial_mdown'):
+        if not safe():return False
+        w.PostMessage(h,*msg)
+        if attempt is not None:attempt.pressed=True
+        hold_begin(h,label,undo)
+        return True
+    if not hold_end(h,label):
+        # Nothing was held, but the script still asked for the edge.
+        if not safe():return False
+        w.PostMessage(h,*msg)
+    return True
+
+
 def perform(h, move, seen, cfg, allowed, shape):
     if not rotation_allowed(move,cfg):return False
-    if move not in SCANS and move not in WHEEL and move not in ('click','hold','guard','attack','turn_left','turn_right'):
+    base,hold_key=hold_target(move)
+    if base in HOLD_MOVES:
+        return hold_input(h,base,hold_key,cfg,allowed,shape)
+    if move not in SCANS and move not in WHEEL and move not in (
+            'click','hold','guard','attack','turn_left','turn_right',*COMBO_MOVES):
         return False
     if move=='todo' and not cfg.get('daily_nav'):return False
     if move=='menu' and not (cfg.get('prepare_combat') or cfg.get('vine_entry') or hotel_pause(move,seen,cfg)):return False
@@ -898,6 +1071,11 @@ def cursor_click(h,x,y,pos,safe,target_exists,attempt=None):
 def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
     if not rotation_allowed(move,cfg):return False
+    base,hold_key=hold_target(move)
+    if base in HOLD_MOVES:
+        return hold_input(h,base,hold_key,cfg,allowed,shape)
+    if move in COMBO_MOVES:
+        return combo_input(h,move,cfg,allowed,shape)
     if covered_guard and (move!='guard' or seen.action!=move or not background_combat(cfg)):
         return False
     daily=cfg.get('daily_nav') and cfg.get('prepare_combat')
@@ -953,6 +1131,13 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
         held=wc.MK_LBUTTON if cfg.get('holding_attack') else 0
         press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON|held,pos)
         release=(wc.WM_RBUTTONUP,held,pos)
+    elif move in ('l_click','l_hold','r_click','r_hold'):
+        # A combo script's click. Aimed at the screen centre, which is where
+        # the attack lands, and never at a menu target.
+        pos=((height//2)<<16)|(width//2)
+        right=move.startswith('r_')
+        press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON,pos) if right else (wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
+        release=(wc.WM_RBUTTONUP,0,pos) if right else (wc.WM_LBUTTONUP,0,pos)
     elif move in ('click','hold','attack'):
         # Grabbing uses the existing aim. Story buttons use client coordinates.
         x,y=seen.point if move=='click' else (1280,720)

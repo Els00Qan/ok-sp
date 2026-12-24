@@ -46,6 +46,10 @@ from update_ui import Updates, VERSION
 from config_store import backup_corrupt as _backup_corrupt_config, atomic_write_text as _atomic_write_text
 import resilience
 
+# Combat modes that hand input to the local rotation driver. Both need the
+# in-game simplified mode turned off; they only differ in how roles are chosen.
+ROTATION_MODES=('rotation','roster')
+
 
 def close_startup_launcher():
     """Ask only the PyAppify window that launched this installation to close."""
@@ -370,9 +374,16 @@ class Panel(Shell):
             self.note('无法打开日志目录')
 
     def rotation_enabled(self):
-        return (self.combat_mode.currentData()=='rotation' and not self.hotel_active
+        return (self.combat_mode.currentData() in ROTATION_MODES and not self.hotel_active
                 and not self.suite.running and not self.suite.patrol.active
                 and not getattr(self,'managed_task',False))
+
+    def rotation_plan(self,*,instance=False):
+        """The plan for the selected combat mode. Only built-in data, no import."""
+        if self.combat_mode.currentData()=='roster':
+            return self.suite.policies.plan(instances=instance)
+        from team_workshop import automatic_rotation
+        return automatic_rotation(instance=instance)
 
     def sync(self,*_):
         if self.entering:return
@@ -398,8 +409,25 @@ class Panel(Shell):
         elif self.rotation_enabled() and cfg['auto_combat']:
             cfg['assume_combat']=True
             if self.running and not self.brewing:
-                from team_workshop import automatic_rotation
-                cfg['team_rotation']=automatic_rotation()
+                cfg['team_rotation']=self.rotation_plan()
+                detail_log.snapshot('注入打轴',
+                                    mode=self.combat_mode.currentData(),
+                                    running=self.running,
+                                    opener=cfg['team_rotation'].get('opener'),
+                                    roster=cfg['team_rotation'].get('roster'),
+                                    axis=cfg['team_rotation'].get('axis') or '',
+                                    scripts=sum(1 for r in
+                                                (cfg['team_rotation'].get('policies') or {}).values()
+                                                if (r.get('script') or '').strip()))
+            else:
+                detail_log.snapshot('未注入打轴',reason='未运行或冲泡中',
+                                    running=self.running,brewing=self.brewing)
+        else:
+            detail_log.snapshot('未注入打轴',reason='模式或任务不符',
+                                mode=self.combat_mode.currentData(),
+                                enabled=self.rotation_enabled(),
+                                auto_combat=cfg['auto_combat'],
+                                hotel=self.hotel_active)
         self.buttons['hotel_start'].setEnabled(editable)
         self.buttons['hotel_route'].setEnabled(editable and cfg['hotel_start'])
         claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
@@ -639,8 +667,7 @@ class Panel(Shell):
         self.daily.ledger=self.suite.ledger if self.suite.launching else None
         self.daily.rotation_plan=None
         if plan.auto_combat and self.rotation_enabled():
-            from team_workshop import automatic_rotation
-            self.daily.rotation_plan=automatic_rotation(instance=True)
+            self.daily.rotation_plan=self.rotation_plan(instance=True)
         self.record_daily=self.daily.begin(plan,self.launcher_path,folder) is not False
         if not self.record_daily:
             if self.goal_active:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QButtonGroup, QLabel, QLineEdit, QWidget
 from qfluentwidgets import ComboBox, FluentIcon as Icon
@@ -480,7 +480,7 @@ class CombatProfiles(QObject):
         self._page=scroll()
         body=layout(self._page.widget(),margins=(22,19,22,24),gap=14)
         body.setAlignment(Qt.AlignTop)
-        body.addWidget(label('角色识别与战斗方案',24,True))
+        body.addWidget(label('角色方案',24,True))
         # Keep the local editor private. The task selector uses built-in teams only.
         body.addWidget(caption(
             '可选本地功能，默认关闭。只在本机保存 42×43 主控头像模板，不保存完整画面；'

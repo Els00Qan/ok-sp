@@ -147,6 +147,10 @@ class Suite:
         self.goals=TrainingGoals(p,workspace,server=self.server)
         self.bindings=KeyBindings(p,folder)
         self.profiles=CombatProfiles(p,folder)
+        from role_policy import Policies
+        from axis_page import AxisPage
+        self.policies=Policies(folder)
+        self.axis_page=AxisPage(self.policies)
         self.patrol=Patrol(p,folder/'routes')
         self.audio=Audio(folder)
         self.cooling=False
@@ -165,6 +169,7 @@ class Suite:
             ('training','培养目标',Icon.FLAG,self.goals.page),
             ('bindings','游戏按键',Icon.SETTING,self.bindings.page),
             ('profiles','角色方案',Icon.PEOPLE,self.profiles.page),
+            ('axes','排轴',Icon.DOCUMENT,self.axis_page),
             ('audio','游戏声音',Icon.VOLUME,self.audio.page),
             ('patrol','巡游路线',Icon.FLAG,self.patrol.page),
             ('scripts','脚本',Icon.CODE,self.tools.scripts),
@@ -812,7 +817,7 @@ class Suite:
     def tick(self,h):
         self.audio.tick(h)
         idle=not self.busy() and not self.running
-        for key in ('training','bindings','profiles','patrol'):
+        for key in ('training','bindings','profiles','axes','patrol'):
             self.p.pages[key].setEnabled(idle or (key=='patrol' and self.patrol.active))
         if not (getattr(self,'ready',False) or getattr(self.p,'executor',False)):return
         now=datetime.now()
