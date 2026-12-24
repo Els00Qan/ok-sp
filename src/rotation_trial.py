@@ -162,16 +162,71 @@ def read_team(frame):
 
 
 @lru_cache(maxsize=1)
-def _icons():
+def _icon_bank():
+    # The roster branch can field any catalogued role, so keep the whole bank.
     with np.load(ASSETS/'silver_skill_icons.npz',allow_pickle=False) as archive:
-        return {rid+k:cv2.resize(archive[rid+k],(38,38),interpolation=cv2.INTER_AREA)
-                for rid in set(TEAM+DETECTIVE+LONGWIND+CINDERELLA) for k in '23'}
+        return {k:cv2.resize(archive[k],(38,38),interpolation=cv2.INTER_AREA)
+                for k in archive.files}
+
+
+@lru_cache(maxsize=None)
+def _icon(key):
+    return _icon_bank().get(key)
+
+
+def _icons():
+    """Keyed skill icons. Callers index by role id plus the icon slot digit."""
+    return _icon_bank()
+
+
+# The ready state of a skill button is drawn as a saturated glow ring outside
+# the icon. Measured on three captures: the ring band r=16..28 reads sat>=0.88
+# around a ready button and exactly 0.00 around a dark one, so 0.55 splits them
+# with room on both sides.
+RING_BAND=(16,29)
+RING_SAT=110          # an HSV saturation this high counts as part of the glow
+RING_SHARE=.55        # this much of the band must be glowing
+
+
+def _ring_ready(frame,x,y):
+    """Whether the glow ring around a skill button is lit.
+
+    This reads the band just outside the icon, which the switch animation does
+    not touch: the animation washes the glyph white and fades it back, while the
+    ring keeps its colour the whole time. So this stays correct during the
+    moment a new character is still settling in.
+    """
+    hsv=cv2.cvtColor(frame[y-RING_BAND[1]:y+RING_BAND[1],
+                           x-RING_BAND[1]:x+RING_BAND[1]],cv2.COLOR_BGR2HSV)
+    if hsv.size==0:return None
+    h,w=hsv.shape[:2]
+    cy,cx=h//2,w//2
+    yy,xx=np.ogrid[0:h,0:w]
+    dist=np.hypot(yy-cy,xx-cx)
+    band=(dist>=RING_BAND[0])&(dist<RING_BAND[1])
+    count=int(band.sum())
+    if count<200:return None
+    glowing=int(((hsv[...,1]>=RING_SAT)&band).sum())
+    return glowing/count>=RING_SHARE
 
 
 def lit_skill(frame,rid,key):
-    """A recognizable bright foreground, excluding dim and washed-out icons."""
+    """Whether a skill button is ready.
+
+    The glow ring decides. Measured on real captures, a ready button has a
+    saturated ring outside its icon while a dark one has none at all, and the
+    ring keeps its colour through the switch animation, which washes out the
+    glyph inside. The glyph test below only says the icon is drawn in white,
+    which is true for a skill that is not ready as well, so it is used only when
+    the ring cannot be read.
+    """
     x,y,k=(1202,589,'2') if key=='E' else (1130,651,'3')
-    template=_icons()[rid+k]
+    ring=_ring_ready(frame,x,y)
+    if ring is not None:
+        return ring
+    template=_icon(rid+k)
+    if template is None:
+        return False
     patch=cv2.cvtColor(frame[y-22:y+22,x-22:x+22],cv2.COLOR_BGR2GRAY)
     _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED))
     if score<.56:return False

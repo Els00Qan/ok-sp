@@ -185,16 +185,27 @@ class DetectiveTests(unittest.TestCase):
 
 
 class TeamTests(unittest.TestCase):
-    def test_icon_needs_shape_and_brightness(self):
+    def test_ready_skill_is_read_from_the_glow_ring(self):
+        """A skill is ready when the ring outside its icon is lit.
+
+        The glyph alone is not evidence: it is drawn in white whether or not
+        the skill can be used, so the ring decides. Measured on real captures,
+        a ready button has a saturated band at r=16..28 and a dark one has none.
+        """
         image=np.zeros((720,1280,3),np.uint8)
-        icon=_icons()['15093']
-        area=image[632:670,1111:1149]
-        area[:]=icon[:,:,None]
-        self.assertTrue(lit_skill(image,'1509','Q'))
-        area[:]=icon[:,:,None]//2
-        self.assertFalse(lit_skill(image,'1509','Q'))
-        area[:]=255
-        self.assertFalse(lit_skill(image,'1509','Q'))
+        # A grey background, so a lit ring is the only saturated thing present.
+        image[:,:]=110
+        for key,(x,y) in (('E',(1202,589)),('Q',(1130,651))):
+            self.assertFalse(lit_skill(image,'1509',key),f'{key} must be dark on a flat frame')
+        # Paint the ring band around the Q button in a saturated colour.
+        hsv=np.zeros((720,1280,3),np.uint8)
+        hsv[:,:,2]=110
+        yy,xx=np.ogrid[0:720,0:1280]
+        band=np.hypot(yy-651,xx-1130)
+        hsv[(band>=16)&(band<29)]=(25,220,200)      # saturated, bright
+        ringed=cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR)
+        self.assertTrue(lit_skill(ringed,'1509','Q'),'a lit ring must read as ready')
+        self.assertFalse(lit_skill(ringed,'1509','E'),'the E ring is still dark')
 
     def test_start_with_shield_then_rotate(self):
         r=TeamRotation()

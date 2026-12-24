@@ -147,9 +147,10 @@ def trigger_pages(p,cfg):
     p.combat_mode.setFixedWidth(196)
     p.combat_mode.addItem('简化模式',userData='simple')
     p.combat_mode.addItem('自动循环（测试）',userData='rotation')
-    p.combat_mode.setCurrentIndex(int(cfg.get('combat_mode')=='rotation'))
+    p.combat_mode.addItem('自动合轴（测试）',userData='roster')
+    p.combat_mode.setCurrentIndex(max(0,p.combat_mode.findData(cfg.get('combat_mode'))))
     p.combat_state=add('auto_combat',COMBAT_HINT,[
-        ('combat_mode','战斗模式','简化模式使用游戏辅助并长按普攻。自动循环按队伍切人、放技能，请先在游戏中关闭简化模式。'),
+        ('combat_mode','战斗模式','简化模式使用游戏辅助并长按普攻。自动循环按队伍切人、放技能，请先在游戏中关闭简化模式。自动合轴按四人头像分别处理，不限定编队，在「排轴」中编辑并选用出招表，同样需先关闭简化模式。'),
         ('guard','辅助化解','检测到化解提示时优先按右键，随后恢复输出。'),
         ('dodge','辅助闪避','检测到闪避提示时优先按 Shift，随后恢复输出。'),
         ('dodge_ms','红光闪避延时','单独识别红光或自动循环时生效。屏幕按键提示会立即响应。')],p.delay)

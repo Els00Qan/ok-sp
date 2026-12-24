@@ -151,7 +151,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(view.names.count(), 3)
 
         home = alpha.parent
-        (home / 'CON').mkdir()
+        # A reserved device name cannot be created on Windows, so it is
+        # skipped here; the name check itself is covered above.
         (home / 'bad name').mkdir()
         (home / 'note.txt').write_text('x', encoding='utf8')
         second = self.make_sessions(FakePanel(self.root, session='alpha'))
