@@ -100,11 +100,12 @@ def command(args):
     if a.coffee_budget is not None and a.budget is not None:raise ValueError('只能指定一个预算')
     if a.coffee_rounds is not None and not 1<=a.coffee_rounds<=15:raise ValueError('咖啡局数应为 1 到 15')
     a.budget=a.budget if a.budget is not None else (a.coffee_budget or 0)
-    if not 0<=a.budget<=300 or (a.task=='queue' and a.budget) or (a.task=='vine' and a.budget%5) or (a.task=='coffee' and a.budget==1):
+    # Coffee and the vine spend leisure points, not stamina: keep their old cap.
+    if not 0<=a.budget<=(900 if a.task=='daily' else 300) or (a.task=='queue' and a.budget) or (a.task=='vine' and a.budget%5) or (a.task=='coffee' and a.budget==1):
         raise ValueError('任务预算无效，队列不能指定共用预算')
     if a.coffee_claim and not a.budget:raise ValueError('领取须指定预算')
     if a.task=='hotel' and (a.budget>240 or a.budget%60):raise ValueError('旅馆预算需为 60 的倍数，最多 240')
-    if a.task=='daily' and (a.budget>210 or a.budget%30):raise ValueError('历练预算需为 30 的倍数，最多 210 点')
+    if a.task=='daily' and (a.budget>900 or a.budget%30):raise ValueError('历练预算需为 30 的倍数，最多 900 点')
     return a
 
 

@@ -13,7 +13,7 @@ from queue_cycles import FIELDS, settings
 from queue_ledger import RESOURCES
 from task_plan import TASKS
 from run_details import RunDetails
-from daily_vision import GROUPS, TIER
+from daily_vision import GROUPS, TIER, MAX_BUDGET
 
 # Do not serialize worker.cfg. It also contains machine-specific preferences.
 SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat '
@@ -259,7 +259,7 @@ class PlanTools:
         self.set_widgets(values)
         if (not any(data['daily'] in names for names in GROUPS.values()) or type(data['tier'])!=int
                 or data['tier'] not in range(len(TIER)) or type(data['budget'])!=int
-                or data['budget'] not in range(30,211,30)):raise ValueError('历练设置不正确')
+                or data['budget'] not in range(30,MAX_BUDGET+1,30)):raise ValueError('历练设置不正确')
         self.q.profiles.import_rules(data['rules'])
         if data['route'] is not None:
             from patrol import import_route

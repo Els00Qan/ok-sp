@@ -328,7 +328,7 @@ def daily_page(p,cfg):
         mixed=bool(goals and goals.enabled)
         manual.setVisible(True)
         unit=30 if mixed else training_unit(group)
-        # A 60-point dungeon can use only 180 of a 210-point cap. Switching
+        # A 60-point dungeon can only use multiples of 60 of the cap. Switching
         # categories must not turn that rounding into a user preference.
         with QSignalBlocker(p.daily_budget):
             p.daily_budget.setRange(unit,MAX_BUDGET if mixed else budget_limit(group))

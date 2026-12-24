@@ -499,14 +499,16 @@ class Budgets(unittest.TestCase):
         self.assertEqual([len(t) for t in GROUPS.values()],[3,7,8,6,2])
         self.assertEqual(len(set(ALL_NAMES)),26)
         self.assertEqual(Plan().budget,0)
-        for p in (dict(name='燃烧实验'),dict(tier=7),dict(budget=-1),dict(budget=270),
-                  dict(budget=40),dict(budget=240),dict(launch=False,rewards=False),
+        for p in (dict(name='燃烧实验'),dict(tier=7),dict(budget=-1),dict(budget=930),
+                  dict(budget=40),dict(budget=45),dict(launch=False,rewards=False),
                   dict(group='重案回顾',name='永恒与瞬息',budget=30)):
             with self.assertRaises(ValueError):Plan(**p)
+        # The cap allows 30 runs of a 30-point dungeon.
+        self.assertEqual(Plan(budget=900).budget,900)
 
     def test_auto_budget_by_initial_balance(self):
-        for group,amounts in (('日常筹备',[(240,210),(211,210),(180,180),(150,150),(149,120),(120,120),(29,0)]),
-                              ('重案回顾',[(240,180),(210,180),(150,120),(59,0)])):
+        for group,amounts in (('日常筹备',[(900,900),(240,240),(211,210),(180,180),(150,150),(149,120),(120,120),(29,0)]),
+                              ('重案回顾',[(900,900),(240,240),(210,180),(150,120),(59,0)])):
             plan=Plan(group=group,name=GROUPS[group][0],budget=budget_limit(group))
             for balance,expected in amounts:
                 with self.subTest(group=group,balance=balance):
