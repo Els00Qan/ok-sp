@@ -1,6 +1,7 @@
 """Window-only navigation for 城中动向 / 万能事务. All coordinates below are 720p."""
 from project_paths import ASSETS
 from contextlib import contextmanager
+import difflib
 import time
 import re
 from dataclasses import dataclass,replace
@@ -727,14 +728,30 @@ def coffee_revenue(reader,frame):
     return scores[0] if len(scores)==1 else None
 
 
+PAUSE_SCALES=(1.0,1.5,2.5,3.0)
+# Shape-confusable reads such as 继 -> 维 must not fail an otherwise proven page.
+OCR_FUZZY=.75
+
+
+def fuzzy_word(text,target,ratio=OCR_FUZZY):
+    return len(text)==len(target) and difflib.SequenceMatcher(None,text,target).ratio()>=ratio
+
+
 def coffee_pause_exit(reader,frame):
     img=color720(frame)
-    title=reader.words(img,24,20,211,110,.83,1.5)
-    if len(title)!=1 or title[0][0]!='暂停中':return None
-    buttons=reader.words(img,79,566,226,681,.83,2)
-    if not any(t=='继续制作' and 580<=y<=611 for t,x,y in buttons):return None
-    return next(((x,y) for t,x,y in buttons
-                 if t=='退出经营' and 103<=x<=150 and 642<=y<=670),None)
+    # A single fixed upscale can read 继 as 维 and would reject a valid page.
+    if not any(len(title)==1 and fuzzy_word(title[0][0],'暂停中',.6)
+               for title in (reader.words(img,24,20,211,110,.83,s) for s in PAUSE_SCALES)):
+        return None
+    # 继续制作 still separates this page from other 暂停中 pages that also offer
+    # 退出经营. Match it fuzzily, or the 继 -> 维 misread rejects a real pause.
+    for scale in PAUSE_SCALES:
+        buttons=reader.words(img,79,566,226,681,.83,scale)
+        if not any(fuzzy_word(t,'继续制作') and 580<=y<=611 for t,x,y in buttons):continue
+        hit=next(((x,y) for t,x,y in buttons
+                  if fuzzy_word(t,'退出经营') and 103<=x<=150 and 642<=y<=670),None)
+        if hit:return hit
+    return None
 
 
 def coffee_end_confirm(reader,frame):
