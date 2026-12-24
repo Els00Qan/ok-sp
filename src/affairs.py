@@ -598,7 +598,27 @@ def round_checkpoint(ledger,number):
 
 COFFEE_ESTIMATE=20
 ACTIVITY_CAP=30
+# Budget cap for one run of 理论与实践 / 峰值营业, also the queue's leisure
+# allowance. This is NOT the game's leisure ceiling, which is what LEISURE_CAPS
+# describes below; keeping the two apart is why a raised ceiling no longer
+# stops the task.
 LEISURE_CAP=300
+# The ceiling comes from the 行程梳理 skill: 300 at level 0, +25 per level.
+# This version grants it from two properties, 青藤小居 (+2) and 望塔公馆 (+3),
+# so five levels and 300..425 are reachable today. Later versions may add more
+# properties with the same skill, which would push the list past 425; until
+# such a ceiling is confirmed, any other denominator is treated as a misread
+# rather than as an unknown tier. Add the new value here when it is observed.
+LEISURE_CAPS=frozenset((300,325,350,375,400,425))
+# A readout is also rejected when the current value runs past this. The value
+# may legitimately exceed the ceiling, the same way a stamina potion does.
+LEISURE_READ_MAX=999
+# Where the readout sits. All three markers are on the Red Vine, coffee and
+# shop pages, and their offsets hold across them; the city overview is not an
+# entry point, the task returns to a real page before reading.
+LEISURE_INFO_BOX=(1000,15,1090,60)
+LEISURE_ICON_BOX=(1040,15,1130,60)
+LEISURE_PLUS_BOX=(1120,20,1180,60)
 
 
 @dataclass(frozen=True)
@@ -647,10 +667,74 @@ def fraction(text):
     return a,b
 
 
+def _marker(g,key,box,q=.85):
+    """Top-left corner of one HUD marker, or None when it is not there."""
+    x,y,r,b=box
+    t=T[key]
+    h,w=t.shape
+    roi=g[y:b,x:r]
+    if roi.shape[0]<h or roi.shape[1]<w:return None
+    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
+    if score<q or roi[v:v+h,u:u+w].std()<max(4,.43*t.std()):return None
+    return x+u,y+v
+
+
+def _between(g):
+    """The window holding "have/cap", derived from the three markers.
+
+    Returns (box, seen). seen is False when the markers are not all present,
+    which lets the caller fall back to the old fixed boxes. Once they are
+    present they are authoritative: the fixed boxes are ~70 px left of where
+    the text actually starts and would clip a leading digit.
+    """
+    info=_marker(g,'info',LEISURE_INFO_BOX)
+    icon=_marker(g,'leisure',LEISURE_ICON_BOX)
+    plus=_marker(g,'plus',LEISURE_PLUS_BOX)
+    if icon is None or plus is None:return None,False
+    # Offsets hold on every page that shows this HUD. A skewed trio is a
+    # look-alike arrangement, not the readout.
+    if info is not None and not 28<=icon[0]-info[0]<=50:return None,False
+    if not 70<=plus[0]-icon[0]<=95 or abs(plus[1]-icon[1])>12:return None,False
+    h,w=T['leisure'].shape
+    box=(icon[0]+w-2,max(0,icon[1]-6),plus[0]-1,icon[1]+h+6)
+    if box[2]-box[0]<20:return None,False
+    return box,True
+
+
+def _read_leisure(v,img,g):
+    """Read only the text between the markers. Never the surrounding HUD."""
+    box,seen=_between(g)
+    if not seen:return False,None
+    for scale in (2.5,2.,3.):
+        try:rows=v.words(img,*box,.70,scale)
+        except Exception:return True,None
+        values=[]
+        for s,_,_ in rows:
+            m=re.fullmatch(r'(\d{1,3})/(\d{1,3})',re.sub(r'\s+','',s).replace('／','/'))
+            if m:values.append((int(m[1]),int(m[2])))
+        if len(values)>1:return True,None
+        if len(values)==1:
+            have,cap=values[0]
+            if cap not in LEISURE_CAPS or have>LEISURE_READ_MAX:return True,None
+            return True,have
+    return True,None
+
+
 def balance(v,img,menu=False):
-    pair = fraction(digits(v,img,(1080,23,1150,56) if menu else (1150,26,1225,54)))
-    if pair and pair[1]==300:
-        return pair[0]
+    """Current leisure points, or None when the readout cannot be trusted.
+
+    The ceiling is no longer the constant 300: the 行程梳理 skill raises it by
+    25 a level and this version reaches five levels, so 300..425 all appear.
+    Comparing the denominator with 300 rejected every upgraded account and the
+    task stopped at "空闲行程不足 5 点". Only a ceiling in LEISURE_CAPS is
+    accepted now, and the value itself may exceed it.
+    """
+    if isinstance(img,np.ndarray):
+        try:seen,have=_read_leisure(v,img,gray720(img))
+        except Exception:seen,have=False,None
+        if seen:return have
+    pair=fraction(digits(v,img,(1080,23,1150,56) if menu else (1150,26,1225,54)))
+    if pair and pair[1] in LEISURE_CAPS:return pair[0]
 
 
 def ticket_cost(v,img,g,start,end):
