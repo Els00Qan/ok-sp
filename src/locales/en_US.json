@@ -1,0 +1,23 @@
+{
+  "strings": {
+    "精力": "Energy",
+    "空闲行程": "Leisure",
+    "绿色消耗品": "Green Item",
+    "历练": "Training",
+    "派遣": "Dispatch",
+    "活跃奖励": "Activity Rewards",
+    "侦探行令": "Detective Pass",
+    "阶段计划": "Stage Plan",
+    "峰值营业": "Peak Hours",
+    "消耗品": "Item",
+    "本轮已核实": "Verified this run",
+    "待核对": "Pending review",
+    "未计入已核实消耗": "not counted toward verified cost"
+  },
+  "patterns": [
+    [
+      "^完成第([1-9][0-9]{0,2})局$",
+      "Completed round \\1"
+    ]
+  ]
+}
