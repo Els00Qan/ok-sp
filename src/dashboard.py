@@ -3,6 +3,7 @@ import json
 import os
 
 import psutil
+import i18n
 from update_ui import VERSION, RELEASES
 from actions import DEFAULTS
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
@@ -55,8 +56,9 @@ def number(lo, hi, value, step=1, suffix=''):
     item.setRange(lo,hi)
     item.setSingleStep(step)
     item.setValue(value)
-    item.setFixedWidth(174 if suffix==' ms' else 142)
-    item.setSuffix(suffix)
+    item.setMinimumWidth(174 if suffix==' ms' else 142)
+    if suffix:
+        i18n.bind_attr(item, 'setSuffix', suffix)
     return item
 
 
@@ -74,7 +76,7 @@ def field(stack, title, hint, widget=None, *, warning=""):
         labels.addWidget(label(warning,13,True,ink='danger',wrap=True))
     row.addLayout(labels,1)
     if widget is not None:
-        widget.setAccessibleName(title)
+        i18n.bind_attr(widget, 'setAccessibleName', title)
         row.addWidget(widget)
 
 
@@ -88,10 +90,17 @@ def page(p, key, title):
     return body
 
 
+def _populate_combo(box, items):
+    for item in items:
+        label_key, value = item if isinstance(item, tuple) else (item, item)
+        box.addItem(i18n.t(label_key), userData=value)
+    i18n.bind_combo(box, items)
+
+
 def trigger_pages(p,cfg):
     tasks=p.tasks
 
-    def add(key, details, options, extra=None, action=None):
+    def add(key, details, options, extra=None, action=None, *, dynamic=False):
         def enable():
             master=p.buttons[key]
             master.setChecked(not master.isChecked())
@@ -138,22 +147,22 @@ def trigger_pages(p,cfg):
                 p.buttons[name]=item
                 item.checkedChanged.connect(p.sync)
             field(formbox,title,hint,item)
-        info=caption(details)
+        info=caption(details, tr=not dynamic)
         body.addWidget(info)
         return info
 
     p.delay=number(0,600,cfg['dodge_ms'],25,' ms')
     p.combat_mode=ComboBox()
-    p.combat_mode.setFixedWidth(196)
-    p.combat_mode.addItem('简化模式',userData='simple')
-    p.combat_mode.addItem('自动循环（测试）',userData='rotation')
+    p.combat_mode.setMinimumWidth(196)
+    _populate_combo(p.combat_mode, [('简化模式', 'simple'), ('自动循环（测试）', 'rotation')])
     p.combat_mode.setCurrentIndex(int(cfg.get('combat_mode')=='rotation'))
     p.combat_state=add('auto_combat',COMBAT_HINT,[
         ('combat_mode','战斗模式','简化模式使用游戏辅助并长按普攻。自动循环按队伍切人、放技能，请先在游戏中关闭简化模式。'),
         ('guard','辅助化解','检测到化解提示时优先按右键，随后恢复输出。'),
         ('dodge','辅助闪避','检测到闪避提示时优先按 Shift，随后恢复输出。'),
-        ('dodge_ms','红光闪避延时','单独识别红光或自动循环时生效。屏幕按键提示会立即响应。')],p.delay)
-    skip=p.buttons['assume_combat']=CheckBox('跳过首次核对')
+        ('dodge_ms','红光闪避延时','单独识别红光或自动循环时生效。屏幕按键提示会立即响应。')],p.delay,dynamic=True)
+    skip=p.buttons['assume_combat']=CheckBox('')
+    i18n.bind_attr(skip, 'setText', '跳过首次核对')
     skip.setChecked(cfg['assume_combat'])
     skip.toggled.connect(p.sync)
     field(tasks.forms['auto_combat'],'简化模式设置',
@@ -174,15 +183,14 @@ def trigger_pages(p,cfg):
             ('hotel_difficulty',[('沿用当前难度',0)]+[('难度 '+s,i) for i,s in enumerate(ROMAN) if i]),
             ('hotel_team',[(s,i) for i,s in enumerate(TEAMS)])):
         box=ComboBox()
-        box.setFixedWidth(196)
-        for title,value in options:
-            box.addItem(title,userData=value)
-            if value==cfg[name]:box.setCurrentIndex(box.count()-1)
+        box.setMinimumWidth(196)
+        _populate_combo(box, options)
+        for index,(_,value) in enumerate(options):
+            if value==cfg[name]:box.setCurrentIndex(index)
         p.hotel_choices[name]=box
     p.hotel_drops=ComboBox()
-    p.hotel_drops.setFixedWidth(256)
-    p.hotel_drops.addItem('沿用游戏所选',userData='')
-    for pair in DROP_PAIRS:p.hotel_drops.addItem(pair,userData=pair)
+    p.hotel_drops.setMinimumWidth(256)
+    _populate_combo(p.hotel_drops, [('沿用游戏所选', '')] + [(pair, pair) for pair in DROP_PAIRS])
     if cfg['hotel_drops'] in DROP_PAIRS:
         p.hotel_drops.setCurrentIndex(1+list(DROP_PAIRS).index(cfg['hotel_drops']))
     p.hotel_go=control(RunIcon.PLAY,'运行任务',p.toggle_hotel,True)
@@ -198,7 +206,7 @@ def trigger_pages(p,cfg):
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
         ('hotel_double','优先双倍领取','预算和余额都够 120 点时领双倍，否则只领一份。'),
-        ('hotel_click_ms','点击延迟','登记入住和续订松键后至少等待 50 ms，再按设置归还空闲鼠标。也用于普通过门点击，漏点时可调高。')],p.hotel_delay,p.hotel_go)
+        ('hotel_click_ms','点击延迟','登记入住和续订松键后至少等待 50 ms，再按设置归还空闲鼠标。也用于普通过门点击，漏点时可调高。')],p.hotel_delay,p.hotel_go,dynamic=True)
 
 
 def daily_page(p,cfg):
@@ -206,8 +214,8 @@ def daily_page(p,cfg):
     tasks=p.tasks
     def combo(items,index=0):
         select=ComboBox()
-        select.setFixedWidth(181)
-        select.addItems(list(items))
+        select.setMinimumWidth(181)
+        _populate_combo(select, [(item, item) for item in items])
         select.setCurrentIndex(index)
         return select
 
@@ -222,15 +230,19 @@ def daily_page(p,cfg):
         p.daily_name.setCurrentIndex(0)
         p.daily_tier.setCurrentIndex(0)
         p.daily_budget.setValue(DEFAULT_BUDGET)
-        p.daily_status.setText('等待开始  ·  跟随「后台运行」设置，F8 停止')
+        msg = '等待开始  ·  跟随「后台运行」设置，F8 停止'
+        if hasattr(p, 'set_daily_status'):
+            p.set_daily_status(msg)
+        else:
+            p.daily_status.setText(i18n.translate_event(msg))
 
     p.daily_go=control(RunIcon.PLAY,'运行任务',p.start_daily,True)
-    p.daily_status=label('等待开始  ·  跟随「后台运行」设置，F8 停止',13,True,wrap=True)
+    p.daily_status=label(i18n.t('等待开始  ·  跟随「后台运行」设置，F8 停止'),13,True,wrap=True,tr=False)
     content=tasks.detail_page('daily',p.daily_go,reset)
     box=tasks.forms['daily']
     from PySide6.QtWidgets import QGridLayout, QWidget
     from qfluentwidgets import CheckBox
-    p.daily_fee=caption()
+    p.daily_fee=caption(tr=False)
 
     choices=QWidget()
     grid=QGridLayout(choices)
@@ -238,9 +250,10 @@ def daily_page(p,cfg):
     grid.setHorizontalSpacing(12)
     grid.setVerticalSpacing(6)
     def check(title,value,index,tip):
-        c=CheckBox(title)
+        c=CheckBox('')
+        i18n.bind_attr(c, 'setText', title)
         c.setChecked(value)
-        c.setToolTip(tip)
+        i18n.bind_attr(c, 'setToolTip', tip)
         grid.addWidget(c,index//2,index%2)
         return c
     p.daily_launch=check('启动并进入游戏',cfg['daily_launch'],0,'先检查游戏，未启动时打开官方启动器。已有账号自动点一次「一键登录」，需验证时等待手动处理。')
@@ -258,10 +271,10 @@ def daily_page(p,cfg):
     last=cfg.get('daily_name',DEFAULT_NAME)
     idx=next((i for i,names in enumerate(GROUPS.values()) if last in names),0)
     p.daily_group=combo(GROUPS,idx)
-    p.daily_group.setFixedWidth(204)
+    p.daily_group.setMinimumWidth(204)
     field(manual_box,'刷什么','选择历练分类。',p.daily_group)
     p.daily_name=ComboBox()
-    p.daily_name.setFixedWidth(204)
+    p.daily_name.setMinimumWidth(204)
     field(manual_box,'目标副本','勾选「按预算清体力」后才会刷本。',p.daily_name,
           warning='首次请手动跑到副本入口，解锁传送点后才能快速移动。')
     p.daily_coffee=toggle(cfg['daily_coffee'],'峰值营业补活跃')
@@ -287,25 +300,26 @@ def daily_page(p,cfg):
                      p.daily_group,p.daily_name,p.daily_tier,p.daily_budget,p.daily_double,p.daily_auto_combat,p.daily_exit)
 
     def summary(*_,persist=True):
-        group=p.daily_group.currentText()
+        group=p.daily_group.currentData()
         name=p.daily_name.currentText()
         unit=training_unit(group)
         budget=p.daily_limit()
         if p.daily_spend.isChecked():
             goals=getattr(getattr(p,'suite',None),'run_goals',None)
             if goals and (goals.enabled or goals.needs_recheck):
-                text=goals.preview(budget,(group,p.daily_name.currentData()))+' · '+p.daily_tier.currentText()
+                text=i18n.translate_event(goals.preview(budget,(group,p.daily_name.currentData())))+' · '+p.daily_tier.currentText()
                 unit=30
             else:
-                text=f'{group}  /  {name}  /  {p.daily_tier.currentText()}    ·    每份 {unit} 点，按余额最多刷 {budget} 点'
-            text+='  ·  '+('自动战斗' if p.daily_auto_combat.isChecked() else '手动战斗')
-            if budget%unit:text+=f'，请输入 {unit} 的倍数'
-        else:text='未勾选清体力，跳过历练'
+                text=i18n.t('{group}  /  {name}  /  {tier}    ·    每份 {unit} 点，按余额最多刷 {budget} 点',
+                            group=i18n.t(group),name=name,tier=p.daily_tier.currentText(),unit=unit,budget=budget)
+            text+='  ·  '+i18n.t('自动战斗' if p.daily_auto_combat.isChecked() else '手动战斗')
+            if budget%unit:text+=i18n.t('，请输入 {unit} 的倍数',unit=unit)
+        else:text=i18n.t('未勾选清体力，跳过历练')
         rewards=p.daily_rewards.isChecked()
-        if rewards and p.daily_coffee.isChecked():text+=f'  ·  空闲行程最多 {ACTIVITY_CAP} 点'
-        if rewards and p.daily_food.isChecked():text+='  ·  绿色消耗品最多 1 个'
+        if rewards and p.daily_coffee.isChecked():text+='  ·  '+i18n.t('空闲行程最多 {cap} 点',cap=ACTIVITY_CAP)
+        if rewards and p.daily_food.isChecked():text+='  ·  '+i18n.t('绿色消耗品最多 1 个')
         for switch in (p.daily_coffee,p.daily_food):switch.setEnabled(rewards and not p.entering)
-        if p.daily_exit.isChecked():text+='  ·  完成后退出游戏、启动器和助手'
+        if p.daily_exit.isChecked():text+='  ·  '+i18n.t('完成后退出游戏、启动器和助手')
         area.parentWidget().setVisible(p.daily_spend.isChecked())
         p.daily_fee.setText(text)
         if persist and hasattr(p,'theme_selector'):
@@ -313,17 +327,18 @@ def daily_page(p,cfg):
             p.save_config()
 
     def change_group(*_,initial=False):
-        group=p.daily_group.currentText()
+        group=p.daily_group.currentData()
         names=GROUPS[group]
         with QSignalBlocker(p.daily_name):
             p.daily_name.clear()
             for name in names:
-                p.daily_name.addItem(target_label(name),userData=name)
+                p.daily_name.addItem(i18n.t(target_label(name)),userData=name)
             p.daily_name.setCurrentIndex(names.index(last) if initial and last in names else 0)
+        i18n.bind_combo_map(p.daily_name, {name: target_label(name) for name in names})
         training_preview(persist=True)
 
     def training_preview(persist=False):
-        group=p.daily_group.currentText()
+        group=p.daily_group.currentData()
         goals=getattr(getattr(p,'suite',None),'run_goals',None)
         mixed=bool(goals and goals.enabled)
         manual.setVisible(True)
@@ -362,7 +377,11 @@ def manual_pages(p,cfg):
         p.vine_rounds.setValue(1)
         for w in (p.vine_enter,p.vine_retry):
             w.setChecked(True)
-        p.vine_status.setText('等待开始  ·  F8 停止')
+        msg = '等待开始  ·  F8 停止'
+        if hasattr(p, 'set_vine_status'):
+            p.set_vine_status(msg)
+        else:
+            p.vine_status.setText(i18n.translate_event(msg))
     p.vine_go=control(RunIcon.PLAY,'自动闯关',lambda:p.start_vine(False),True)
     content=tasks.detail_page('vine',p.vine_go,reset_vine)
     box=tasks.forms['vine']
@@ -370,16 +389,14 @@ def manual_pages(p,cfg):
     field(box,'自动进入牌桌','从大世界打开城中动向，经万能事务传送，走近牌桌后按交互键。',p.vine_enter)
     p.vine_enter.checkedChanged.connect(p.save_config)
     p.vine_mode=ComboBox()
-    p.vine_mode.addItem('重复当前关卡',userData='repeat')
-    p.vine_mode.addItem('逐关挑战 · 自动换角色',userData='advance')
-    p.vine_mode.setFixedWidth(204)
+    _populate_combo(p.vine_mode, [('重复当前关卡', 'repeat'), ('逐关挑战 · 自动换角色', 'advance')])
+    p.vine_mode.setMinimumWidth(204)
     field(box,'挑战模式','可中途接手。重复当前关卡：反复挑战当前角色的当前关卡，不自动换角色；逐关挑战自动往下一难度继续，当前角色 3/3 后自动切下一个角色。',p.vine_mode)
     p.vine_strategy=ComboBox()
-    for strategy,title in STRATEGIES.items():
-        p.vine_strategy.addItem(title,userData=strategy)
+    _populate_combo(p.vine_strategy, [(title, strategy) for strategy, title in STRATEGIES.items()])
     if cfg['vine_strategy'] in STRATEGIES:
         p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(cfg['vine_strategy']))
-    p.vine_strategy.setFixedWidth(204)
+    p.vine_strategy.setMinimumWidth(204)
     field(box,'打牌策略','默认同色优先。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。',p.vine_strategy)
     p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
@@ -388,7 +405,7 @@ def manual_pages(p,cfg):
     field(box,'失败后自动重试','失败后继续挑战原关卡。关闭后首败即停。',p.vine_retry)
     p.vine_claim=toggle(False,'领取奖励')
     field(box,'领取奖励','消耗空闲行程，每份 5 点。按余额自动调整倍数，不足一份时停止。',p.vine_claim)
-    p.vine_fee=caption()
+    p.vine_fee=caption(tr=False)
     content.addWidget(p.vine_fee)
     reminder=label('若多次失败，请前往「内幕交换」购买道具。',13,ink='danger',wrap=True)
     reminder_font=reminder.font()
@@ -403,7 +420,7 @@ def manual_pages(p,cfg):
     p.vine_rounds.valueChanged.connect(p.vine_hint)
     p.vine_hint()
     row=line(content)
-    p.vine_status=caption('等待开始  ·  F8 停止')
+    p.vine_status=caption(i18n.t('等待开始  ·  F8 停止'),tr=False)
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
@@ -421,9 +438,8 @@ def manual_pages(p,cfg):
     p.cafe_claim=toggle(False,'领取奖励')
     field(box,'领取奖励','关闭后照常制作，不领取奖励，也不消耗空闲行程。',p.cafe_claim)
     p.cafe_mode=ComboBox()
-    p.cafe_mode.addItem('日常末关 · 理论与实践',userData='daily')
-    p.cafe_mode.addItem('峰值营业',userData='peak')
-    p.cafe_mode.setFixedWidth(204)
+    _populate_combo(p.cafe_mode, [('日常末关 · 理论与实践', 'daily'), ('峰值营业', 'peak')])
+    p.cafe_mode.setMinimumWidth(204)
     field(box,'营业模式','可中途接手。先做完当前局，下一局按所选模式开局。',p.cafe_mode)
     p.cafe_reserve=number(0,300,0,1,' 点')
     field(box,'保留体力','仅在领取奖励时生效。保留的是空闲行程，设为 0 时尽量用完。',p.cafe_reserve)
@@ -433,7 +449,7 @@ def manual_pages(p,cfg):
     p.cafe_entry_restore=toggle(cfg['cafe_entry_restore'],'后台补点后归位')
     field(box,'后台补点后归位','入口、制作或续局漏点时，等鼠标空闲后补点归位。领奖除外。',p.cafe_entry_restore)
     p.cafe_entry_restore.checkedChanged.connect(p.save_config)
-    p.fee_hint=caption()
+    p.fee_hint=caption(tr=False)
     content.addWidget(p.fee_hint)
     p.cafe_claim.checkedChanged.connect(p.cafe_hint)
     p.cafe_claim.checkedChanged.connect(lambda:tasks.refresh())
@@ -448,13 +464,14 @@ def capture(p,cfg):
     form(bar,Icon.GAME,'白银之城','自动适配 16∶9、16∶10 和超宽窗口。最小化时暂停采集。',p.probe_button)
     strip=line(stack)
     preview=card(strip)
-    p.pic=QLabel('点击「仅识别一次」查看游戏画面')
+    p.pic=QLabel()
+    i18n.bind_attr(p.pic, 'setText', '点击「仅识别一次」查看游戏画面')
     p.pic.setAlignment(Qt.AlignCenter)
     p.pic.setFixedSize(480,270)
     p.pic.setStyleSheet('background:#101016;color:#abb9c8;border-radius:6px;font:14px "Microsoft YaHei UI"')
     preview.addWidget(p.pic,0,Qt.AlignCenter)
     preview.addWidget(caption('左下角 UID 已打码并标注「UID 已隐藏」；只影响预览，不影响识别。'))
-    p.status=caption('已暂停  ·  不发送按键')
+    p.status=caption(i18n.t('已暂停  ·  不发送按键'),tr=False)
     p.status.setMaximumWidth(480)
     preview.addWidget(p.status)
     side=card(strip)
@@ -464,14 +481,14 @@ def capture(p,cfg):
     background.checkedChanged.connect(p.sync)
     form(side,Icon.VIDEO,'后台运行',widget=background)
     side.addWidget(caption('切出游戏后，各项任务继续向游戏窗口发送消息。请勿最小化游戏。点击顶部窗口栏可关闭鼠标同步。游戏可能忽略后台输入。'))
-    p.ocr_result=caption()
+    p.ocr_result=caption(tr=False)
     p.ocr_result.setTextInteractionFlags(Qt.TextSelectableByMouse)
     p.ocr_result.setAttribute(Qt.WA_TransparentForMouseEvents,False)
     p.ocr_result.hide()
     stack.addWidget(p.ocr_result)
     rule(side)
     side.addWidget(label('当前任务',14,True))
-    p.goal=caption()
+    p.goal=caption(tr=False)
     side.addWidget(p.goal)
     side.addStretch()
     side.addWidget(control(Icon.HISTORY,'查看日志',lambda:p.switchTo(p.pages['logs'])))
@@ -480,7 +497,7 @@ def capture(p,cfg):
 
 def logs(p):
     stack=page(p,'logs','日志')
-    p.task_state=caption()
+    p.task_state=caption(tr=False)
     stack.addWidget(p.task_state)
     for name,attr in [('运行记录','events'),('万能事务记录','cafe_log')]:
         box=card(stack)
@@ -489,16 +506,16 @@ def logs(p):
         entries.setWordWrap(True)
         row=form(box,Icon.HISTORY,name)
         amount=number(1,100,20)
-        amount.setFixedWidth(72)
-        amount.setToolTip('复制最近多少条记录，1-100')
-        amount.setAccessibleName(name+' · 复制条数')
+        amount.setMinimumWidth(72)
+        i18n.bind_attr(amount, 'setToolTip', '复制最近多少条记录，1-100')
+        i18n.bind_attr(amount, 'setAccessibleName', name+' · 复制条数')
         copy=Button('secondary','复制图片',Icon.COPY,
                     lambda checked=False,src=entries,n=amount:copy_log_image(p,src,n.value()),32)
-        copy.setToolTip('把最近记录渲染成图片放进剪贴板，字号 14')
-        copy.setAccessibleName(name+' · 复制图片')
+        i18n.bind_attr(copy, 'setToolTip', '把最近记录渲染成图片放进剪贴板，字号 14')
+        i18n.bind_attr(copy, 'setAccessibleName', name+' · 复制图片')
         export=Button('secondary','导出诊断包',Icon.DOWNLOAD,lambda checked=False:export_diagnostics(p),32)
-        export.setToolTip('等同于「开发 · 诊断」的导出诊断包')
-        export.setAccessibleName(name+' · 导出诊断包')
+        i18n.bind_attr(export, 'setToolTip', '等同于「开发 · 诊断」的导出诊断包')
+        i18n.bind_attr(export, 'setAccessibleName', name+' · 导出诊断包')
         row.addWidget(amount)
         row.addWidget(copy)
         row.addWidget(export)
@@ -574,7 +591,7 @@ def setup(p,cfg):
     setTheme(THEMES[cfg['theme']],save=False)
     setThemeColor('#0078d4',save=False)
     p.build_shell()
-    p.versions=label(('标准版' if not p.session else p.session)+'  '+VERSION,12,ink='chip')
+    p.versions=label(i18n.t('标准版' if not p.session else p.session)+'  '+VERSION,12,ink='chip',tr=False)
     p.titleBar.hBoxLayout.insertSpacing(5,8)
     p.titleBar.hBoxLayout.insertWidget(6,p.versions,0,Qt.AlignVCenter)
     p.tasks=Tasks(p,cfg)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 import pyappify
+import i18n
 import update_sources
 from packaging.version import Version, InvalidVersion
 
@@ -74,7 +75,11 @@ def newest(entries):
 
 def notes_text(entry):
     """The update dialog shows only the release changelog, without boilerplate."""
-    raw="\n".join(pyappify.entry_notes(entry, "zh_CN") or []).strip()
+    lang = i18n.get_language()
+    raw_lines = pyappify.entry_notes(entry, lang) or []
+    if not raw_lines and lang != 'zh_CN':
+        raw_lines = pyappify.entry_notes(entry, 'zh_CN') or []
+    raw="\n".join(raw_lines).strip()
     if not raw:return ''
     # QMessageBox uses plain text: strip Markdown markers instead of showing
     # literal ** / ` / [text](url) in the dialog.
@@ -86,7 +91,7 @@ def notes_text(entry):
     if len(text)>NOTES_LIMIT:
         cut=text.rfind('\n',0,NOTES_LIMIT)
         if cut<NOTES_LIMIT//2:cut=NOTES_LIMIT
-        text=text[:cut].rstrip()+'\n\n……完整更新记录请前往发布页或关于页查看。'
+        text=text[:cut].rstrip()+i18n.t('\n\n……完整更新记录请前往发布页或关于页查看。')
     return text
 
 
@@ -115,38 +120,38 @@ class PackageSettings(QDialog):
         super().__init__(parent)
         from pyappify import package_update
         info = package_update.get_update_sources()
-        self.setWindowTitle("OK-SP 更新设置")
+        self.setWindowTitle(i18n.t("OK-SP 更新设置"))
         self.setMinimumWidth(395)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
-        layout.addWidget(QLabel("更新来源"))
+        layout.addWidget(QLabel(i18n.t("更新来源")))
         self.source = QComboBox()
-        self.source.addItem("自动（允许切换下载源）", "")
+        self.source.addItem(i18n.t("自动（允许切换下载源）"), "")
         for item in info["sources"]:
-            self.source.addItem({"github":"GitHub", "mirrorchyan":"Mirror 酱"}.get(item,item), item)
+            self.source.addItem(i18n.t({"github":"GitHub", "mirrorchyan":"Mirror 酱"}.get(item,item)), item)
         if info.get("chosen"):
             self.source.setCurrentIndex(max(0,self.source.findData(info["selected"])))
         self.initial = self.source.currentData()
         layout.addWidget(self.source)
         self.key = QLineEdit(self)
         self.key.setEchoMode(QLineEdit.Password)
-        self.clear_key = QCheckBox("清除本机保存的 CD-KEY",self)
+        self.clear_key = QCheckBox(i18n.t("清除本机保存的 CD-KEY"),self)
         self.clear_key.toggled.connect(self.key.setDisabled)
         if "mirrorchyan" in info["sources"]:
-            layout.addWidget(QLabel("Mirror 酱 CD-KEY（可选，保存在本机）"))
-            self.key.setPlaceholderText("已配置，留空保留原值" if info["has_mirrorchyan_cdk"] else "未配置，可使用 GitHub 下载")
+            layout.addWidget(QLabel(i18n.t("Mirror 酱 CD-KEY（可选，保存在本机）")))
+            self.key.setPlaceholderText(i18n.t("已配置，留空保留原值" if info["has_mirrorchyan_cdk"] else "未配置，可使用 GitHub 下载"))
             layout.addWidget(self.key)
             layout.addWidget(self.clear_key)
             self.clear_key.setVisible(info["has_mirrorchyan_cdk"])
         else:
             self.key.hide()
             self.clear_key.hide()
-        layout.addWidget(QLabel("指定 Mirror 酱后，下载失败时会先询问是否改用 GitHub。"))
-        layout.addWidget(QLabel("在「关于」页查看版本、检查更新和安装。"))
+        layout.addWidget(QLabel(i18n.t("指定 Mirror 酱后，下载失败时会先询问是否改用 GitHub。")))
+        layout.addWidget(QLabel(i18n.t("在「关于」页查看版本、检查更新和安装。")))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Save).setText("保存")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.button(QDialogButtonBox.Save).setText(i18n.t("保存"))
+        buttons.button(QDialogButtonBox.Cancel).setText(i18n.t("取消"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -162,7 +167,7 @@ class PackageSettings(QDialog):
             if self.clear_key.isChecked() or key:
                 package_update.set_mirrorchyan_cdk("" if self.clear_key.isChecked() else key)
         except (OSError, RuntimeError, ValueError):
-            QMessageBox.warning(self,"更新设置","未能保存全部设置，请检查更新源和安装目录的写入权限。")
+            QMessageBox.warning(self,i18n.t("更新设置"),i18n.t("未能保存全部设置，请检查更新源和安装目录的写入权限。"))
             return
         self.key.clear()
         super().accept()
@@ -200,18 +205,21 @@ class Updates(QObject):
         self.watch.timeout.connect(self.check_timeout)
 
         self.dialog = QDialog(panel)
-        self.dialog.setWindowTitle("更新 OK-SP")
+        i18n.bind_attr(self.dialog, 'setWindowTitle', "更新 OK-SP")
         self.dialog.setMinimumWidth(380)
         layout = QVBoxLayout(self.dialog)
         self.label = QLabel()
         self.label.setTextFormat(Qt.PlainText)
         self.bar = QProgressBar()
-        self.cancel_button = QPushButton("取消更新")
+        self.cancel_button = QPushButton()
+        i18n.bind_attr(self.cancel_button, 'setText', "取消更新")
         self.cancel_button.clicked.connect(self.dialog.reject)
         self.dialog.rejected.connect(self.cancel)
         layout.addWidget(self.label)
         layout.addWidget(self.bar)
-        layout.addWidget(QLabel("下载时可继续使用助手，取消不会影响当前版本。"))
+        dl_hint = QLabel()
+        i18n.bind_attr(dl_hint, 'setText', "下载时可继续使用助手，取消不会影响当前版本。")
+        layout.addWidget(dl_hint)
         layout.addWidget(self.cancel_button, alignment=Qt.AlignRight)
 
     # --- checking -------------------------------------------------------------
@@ -242,14 +250,14 @@ class Updates(QObject):
             self.prompt_timer.stop()
             self.once_source=None
             box=QMessageBox(self.panel)
-            box.setWindowTitle('确认回退 OK-SP')
+            box.setWindowTitle(i18n.t('确认回退 OK-SP'))
             box.setText(f'{pyappify.app_version} → {tag}')
-            box.setInformativeText('将从 GitHub 下载并校验完整包，备份各会话设置后安装并重启。旧版可能不支持部分新设置。')
-            pause=QCheckBox('暂停当前会话的启动检查（可在设置中恢复）',box)
+            box.setInformativeText(i18n.t('将从 GitHub 下载并校验完整包，备份各会话设置后安装并重启。旧版可能不支持部分新设置。'))
+            pause=QCheckBox(i18n.t('暂停当前会话的启动检查（可在设置中恢复）'),box)
             pause.setEnabled(self.panel.auto_update.isChecked())
             box.setCheckBox(pause)
-            confirm=box.addButton('确认回退',QMessageBox.AcceptRole)
-            box.setDefaultButton(box.addButton('取消',QMessageBox.RejectRole))
+            confirm=box.addButton(i18n.t('确认回退'),QMessageBox.AcceptRole)
+            box.setDefaultButton(box.addButton(i18n.t('取消'),QMessageBox.RejectRole))
             box.exec()
             if box.clickedButton()!=confirm or not self.can_select(tag) or self.busy():return
             self.pause_checks=pause.isChecked()
@@ -277,7 +285,8 @@ class Updates(QObject):
             return
         self.prompt_timer.stop()
         self.panel.update_button.setEnabled(False)
-        self.panel.update_status.setText("正在检查新版本…")
+        self.panel._update_status_raw = "正在检查新版本…"
+        self.panel.update_status.setText(i18n.translate_event("正在检查新版本…"))
         cancel = self.check_job = threading.Event()
         self.quiet_check = quiet
         self.once_source = source
@@ -337,7 +346,8 @@ class Updates(QObject):
             self.offer()
 
     def report(self, text):
-        self.panel.update_status.setText(text)
+        self.panel._update_status_raw = text
+        self.panel.update_status.setText(i18n.translate_event(text))
         self.panel.note(text)
 
     def busy(self):
@@ -358,7 +368,7 @@ class Updates(QObject):
         try:
             if uses_launcher():
                 if not pyappify.show_pyappify():
-                    QMessageBox.warning(p,"版本管理","未能打开 PyAppify 启动器。")
+                    QMessageBox.warning(p,i18n.t("版本管理"),i18n.t("未能打开 PyAppify 启动器。"))
             elif pyappify.is_package_install():
                 dialog = PackageSettings(p)
                 try:
@@ -371,7 +381,7 @@ class Updates(QObject):
             else:
                 p.switchTo(p.pages['about'])
         except (OSError, RuntimeError, ValueError):
-            QMessageBox.warning(p,"版本管理","无法打开版本管理，请检查启动器和安装包配置。")
+            QMessageBox.warning(p,i18n.t("版本管理"),i18n.t("无法打开版本管理，请检查启动器和安装包配置。"))
 
     # --- offering and downloading ---------------------------------------------
 
@@ -383,16 +393,16 @@ class Updates(QObject):
         entry = self.offered
         notes = notes_text(entry)
         box = QMessageBox(p)
-        box.setWindowTitle("发现 OK-SP 新版本")
+        box.setWindowTitle(i18n.t("发现 OK-SP 新版本"))
         box.setTextFormat(Qt.PlainText)
         box.setText(f"{VERSION}  →  {entry['version']}")
-        box.setInformativeText(('测试版本，功能可能不稳定。\n' if not newest([entry]) else '')+(notes or '发现新版本。'))
-        install = box.addButton("下载并安装", QMessageBox.AcceptRole)
+        box.setInformativeText((i18n.t('测试版本，功能可能不稳定。\n') if not newest([entry]) else '')+(notes or i18n.t('发现新版本。')))
+        install = box.addButton(i18n.t("下载并安装"), QMessageBox.AcceptRole)
         manager = None
         if pyappify.is_package_install():
             from pyappify.updates import uses_launcher
-            manager = box.addButton("打开启动器" if uses_launcher() else "更新设置（CD-KEY）", QMessageBox.ActionRole)
-        later = box.addButton("稍后再说", QMessageBox.RejectRole)
+            manager = box.addButton(i18n.t("打开启动器" if uses_launcher() else "更新设置（CD-KEY）"), QMessageBox.ActionRole)
+        later = box.addButton(i18n.t("稍后再说"), QMessageBox.RejectRole)
         box.setDefaultButton(later)
         box.exec()
         clicked = box.clickedButton()
@@ -411,13 +421,13 @@ class Updates(QObject):
         if quiet or self.closing or self.busy():
             return
         box = QMessageBox(self.panel)
-        box.setWindowTitle("Mirror 酱更新")
+        box.setWindowTitle(i18n.t("Mirror 酱更新"))
         box.setTextFormat(Qt.PlainText)
-        box.setText(str(error))
-        box.setInformativeText("本次改用 GitHub 不会修改已保存的更新来源。")
-        edit = box.addButton("修改密钥" if version else "更新设置", QMessageBox.ActionRole)
-        github = box.addButton("本次用 GitHub", QMessageBox.ActionRole)
-        cancel = box.addButton("取消", QMessageBox.RejectRole)
+        box.setText(i18n.translate_event(str(error)))
+        box.setInformativeText(i18n.t("本次改用 GitHub 不会修改已保存的更新来源。"))
+        edit = box.addButton(i18n.t("修改密钥" if version else "更新设置"), QMessageBox.ActionRole)
+        github = box.addButton(i18n.t("本次用 GitHub"), QMessageBox.ActionRole)
+        cancel = box.addButton(i18n.t("取消"), QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
         box.exec()
         clicked = box.clickedButton()
@@ -437,7 +447,7 @@ class Updates(QObject):
         cancel = self.job = threading.Event()
         self.panel.update_button.setEnabled(False)
         self.refresh_choices(version)
-        self.label.setText(f"正在从 GitHub 下载 {version}…" if source=='github' else f"正在下载 {version}…")
+        self.label.setText(i18n.t(f"正在从 GitHub 下载 {{version}}…" if source=='github' else f"正在下载 {{version}}…", version=version))
         self.bar.setRange(0, 0)
         self.dialog.show()
         self.report(f"正在下载 {version}…")
@@ -486,7 +496,7 @@ class Updates(QObject):
                 self.mirror_problem(error, self.download_version)
                 return
             self.report("更新已取消 · " + error)
-            QMessageBox.warning(self.panel, "未安装更新", error)
+            QMessageBox.warning(self.panel, i18n.t("未安装更新"), i18n.translate_event(error))
             return
         self.stage = stage
         self.report(f"{stage[0]} 已下载并校验。助手空闲且窗口在前台时安装并重启。")
@@ -517,7 +527,7 @@ class Updates(QObject):
             self.stage = None
             self.refresh_choices()
             self.report("更新已取消 · " + str(e))
-            QMessageBox.warning(self.panel, "未安装更新", str(e))
+            QMessageBox.warning(self.panel, i18n.t("未安装更新"), i18n.translate_event(str(e)))
             return
         # PyAppify replaces the files once OK-SP has exited, then starts it again.
         self.installing = False
