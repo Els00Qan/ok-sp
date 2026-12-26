@@ -7,6 +7,8 @@ import re
 
 from PySide6.QtWidgets import QFileDialog, QLineEdit, QMessageBox
 from qfluentwidgets import ComboBox, SpinBox
+from shiboken6 import isValid as _qt_is_valid
+import i18n
 from config_store import atomic_write_text
 from panel_kit import Button, caption, label, toggle
 from queue_cycles import FIELDS, settings
@@ -78,8 +80,13 @@ class PlanTools:
             spin=SpinBox()
             spin.setRange(low,high)
             spin.setValue(q.j.cycles.options[key])
-            spin.setFixedWidth(114)
+            spin.setMinimumWidth(114)
             self.spins[key]=spin
+        self._message_raw=''
+        self._wininfo_raw=''
+        self._detail_raw=''
+        self._i18n_cb=self._retranslate
+        i18n.on_change(self._i18n_cb)
         row(fields,label('轮数'),self.spins['repeat'],label('轮间隔（秒）'),self.spins['interval'])
         row(fields,label('同一任务冷却（秒）'),self.spins['cooldown'])
         fields.addWidget(caption('各轮共用任务预算。冷却从上次成功结束算起。暂停或重启后，手动继续默认不消费。'))
@@ -92,11 +99,11 @@ class PlanTools:
             return Button('secondary',text,None,lambda:self.run(fn))
         box=card(body,'任务方案','每个子会话独立保存。方案包含队列、循环、四项任务设置和内置角色规则。定时与消费授权需单独设置。')
         self.list=ComboBox()
-        self.list.setFixedWidth(190)
+        self.list.setMinimumWidth(190)
         self.name=QLineEdit()
         self.name.setMaxLength(32)
-        self.name.setPlaceholderText('新方案名称')
-        self.name.setFixedWidth(190)
+        i18n.bind_attr(self.name,'setPlaceholderText','新方案名称')
+        self.name.setMinimumWidth(190)
         self.include=toggle(False,'附带选中路线')
         row(box,self.name,btn('另存当前方案',self.create))
         row(box,self.list,btn('应用',self.apply),btn('更新',self.update),btn('删除',self.delete))
@@ -104,40 +111,61 @@ class PlanTools:
         self.restore_claims=toggle(False,'应用时还原领取开关')
         row(box,self.restore_claims,label('本次应用保留方案中的清体力、领奖和补活跃开关',13))
         row(box,btn('导入 JSON',self.read),btn('导出所选方案',self.write))
-        self.message=caption('')
+        self.message=caption('',tr=False)
         box.addWidget(self.message)
         self.reload()
         box=card(body,'Windows 定时启动','仅默认会话。登录 Windows 后按已保存时间打开助手。已运行时不会重复启动。修改定时后请重新注册。')
         if not self.q.p.session:
             row(box,btn('注册或更新启动任务',lambda:self.windows(False)),btn('取消定时启动',lambda:self.windows(True)))
-        self.wininfo=caption('子会话需先绑定游戏窗口。' if self.q.p.session else '使用当前用户权限，不唤醒睡眠中的电脑。')
+        self._wininfo_raw='子会话需先绑定游戏窗口。' if self.q.p.session else '使用当前用户权限，不唤醒睡眠中的电脑。'
+        self.wininfo=caption(i18n.t(self._wininfo_raw),tr=False)
         box.addWidget(self.wininfo)
         box=card(body,'运行统计','仅统计本会话队列内的任务，保留最近 500 项。耗时不含轮间等待，待核对消耗暂不计入。')
-        self.report=label('',14,wrap=True)
+        self.report=label('',14,wrap=True,tr=False)
         box.addWidget(self.report)
         row(box,btn('导出记录 CSV',self.csv))
         box=card(body,'副本、房间与收益','包含单独启动和队列任务，保留最近 500 条明细。历练计已确认领奖份数，材料仅计核实掉落。房间计时包含找门和续订，中途停止也计入。')
-        self.detail_report=label('',14,wrap=True)
+        self.detail_report=label('',14,wrap=True,tr=False)
         box.addWidget(self.detail_report)
         row(box,btn('导出明细 CSV',self.details_csv))
+
+    def _set_message(self,text):
+        self._message_raw=text
+        if hasattr(self,'message') and _qt_is_valid(self.message):
+            self.message.setText(i18n.translate_event(text))
+
+    def _set_wininfo(self,text):
+        self._wininfo_raw=text
+        if hasattr(self,'wininfo') and _qt_is_valid(self.wininfo):
+            self.wininfo.setText(i18n.translate_event(text))
+
+    def _retranslate(self):
+        if not hasattr(self,'report') or not _qt_is_valid(self.report):return
+        if self._message_raw:self.message.setText(i18n.translate_event(self._message_raw))
+        if self._wininfo_raw:self.wininfo.setText(i18n.translate_event(self._wininfo_raw))
+        self.refresh()
 
     def record(self,**kwargs):
         try:
             self.details.add(**kwargs)
-            self.detail_report.setText(self.details.summary())
+            self._detail_raw=self.details.summary()
+            self.detail_report.setText(i18n.translate_event(self._detail_raw))
         except Exception:
             # A report failure must never block queue settlement.
             import logging
             logging.exception('运行明细记录失败')
-            self.detail_report.setText('本次明细无法记录，请查看日志')
+            self._detail_raw='本次明细无法记录，请查看日志'
+            self.detail_report.setText(i18n.t(self._detail_raw))
 
     def details_csv(self):
-        file,_=QFileDialog.getSaveFileName(self.q.p,'导出运行明细','OK-SP 运行明细.csv','CSV (*.csv)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行明细'),'OK-SP 运行明细.csv','CSV (*.csv)')
         if file:self.details.export(file)
 
     def refresh(self):
-        self.report.setText(self.q.j.cycles.summary(TASKS))
-        self.detail_report.setText(self.details.summary())
+        titles={k:i18n.t(v) for k,v in TASKS.items()}
+        self.report.setText(i18n.translate_event(self.q.j.cycles.summary(titles)))
+        self._detail_raw=self.details.summary()
+        self.detail_report.setText(i18n.translate_event(self._detail_raw))
 
     def available(self):
         q=self.q
@@ -150,7 +178,7 @@ class PlanTools:
             if fn not in (self.csv,self.details_csv):self.available()
             fn()
         except (OSError,ValueError,KeyError,TypeError,RecursionError) as exc:
-            self.message.setText('未完成 · '+str(exc))
+            self._set_message('未完成 · '+str(exc))
             self.q.p.note('任务方案 · '+str(exc))
 
     def reload(self,name=''):
@@ -277,13 +305,13 @@ class PlanTools:
         atomic_write_text(path,text)
         self.reload(name)
         self.name.clear()
-        self.message.setText('已保存 '+name+' · 应用后才会切换当前配置')
+        self._set_message('已保存 '+name+' · 应用后才会切换当前配置')
 
     def create(self):
         self.store(self.name.text().strip(),self.snapshot())
 
     def confirm(self,title,body):
-        if QMessageBox.question(self.q.p,title,body,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+        if QMessageBox.question(self.q.p,i18n.t(title),i18n.translate_event(body),QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return False
         self.available()
         return True
@@ -297,10 +325,10 @@ class PlanTools:
         if self.confirm('删除方案','删除本会话中的「'+name+'」？'):
             self.path(name).unlink()
             self.reload()
-            self.message.setText('已删除 '+name)
+            self._set_message('已删除 '+name)
 
     def read(self):
-        file,_=QFileDialog.getOpenFileName(self.q.p,'导入任务方案','','OK-SP 方案 (*.json)')
+        file,_=QFileDialog.getOpenFileName(self.q.p,i18n.t('导入任务方案'),'',i18n.t('OK-SP 方案 (*.json)'))
         if file:
             self.available()
             self.store(self.name.text().strip() or Path(file).stem,decode(Path(file)))
@@ -308,23 +336,24 @@ class PlanTools:
     def write(self):
         name=validate_name(self.list.currentData())
         data=self.check(decode(self.path(name)))
-        file,_=QFileDialog.getSaveFileName(self.q.p,'导出任务方案',name+'.json','OK-SP 方案 (*.json)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出任务方案'),name+'.json',i18n.t('OK-SP 方案 (*.json)'))
         if file:
             atomic_write_text(Path(file),json.dumps(data,ensure_ascii=False,indent=2))
-            self.message.setText('已导出 '+name+' · 不含密钥、背包、账单、头像或定位图')
+            self._set_message('已导出 '+name+' · 不含密钥、背包、账单、头像或定位图')
 
     def apply(self):
         name=validate_name(self.list.currentData())
         data=self.check(decode(self.path(name)))
-        text=' → '.join(TASKS[k] for k in data['order'])
+        text=' → '.join(i18n.t(TASKS[k]) for k in data['order'])
         restore=self.restore_claims.isChecked()
-        warning=('会还原方案里的领取开关，单独运行任务可能消耗游戏资源。' if restore else '清体力、付费领取和补活跃开关将关闭。')
-        if self.confirm('应用方案',f'{name} · {text} · {data["cycles"]["repeat"]} 轮\n'
-                        '将替换任务设置和内置角色规则。保留本机校准与培养目标。\n'
-                        '关闭定时、队列消费和跳过奖励。'+warning):
+        warning=i18n.t('会还原方案里的领取开关，单独运行任务可能消耗游戏资源。' if restore else '清体力、付费领取和补活跃开关将关闭。')
+        body=(f'{name} · {text} · '+i18n.t('{count} 轮',count=data["cycles"]["repeat"])+'\n'
+              +i18n.t('将替换任务设置和内置角色规则。保留本机校准与培养目标。')+'\n'
+              +i18n.t('关闭定时、队列消费和跳过奖励。')+warning)
+        if self.confirm('应用方案',body):
             self.restore_claims.setChecked(False)
             self.activate(data,restore=restore)
-            self.message.setText('已应用 '+name+' · 请核对任务设置和预算。原 Windows 计划如不再使用可取消。')
+            self._set_message('已应用 '+name+' · 请核对任务设置和预算。原 Windows 计划如不再使用可取消。')
 
     def activate(self,data,*,restore=False):
         self.available()
@@ -337,7 +366,7 @@ class PlanTools:
             q.patrol._reload_routes(select=route)
         q.profiles.import_rules(data['rules'],save=True)
         q.order.clear()
-        for key in data['order']:q.order.addItem(TASKS[key],userData=key)
+        for key in data['order']:q.order.addItem(i18n.t(TASKS[key]),userData=key)
         for key,spin in self.spins.items():spin.setValue(data['cycles'][key])
         q.mode.setCurrentIndex(0)
         q.paid.setChecked(False)
@@ -367,15 +396,15 @@ class PlanTools:
         from windows_schedule import manage
         q=self.q
         if q.p.session:raise ValueError('只支持默认会话')
-        msg='取消本安装的 Windows 定时启动？' if remove else (
-            f'将使用 Windows 任务计划程序打开此助手。\n{q.j.mode} · {q.j.anchor:%Y-%m-%d %H:%M}\n'
-            '仅在当前用户登录时启动，并按已保存的队列与消费设置执行。确认注册？')
+        msg=i18n.t('取消本安装的 Windows 定时启动？') if remove else (
+            i18n.t('将使用 Windows 任务计划程序打开此助手。')+f'\n{i18n.t(q.j.mode)} · {q.j.anchor:%Y-%m-%d %H:%M}\n'
+            +i18n.t('仅在当前用户登录时启动，并按已保存的队列与消费设置执行。确认注册？'))
         if self.confirm('Windows 定时启动',msg):
-            try:self.wininfo.setText(manage(q.j.mode,q.j.anchor,remove,q.j.weekdays))
-            except Exception as exc:self.wininfo.setText('操作失败 · '+str(exc))
+            try:self._set_wininfo(manage(q.j.mode,q.j.anchor,remove,q.j.weekdays))
+            except Exception as exc:self._set_wininfo('操作失败 · '+str(exc))
 
     def csv(self):
-        file,_=QFileDialog.getSaveFileName(self.q.p,'导出运行记录','OK-SP 运行记录.csv','CSV (*.csv)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行记录'),'OK-SP 运行记录.csv','CSV (*.csv)')
         if not file:return
         with open(file,'w',encoding='utf-8-sig',newline='') as f:
             out=csv.writer(f)
