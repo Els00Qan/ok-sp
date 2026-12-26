@@ -314,6 +314,7 @@ class TestEntry(unittest.TestCase):
             stub('click',side_effect=dispatch)
             stub('retry_monthly',side_effect=retry)
             stub('retry_title',side_effect=retry)
+            stub('retry_confirm',side_effect=retry)
             stack.enter_context(patch.object(task.stop,'wait',side_effect=advance))
             result=task.loop('Launcher.exe',folder)
             if background:focus.assert_not_called()
@@ -457,6 +458,25 @@ class TestEntry(unittest.TestCase):
         self.assertIn('重复重启',result)
         self.assertEqual(len(events),1)
         self.assertEqual(count,0)
+
+    def test_background_update_confirm_retries_once_when_old_client_stays(self):
+        trace=[(10,classify(UPDATE))]*14+[(11,Cue('world'))]*14
+        result,events,count=self.replay(trace,background=True)
+        self.assertEqual(result,entry.READY)
+        self.assertEqual(events,[(10,(642,474)),(10,(642,474))])
+        self.assertEqual(count,0)
+
+    def test_background_update_confirm_requires_the_same_button(self):
+        shifted=Cue('confirm',(642,500))
+        trace=[(10,classify(UPDATE))]*5+[(10,shifted)]*6+[(11,Cue('world'))]*14
+        result,events,count=self.replay(trace,background=True)
+        self.assertEqual(result,entry.READY)
+        self.assertEqual(events,[(10,(642,474))])
+
+    def test_background_update_confirm_does_not_retry_before_five_seconds(self):
+        trace=[(10,classify(UPDATE))]*4+[(11,Cue('world'))]*14
+        result,events,count=self.replay(trace,background=True)
+        self.assertEqual(events,[(10,(642,474))])
 
     def test_unverified_saved_login_has_no_action(self):
         for label in ('一键登录','键登录'):
@@ -688,6 +708,35 @@ class TestEntry(unittest.TestCase):
             with self.assertRaises(OSError):retry(True)
             self.assertFalse(state.call_args.args[2])
             win.SetForegroundWindow.assert_not_called()
+
+    def test_confirm_retry_scopes_app_state_to_verified_click(self):
+        cue=Cue('confirm',(642,474))
+        with (patch('entry.w') as win,patch('entry.owner',return_value=(1,11)),
+              patch('entry.is_game',return_value=True),patch('entry.read_only',return_value=False),
+              patch('entry.win32process.GetWindowThreadProcessId',return_value=(55,11)),
+              patch('entry._attack_app_state',return_value=True) as state,
+              patch('entry.click',return_value=True) as click):
+            win.GetForegroundWindow.return_value=9
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1920,1080)
+            stop=Mock(is_set=lambda:False,wait=lambda _:False)
+            def retry(ok):
+                return entry.retry_confirm((1,11),cue,entry.Viewport(1080,1920),stop,lambda:ok,cursor_sync=False)
+            self.assertEqual(retry(False),'changed')
+            state.assert_not_called()
+            self.assertEqual(retry(True),'sent')
+            click.assert_called_once()
+            self.assertEqual([c.args[2] for c in state.call_args_list],[True,False])
+            click.side_effect=OSError
+            with self.assertRaises(OSError):retry(True)
+            self.assertFalse(state.call_args.args[2])
+            win.SetForegroundWindow.assert_not_called()
+
+    def test_confirm_retry_rejects_other_prompts(self):
+        for cue in (Cue('enter',(642,474)),Cue('confirm',())):
+            with patch('entry._retry_background') as retry:
+                self.assertEqual(entry.retry_confirm((1,11),cue,entry.Viewport(1080,1920),Mock(),lambda:False),'changed')
+            retry.assert_not_called()
 
     def test_monthly_retry_rechecks_then_restores_cursor(self):
         card=Cue('monthly',(640,566),'28')
