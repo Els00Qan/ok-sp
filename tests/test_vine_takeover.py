@@ -487,6 +487,21 @@ class RecognitionRecovery(TestCase):
         self.assertNotIn('quill',plan.call_args.args[-1])
         self.assertFalse(b.clicks)
 
+    def test_slow_highscore_reports_progress_without_shortening_search(self):
+        from itertools import count
+        from vine_rules import plan
+        b=self.table()
+        b.opt=VinePlan(strategy='highscore',advice=True)
+        with patch('vine.time') as clock, patch('vine.stamps',return_value={}), \
+             patch('vine.plan',wraps=plan) as planner:
+            clock.monotonic.side_effect=count(0,10)
+            b.play(self.a)
+        self.assertEqual(planner.call_args.kwargs['round_target'],1500)
+        self.assertEqual(planner.call_args.args[2],1116)
+        self.assertTrue(any('正在模拟补牌 12/192' in line for line in b.log))
+        self.assertIn('/192',b.log[-1])
+        self.assertFalse(b.clicks)
+
     def test_lauren_excludes_faces_from_forecast_but_keeps_real_observations(self):
         from vine_rules import FACE_CARDS
         self.hand.return_value=tuple('AY 9Y 6Y 2Y 8R 3G 7G TB'.split())

@@ -380,7 +380,7 @@ def manual_pages(p,cfg):
     if cfg['vine_strategy'] in STRATEGIES:
         p.vine_strategy.setCurrentIndex(list(STRATEGIES).index(cfg['vine_strategy']))
     p.vine_strategy.setFixedWidth(204)
-    field(box,'打牌策略','默认同色优先。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。',p.vine_strategy)
+    field(box,'打牌策略','默认同色优先。高分稳过会模拟补牌，优先达标，再争取拿到回合目标的 120%。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。',p.vine_strategy)
     p.vine_strategy.currentIndexChanged.connect(p.save_config)
     p.vine_rounds=number(0,VinePlan.MAX_ROUNDS,1)
     field(box,'开局次数',f'仅在不领奖时生效，0 表示最多 {VinePlan.MAX_ROUNDS} 局。',p.vine_rounds)
