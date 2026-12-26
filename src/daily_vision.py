@@ -326,6 +326,18 @@ def pass_reward(img,tab,reader=None):
     if not dot:return ()
     return locate(gray(img),'pass_all',(814,630,1266,688),.84)
 
+
+def pass_reward_confirm(img,reader):
+    """Only the 确认/确定 button on the 获得道具 receipt after a pass claim."""
+    if reader is None:return None
+    try:title=reader.words(img,520,120,760,190,.82,1.5)
+    except Exception:return None
+    if '获得道具' not in ''.join(text for text,_,_ in title):return None
+    try:rows=reader.words(img,640,600,900,700,.82,1.5)
+    except Exception:return None
+    buttons=[(x,y) for text,x,y in rows if text in ('确认','确定')]
+    return buttons[0] if len(buttons)==1 else None
+
 def milestone(img):
     g=gray(img)
     if scene(img)!='roam':return None

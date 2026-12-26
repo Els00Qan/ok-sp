@@ -23,6 +23,8 @@ clock=time.monotonic
 F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
+PAGE_MISSING='未识别到预期页面，已停止操作'
+RECEIPT_MISSING='未识别到「获得道具」确认按钮'
 START_PAGES={
     'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
@@ -652,7 +654,7 @@ class Route:
         def check(img):
             s=start_stage(img,self.reader,self.plan) if starting else dv.navigation(img)
             return s if s in names else None
-        return self.stable(check,'未识别到预期页面，已停止操作',timeout)
+        return self.stable(check,PAGE_MISSING,timeout)
 
     def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,weekly_reframe=False):
         seen=Seen('每日任务',move,tuple(2*v for v in point))
@@ -914,16 +916,44 @@ class Route:
         self.note('大月卡 · 已达本周经验上限，关闭侦探行令')
         self.home()
 
+    def pass_confirm_point(self):
+        # OCR centers can jitter by a pixel. Keep the latest point; the
+        # two-frame check only verifies that the receipt is still on screen.
+        point=None
+        def read(img):
+            nonlocal point
+            point=dv.pass_reward_confirm(img,self.reader)
+            if not point:return None
+            return True
+        try:self.stable(read,RECEIPT_MISSING,4)
+        except RuntimeError as exc:
+            if str(exc)!=RECEIPT_MISSING:raise
+            return None
+        return point
+
     def pass_finish(self,tab):
         # 纪事 can grant experience directly or show a level-up overlay.
         # 行录 can show 已获得. Never confirm a purchase or a choice dialog.
+        receipts=3
+        def wait_page(timeout=11):
+            nonlocal receipts
+            while True:
+                try:
+                    return self.page(*PASS,'pass_up','got',timeout=timeout)
+                except RuntimeError as exc:
+                    if str(exc)!=PAGE_MISSING:raise
+                    if receipts<=0:raise
+                    point=self.pass_confirm_point()
+                    if not point:raise
+                    self.click(*point)
+                    receipts-=1
         for _ in range(3):
-            state=self.page(*PASS,'pass_up','got',timeout=11)
+            state=wait_page()
             if state=='got':
                 self.click(640,661)
             elif state=='pass_up':
                 self.wait(1.2)
-                if self.page(*PASS,'pass_up','got')=='pass_up':
+                if wait_page(9)=='pass_up':
                     self.click(640,555)
             else:
                 if state==tab:
