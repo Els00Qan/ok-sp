@@ -54,6 +54,7 @@ READY='已进入大世界 · 任务完成'
 WAIT='正在识别登录、月卡或日常任务进度 · 未确认页面时不会点击'
 WORLD_GRACE=8.  # The world HUD can precede the login overlay by several seconds.
 RESTART_GRACE=90.
+CONFIRM_RETRY=5.
 ENTRY=re.compile(r'(?:请)?(?:点击|轻触)?(?:屏幕|任意位置|任意处)?(?:进入游戏|开始游戏|进入白银之城|进入|开始|继续)')
 ACCOUNT=re.compile('密码|验证码|扫码|二维码|登录账号|账号登录|帐号登录|手机登录|手机号|短信登录|实名|人脸验证|扫码登陆|通行证登录|切换登录方式|[+]86')
 REVIEW=re.compile('隐私政策|用户协议|同意并|服务条款|年龄确认|更新失败|网络错误|重新下载|卸载游戏')
@@ -386,7 +387,7 @@ def recognize(img,launcher,reader):
 
 
 class Flow:
-    """Require two matching frames. Only persistent entry and reward prompts may retry once."""
+    """Require two matching frames; entry, reward and background update prompts may retry once."""
     def __init__(self):
         self.previous=None
         self.used=set()
@@ -422,7 +423,7 @@ class Flow:
             self.reward_time=now
         if action=='confirm':
             self.restarted=True
-            self.wait_exit=identity[1],now
+            self.wait_exit=identity,now,point,False
         if action=='start':self.wait_spawn=now+70
 
     def can_send(self,identity,cue):
@@ -601,10 +602,15 @@ def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guar
 
 def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
     if cue.kind!='enter' or not cue.point:return 'changed'
-    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,title=True,mouse_guard=mouse_guard)
+    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,app_state=True,mouse_guard=mouse_guard)
 
 
-def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,title=False,mouse_guard=False):
+def retry_confirm(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
+    if cue.kind!='confirm' or not cue.point:return 'changed'
+    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,app_state=True,mouse_guard=mouse_guard)
+
+
+def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,app_state=False,mouse_guard=False):
     h=identity[0]
     def ready():
         return (not stop.is_set() and is_game(h) and owner(h)==identity and not read_only(h)
@@ -623,8 +629,8 @@ def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,title=False
     # once the guard is active. Without it, never chase a moving cursor.
     if not ready() or not refresh() or not ready():return 'changed'
     if cursor_sync and not mouse_guard and (old!=w.GetCursorPos() or last!=win32api.GetLastInputInfo()):return 'changed'
-    if title:
-        # A background title screen may ignore both ordinary and aligned clicks.
+    if app_state:
+        # A background title screen or update prompt may ignore both ordinary and aligned clicks.
         # Send the app notification only on this verified retry. Never take focus.
         target=win32process.GetWindowThreadProcessId(h)
         if target[1]!=identity[1] or not _attack_app_state(h,target,True):return 'changed'
@@ -814,10 +820,40 @@ class Entry(QObject):
                 else:
                     overlap_since=candidate=None
                 if flow.wait_exit:
-                    pid,when=flow.wait_exit
-                    if pid in pids:
+                    identity,when,point,retry_used=flow.wait_exit
+                    if identity[1] in pids:
                         if now-when>RESTART_GRACE:return '已点击更新确认，但旧客户端没有退出'
-                        show('已确认更新 · 等待旧客户端退出')
+                        text='已确认更新 · 等待旧客户端退出'
+                        if (background and not retry_used and reader is not None
+                                and now-when>=CONFIRM_RETRY):
+                            fresh=None
+                            h=identity[0]
+                            try:
+                                raw=cams[0].grab(h)
+                                layout=Viewport.detect(raw)
+                                fresh=self.detect(layout.frame(raw),False,reader)
+                            except (RuntimeError,ValueError):
+                                pass
+                            else:
+                                flow.wait_exit=identity,when,point,True
+                                if (fresh is not None and fresh.kind=='confirm' and fresh.point
+                                        and max(abs(a-b) for a,b in zip(fresh.point,point))<=8):
+                                    def refresh_confirm():
+                                        try:
+                                            raw=cams[0].grab(h)
+                                            if Viewport.detect(raw)!=layout:return False
+                                            return fresh.matches(self.detect(layout.frame(raw),False,reader))
+                                        except (RuntimeError,ValueError):return False
+                                    attempt=retry_confirm(identity,fresh,layout,self.stop,refresh_confirm,
+                                                          cursor_sync=getattr(self.plan,'cursor_sync',True),mouse_guard=mouse_guard)
+                                    if attempt=='sent':
+                                        text='已确认更新 · 已在后台补点一次，等待旧客户端退出'
+                                    elif attempt=='busy':
+                                        flow.wait_exit=identity,when,point,False
+                                        text='已确认更新 · 等待鼠标空闲后复核确认页'
+                                    elif attempt=='changed':
+                                        text='已确认更新 · 窗口、画面或输入已变化，已取消补点'
+                        show(text)
                         continue
                     cams[0].close()
                     flow.wait_exit=None
