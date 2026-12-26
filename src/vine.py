@@ -481,6 +481,19 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
                         '长风之冠':10,'血蔷之冠':10})
     if '加冕' in held:weights['安可']=13
     if '上流阶层' in held:weights['首秀']=11
+    if strategy=='highscore':
+        # Get reliable multipliers before spending on single-use seals.
+        weights.update({'公信之冠':36,'金月之冠':25,'储君之冠':21,'同谋':18,
+                        '穷途之冠':20,'同盟':19,'最后一战':17,'同乐之冠':15,
+                        '偶合之冠':14,'流淌之冠':9,'三位之冠':8,'承继之冠':8})
+        if '同盟' in held:weights.update({'同乐之冠':28,'血亲之冠':23})
+        if '同乐之冠' in held or '血亲之冠' in held:weights['同盟']=28
+        if '加冕' in held and hero!=3:weights['安可']=27
+        if '安可' in held:weights['加冕']=27
+        if '双射之冠' in held or '双子之冠' in held:
+            weights.update({'孪生之冠':22,'二进之冠':19})
+        if '公信之冠' in held or '金月之冠' in held:
+            weights.update({'节俭':25,'上流阶层':18,'血亲之冠':18})
     weights=apply_role_weights(weights,hero)
     priority=sorted(weights,key=lambda name:(-weights[name],list(weights).index(name)))
     route=route_lagers(played)
@@ -490,9 +503,16 @@ def shop_order(strategy,played,owned=(),hero=None,difficulty=None):
     if strategy=='flush':
         primary=tuple(dict.fromkeys(('同心拉格','完美拉格')+primary))
     lagers=primary
-    if strategy=='smart':
+    if strategy in ('smart','highscore'):
         lagers=tuple(dict.fromkeys(primary+('同心拉格','烟熏拉格')))
     extras=[name for name in lagers if name not in primary]
+    if strategy=='highscore':
+        strong=[name for name in priority if weights[name]>=15]
+        if '同盟' in held or '同乐之冠' in held:
+            lagers=('同心拉格',)+lagers
+        if '顺与从' in held or '流淌之冠' in held:
+            lagers=('五月拉格',)+lagers
+        return tuple(dict.fromkeys(tuple(strong)+lagers+tuple(priority)+tuple(SUPPORTED_SEALS)))
     core=[name for name in (policy.core if policy else ()) if name in priority]
     rest=[name for name in priority if name not in core]
     # Score upgrades come before general informants once the hand's route is
@@ -988,6 +1008,9 @@ class Vine:
                 # refresh budget. The cap is read live because 05 can show 4/4
                 # or 4/5 depending on the room effect.
                 core_items=('孤行之冠',) if growth else (policy.core if policy else ())
+                if self.opt.strategy=='highscore':
+                    anchors=('公信之冠','金月之冠','储君之冠','同谋','穷途之冠','最后一战')
+                    core_items=() if self.owned.intersection(anchors) else tuple(n for n in anchors if n in order)
                 missing=[c for c in core_items if c not in self.owned]
                 m=re.search(r'知情者(\d+)[/／](\d+)',count)
                 cap=int(m.group(2)) if m else None
@@ -1223,7 +1246,16 @@ class Vine:
         unavailable=self.seen
         if hero==3 and self.seen.isdisjoint(FACE_CARDS):
             unavailable=self.seen | FACE_CARDS
+        next_report=time.monotonic()+30
+        def progress(done,count):
+            nonlocal next_report
+            self.pause(0)
+            now=time.monotonic()
+            if done<count and now>=next_report:
+                self.report(f'高分稳过 · 正在模拟补牌 {done}/{count}，完成后再选牌')
+                next_report=now+30
         key,move=plan(cards,rules,target-ours,plays,discards,available,
+                      round_target=target,progress=progress,
                       strategy=self.opt.strategy,seen=unavailable,
                       save_clues=bool(policy and policy.save_clues))
         label={'rose':'生息转红','moon':'趋光转黄','quill':'赋权'}.get(key,move.name)
