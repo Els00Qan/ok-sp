@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 from pathlib import Path
 import daily_vision as dv
-from daily import Daily, Ledger, Route, RewardApproach, start_stage
+from daily import Daily, Ledger, Route, RewardApproach, start_stage, PAGE_MISSING, RECEIPT_MISSING
 from daily_vision import Plan, Bill, GROUPS, ALL_NAMES, budget_limit
 
 
@@ -492,6 +492,106 @@ class BattlePass(unittest.TestCase):
         r.click.assert_called_once_with(936,659)
         r.home.assert_called_once()
         self.assertFalse(r.book.pass_capped)
+
+    def test_reward_confirm_needs_title_and_one_confirm_button(self):
+        for title,rows,expected in (
+                ([('获得道具',640,156)],[('确认',751,651)],(751,651)),
+                ([('获得',620,156),('道具',660,156)],[('确认',751,651)],(751,651)),
+                ([('获得道具',640,156)],[('解锁「真理的信标',524,650),('确认',751,651)],(751,651)),
+                ([('获得道具',640,156)],[('确定',751,651)],(751,651)),
+                ([],[('确认',751,651)],None),
+                ([('购买道具',640,156)],[('确认',751,651)],None),
+                ([('获得道具',640,156)],[],None),
+                ([('获得道具',640,156)],[('确认购买',751,651)],None),
+                ([('获得道具',640,156)],[('确认',751,651),('确认',780,651)],None)):
+            with self.subTest(title=title,rows=rows):
+                reader=Mock()
+                reader.words.side_effect=[title,rows]
+                self.assertEqual(dv.pass_reward_confirm(None,reader),expected)
+
+    def test_reward_confirm_tolerates_ocr_error(self):
+        reader=Mock()
+        reader.words.side_effect=RuntimeError('ocr')
+        self.assertIsNone(dv.pass_reward_confirm(None,reader))
+
+    def test_pass_confirm_point_uses_the_latest_stable_ocr_point(self):
+        r=self.route()
+        r.reader=Mock()
+        def stable(read,reason,timeout):
+            read(None);read(None)
+            return True
+        r.stable=stable
+        with patch('daily.dv.pass_reward_confirm',side_effect=[(751,651),(752,650)]):
+            self.assertEqual(r.pass_confirm_point(),(752,650))
+        with patch('daily.dv.pass_reward_confirm',return_value=None):
+            self.assertIsNone(r.pass_confirm_point())
+
+    def test_pass_confirm_point_timeout_returns_none(self):
+        r=self.route()
+        r.reader=Mock()
+        r.stable=Mock(side_effect=RuntimeError(RECEIPT_MISSING))
+        self.assertIsNone(r.pass_confirm_point())
+
+    def test_reward_confirm_overlay_is_closed_by_its_confirm_button(self):
+        r=self.route()
+        r.reader=Mock()
+        r.page.side_effect=[RuntimeError(PAGE_MISSING),'pass_track']
+        with patch('daily.dv.pass_reward_confirm',return_value=(751,651)) as confirm, \
+             patch('daily.dv.pass_reward',return_value=()):
+            r.pass_finish('pass_track')
+        r.click.assert_called_once_with(751,651)
+        confirm.assert_called_once()
+        self.assertEqual(r.free,1)
+
+    def test_missing_reward_confirm_keeps_the_original_page_error(self):
+        r=self.route()
+        r.reader=Mock()
+        r.page.side_effect=RuntimeError(PAGE_MISSING)
+        with patch('daily.dv.pass_reward_confirm',return_value=None), \
+             patch('daily.dv.pass_reward',return_value=()):
+            with self.assertRaisesRegex(RuntimeError,'未识别到预期页面'):
+                r.pass_finish('pass_track')
+        r.click.assert_not_called()
+
+    def test_non_page_error_is_not_treated_as_reward_receipt(self):
+        r=self.route()
+        r.reader=Mock()
+        r.page.side_effect=RuntimeError('窗口或画面已变化')
+        with patch('daily.dv.pass_reward_confirm',return_value=(751,651)) as confirm:
+            with self.assertRaisesRegex(RuntimeError,'窗口或画面已变化'):
+                r.pass_finish('pass_track')
+        confirm.assert_not_called()
+        r.click.assert_not_called()
+
+    def test_reward_confirm_retries_are_bounded(self):
+        r=self.route()
+        r.reader=Mock()
+        r.page.side_effect=RuntimeError(PAGE_MISSING)
+        with patch('daily.dv.pass_reward_confirm',return_value=(751,651)):
+            with self.assertRaisesRegex(RuntimeError,'未识别到预期页面'):
+                r.pass_finish('pass_track')
+        self.assertEqual([c.args for c in r.click.call_args_list],[(751,651)]*3)
+
+    def test_last_reward_confirm_click_is_followed_by_a_page_check(self):
+        r=self.route()
+        r.reader=Mock()
+        r.page.side_effect=[RuntimeError(PAGE_MISSING)]*3+['pass_track']
+        with patch('daily.dv.pass_reward_confirm',return_value=(751,651)), \
+             patch('daily.dv.pass_reward',return_value=()):
+            r.pass_finish('pass_track')
+        self.assertEqual([c.args for c in r.click.call_args_list],[(751,651)]*3)
+        self.assertEqual(r.free,1)
+
+    def test_reward_confirm_before_pass_up_still_closes_level_up(self):
+        r=self.route()
+        r.reader=Mock()
+        r.wait=Mock()
+        r.page.side_effect=[RuntimeError(PAGE_MISSING),'pass_up','pass_up','pass_track']
+        with (patch('daily.dv.pass_reward_confirm',return_value=(751,651)),
+              patch('daily.dv.pass_reward',return_value=())):
+            r.pass_finish('pass_track')
+        self.assertEqual([c.args for c in r.click.call_args_list],[(751,651),(640,555)])
+        self.assertEqual(r.free,1)
 
 
 class Budgets(unittest.TestCase):
