@@ -1279,7 +1279,175 @@
     "本次任务设置不完整": "Task settings for this run are incomplete",
     "无效的管家任务": "Invalid managed task",
     "微信": "WeChat",
-    "QQ 音乐": "QQ Music"
+    "QQ 音乐": "QQ Music",
+    "识别复核 · 前后台切换，等待画面稳定后继续": "Verification · Window focus changed, waiting for screen to stabilize",
+    "红藤 · 点击前未获取新画面，等待恢复后重新核对，尚未按下": "Crimson Vine · No fresh frame before click, waiting to re-verify; not clicked yet",
+    "识别复核 · 切窗前已按下，核对结果，不重复操作": "Verification · Already clicked before window switch, checking result without repeating",
+    "请在 5 秒内切回游戏": "Please switch back to the game within 5 seconds",
+    "历练 · 已确认视野变化，继续寻找白色奖励点": "Trials · Camera movement confirmed, continuing to search for the white reward point",
+    "历练 · 连续转向后画面未变化，尝试反向小幅转动": "Trials · Screen unchanged after repeated turns, trying a small reverse turn",
+    "历练 · 已发送转向，正在核对视野并寻找白色奖励点": "Trials · Turn sent, checking view and searching for the white reward point",
+    "历练 · 奖励点附近移动受阻，尝试绕行": "Trials · Movement blocked near the reward point, attempting to detour",
+    "历练 · 转向或移动受阻，等待游戏窗口和按键空闲后重新定位": "Trials · Turn or movement blocked, waiting for game window and input idle before repositioning",
+    "历练 · 已找到白色奖励点，正在靠近": "Trials · White reward point found, approaching",
+    "历练 · 后台镜头未转动，按奖励标记侧移对准": "Trials · Background camera did not turn, strafing to align with reward marker",
+    "历练画面暂停 · 已松开按键，等待新画面": "Trials paused · Keys released, waiting for a new frame",
+    "已回到游戏 · 重新识别": "Returned to game · Re-identifying",
+    "历练 · 已进入副本列表，核对体力和所选分类": "Trials · Entered domain list, checking stamina and selected category",
+    "一键派遣 · 检查协助总览": "Quick Dispatch · Checking assist overview",
+    "一键派遣 · 从协助总览返回城市地产领取收益": "Quick Dispatch · Returning from assist overview to city estates to claim income",
+    "一键派遣 · 已检查左上角收益，继续右侧协助": "Quick Dispatch · Checked top-left income, continuing to right-side assists",
+    "一键派遣 · 返回城市地产补领左上角地产收益": "Quick Dispatch · Returning to city estates to claim remaining top-left estate income",
+    "一键派遣 · 没有可确认的免费操作，跳过": "Quick Dispatch · No confirmable free actions found, skipping",
+    "日常奖励 · 阶段计划": "Daily Rewards · Stage Plan",
+    "大月卡 · 已达本周经验上限，关闭侦探行令": "Battle Pass · Weekly XP cap reached, closing Detective Pass",
+    "大月卡 · 侦探行令 · 核对纪事": "Battle Pass · Detective Pass · Checking Chronicles",
+    "大月卡 · 侦探行令 · 核对行录等级奖励": "Battle Pass · Detective Pass · Checking level rewards",
+    "日常活跃 · 城中漫游": "Daily Activity · City Roaming",
+    "万能事务入口无响应，跳过本轮咖啡补活跃，未消耗空闲行程": "Affairs entry unresponsive, skipping coffee activity fill without spending Idle Schedule",
+    "历练 · 已在入口，先核对当前副本": "Trials · Already at entrance, checking current domain",
+    "体力不足一份，跳过历练": "Not enough stamina for one run, skipping trials",
+    "历练 · 当前入口与所选副本不同，返回历练列表": "Trials · Current entrance differs from selected domain, returning to trials list",
+    "历练 · 快速移动到最近的思维图钉并追踪目标": "Trials · Fast-traveling to the nearest Mind Pin and tracking target",
+    "历练 · 从思维图钉跟随狼头标记，等待开启历练": "Trials · Following the wolf-head marker from the Mind Pin, waiting to start trial",
+    "重案回顾 · 本周次数已用完，跳过剩余周本": "Cold Case Review · Weekly reward limit reached, skipping remaining weekly domains",
+    "重案回顾 · 本周奖励次数已满，确认进入，仅挑战一场，不领奖": "Cold Case Review · Weekly rewards maxed, confirming entry for one challenge without claiming",
+    "重案回顾 · 沿用当前编队，开始战斗": "Cold Case Review · Using current team, starting battle",
+    "历练 · 等待传送和入口提示": "Trials · Waiting for teleport and entrance prompt",
+    "历练 · 疑似未开启简化模式，请在游戏战斗设置中开启": "Trials · Simplified Mode may be off, please enable it in game combat settings",
+    "历练 · 已向后台游戏窗口发送普攻长按": "Trials · Sent basic attack hold to background game window",
+    "重案回顾 · 靠近奖励点，打开后只选放弃奖励": "Cold Case Review · Approaching reward point, will only select Abandon Reward",
+    "重案回顾 · 已选放弃奖励，核对退出确认": "Cold Case Review · Selected Abandon Reward, checking exit confirmation",
+    "重案回顾 · 确认放弃奖励并退出当前历练": "Cold Case Review · Confirming Abandon Reward and exiting current trial",
+    "重案回顾 · 无奖励挑战完成，退出副本": "Cold Case Review · Reward-free challenge complete, exiting domain",
+    "培养目标 · 接手副本名称不明，仅计入总消耗，不抵扣指定材料缺口": "Training Goals · Resumed domain name unknown, counting toward total spend only",
+    "历练 · 仍在同一结算页，补点一次「再来一次」": "Trials · Still on the same results screen, retrying \"Again\" click once",
+    "历练 · 从已选副本地图返回，重新核对余额和战斗设置": "Trials · Returning from selected domain map to re-check stamina and combat settings",
+    "历练 · 从待办事项直接接手，沿用当前游戏战斗设置": "Trials · Taking over from To-Do list, keeping current game combat settings",
+    "历练 · 沿用游戏当前战斗设置，跳过核对和修改": "Trials · Keeping current game combat settings, skipping check and edits",
+    "本轮已核对派遣，跳过重复检查": "Dispatch already checked this run, skipping duplicate check",
+    "每日任务完成 · 3 秒后退出游戏、启动器和助手，F8 取消": "Daily tasks complete · Exiting game, launcher, and assistant in 3 seconds, press F8 to cancel",
+    "游戏窗口已关闭 · 正在清理游戏与官方启动器进程": "Game window closed · Cleaning up game and official launcher processes",
+    "日常暂停 · 请切回游戏窗口": "Daily paused · Please switch back to the game window",
+    "正在检查游戏进程和窗口": "Checking game process and window",
+    "未能保存加载样本，继续识别": "Could not save loading sample, continuing recognition",
+    "已确认更新 · 等待旧客户端退出": "Update confirmed · Waiting for old client to exit",
+    "游戏已启动 · 正在识别当前画面": "Game started · Identifying current screen",
+    "等待游戏窗口出现或还原": "Waiting for game window to appear or restore",
+    "等待游戏自行重启": "Waiting for game to restart on its own",
+    "游戏未启动 · 正在检查官方启动器": "Game not running · Checking official launcher",
+    "打开白银之城官方启动器": "Opening Silver Palace official launcher",
+    "等待官方启动器 · 若已打开，请核对所选服、窗口标题和运行权限": "Waiting for official launcher · If already open, check selected server, window title, and privileges",
+    "启动器获取配置异常（-25），已确认一次，等待重新连接": "Launcher config fetch error (-25), acknowledged once, waiting to reconnect",
+    "等待有效窗口画面": "Waiting for a valid window frame",
+    "存在其他游戏进程，仅接手已进入游戏的唯一窗口": "Other game processes detected, attaching only to the single in-game window",
+    "国际服 · 请手动完成登录和验证，随后自动继续": "Global server · Please complete login and verification manually; automation will resume automatically",
+    "已离开登录页 · 继续识别游戏": "Left login screen · Continuing game recognition",
+    "登录 · 已轻移隐藏鼠标，重新核对登录画面": "Login · Nudged hidden cursor, re-checking login screen",
+    "已离开小月卡页，已回到大世界": "Left monthly card page, returned to overworld",
+    "已关闭奖励提示，已回到大世界": "Closed reward prompt, returned to overworld",
+    "已确认大世界，继续日常": "Overworld confirmed, continuing daily tasks",
+    "小月卡 · 等待鼠标空闲后复核领取页": "Monthly Card · Waiting for mouse idle to re-check claim page",
+    "小月卡 · 已在后台补点一次，等待奖励提示或大世界": "Monthly Card · Retried click in background once, waiting for reward prompt or overworld",
+    "小月卡 · 窗口、画面或输入已变化，已取消补点": "Monthly Card · Window, frame, or input changed, retry click canceled",
+    "正在连接服务器 · 等待加载": "Connecting to server · Waiting for load",
+    "游戏正在加载": "Game is loading",
+    "游戏正在下载或校验资源": "Game is downloading or verifying resources",
+    "未勾选启动游戏 · 请手动进入游戏，正在持续识别": "Launch game unchecked · Please enter the game manually; continuing recognition",
+    "游戏入口 · 等待鼠标空闲后复核标题页": "Game Entry · Waiting for mouse idle to re-check title screen",
+    "已点击「一键登录」 · 等待进入游戏或账号验证": "Clicked \"One-Click Login\" · Waiting to enter game or account verification",
+    "已确认更新 · 等待游戏重启": "Update confirmed · Waiting for game restart",
+    "已点击奖励页「点击空白处继续」 · 等待大世界": "Clicked \"Tap blank area to continue\" on reward page · Waiting for overworld",
+    "已点击官方启动器 · 等待游戏窗口": "Clicked official launcher · Waiting for game window",
+    "关闭行令，返回大世界": "Closing Detective Pass, returning to overworld",
+    "已进入希尔伯特旅馆大厅": "Entered Hilbert Hotel lobby",
+    "打开待办事项": "Opening To-Do list",
+    "打开旅馆入口卡片": "Opening hotel entrance card",
+    "旅馆入口卡片仍在，复核后补点": "Hotel entrance card still visible, retrying click after check",
+    "已离开待办事项，等待传送到旅馆入口": "Left To-Do list, waiting to teleport to hotel entrance",
+    "未核对层级页，未操作": "Floor page not verified, no action taken",
+    "只打开住宿激励列表，未登记入住": "Only opened Lodging Incentives list, did not check in",
+    "未确认通关后住宿激励任务，停止": "Post-clear Lodging Incentive task not confirmed, stopping",
+    "两次确认住宿激励，仅按一次交互键查看": "Confirmed Lodging Incentive twice, pressing interact once to view",
+    "停止寻找，未领取": "Stopped searching, nothing claimed",
+    "单局验证 · 沿用已有阵容，住宿激励关闭，体力预算 0": "Single-run test · Using current team, Lodging Incentives off, stamina budget 0",
+    "页面长时间未变化，保留房间进度": "Screen unchanged for too long, preserving room progress",
+    "旅馆已停止，未自动结算": "Hotel stopped, no automatic settlement",
+    "开始旅馆导航，F8 取消": "Starting hotel navigation, press F8 to cancel",
+    "核对简化模式 · 请停在大世界、菜单或战斗设置页": "Checking Simplified Mode · Please stay on overworld, menu, or combat settings",
+    "已等待 5 秒，自动继续任务": "Waited 5 seconds, resuming task automatically",
+    "游戏已最小化 · 自动战斗已暂停": "Game minimized · Auto-combat paused",
+    "未找到游戏，请启动或还原白银之城，详情见「诊断」": "Game not found. Launch or restore Silver Palace; see Diagnostics for details",
+    "后台运行已关闭 · 切回游戏后继续": "Background mode is off · Switch back to the game to resume",
+    "正在载入中文识别模型…": "Loading Chinese OCR model…",
+    "画面暂停，等待新帧": "Frame paused, waiting for a new frame",
+    "等待新画面 · 若游戏已最小化，请还原窗口": "Waiting for a new frame · Restore the game window if minimized",
+    "请在大世界或战斗中采集角色头像": "Please capture character portraits in the overworld or combat",
+    "自动战斗已暂停 · 等待切回游戏": "Auto-combat paused · Waiting to switch back to the game",
+    "旅馆 · 中途接手，战斗中仅提醒简化模式状态": "Hotel · Resumed mid-run, only reminding about Simplified Mode status during combat",
+    "等待退出战斗后核对简化模式": "Waiting to exit combat before checking Simplified Mode",
+    "希尔伯特旅馆 · 普攻补按未发送，等待新战斗画面": "Hilbert Hotel · Basic attack retry not sent, waiting for a new combat frame",
+    "旅馆 · 钩索提示或输入状态变化，改为步行": "Hotel · Grapple prompt or input state changed, switching to walking",
+    "快速结算 · 未核实本单营收增长，未计入交付数": "Fast Settlement · Revenue increase not verified for this order, not counted",
+    "大世界 · 打开游戏菜单": "Overworld · Opening game menu",
+    "入口复核 · 不领奖，跳过并退出": "Entry Check · Not claiming rewards, skipping and exiting",
+    "入口复核 · 已退出上局结算": "Entry Check · Exited previous run results",
+    "入口复核 · 已确认 F 咖啡工坊，按 F 进入": "Entry Check · Confirmed F Coffee Workshop, pressing F to enter",
+    "入口复核 · 已打开咖啡工坊营业菜单": "Entry Check · Opened Coffee Workshop business menu",
+    "只制作 · 沿用当前营业模式": "Brew Only · Keeping current business mode",
+    "空闲行程不足 10 点或余额不清楚，跳过咖啡": "Idle Schedule below 10 or balance unclear, skipping coffee",
+    "入口复核 · 已进入咖啡制作": "Entry Check · Entered coffee brewing",
+    "快速结算 · 已核实 5 单，打开营业暂停菜单": "Fast Settlement · 5 orders verified, opening pause menu",
+    "制作复核 · 已确认订单进度，继续当前局": "Brew Check · Order progress confirmed, continuing current run",
+    "制作复核 · 选材料时已到结算，停止补点并核对结果": "Brew Check · Reached settlement while selecting ingredients, stopping retry clicks to check results",
+    "连续两局营业失败，保留结算页，未消耗空闲行程": "Two consecutive business failures, keeping results screen; no Idle Schedule spent",
+    "本局未扣费，重新核对菜单余额后再试一次": "No cost deducted this run, re-checking menu balance before trying once more",
+    "已退房并返回大世界": "Checked out and returned to overworld",
+    "宝箱挡住退房门，请手动退房": "Chest blocking checkout door, please check out manually",
+    "未能靠近退房门，请手动退房": "Could not approach checkout door, please check out manually",
+    "未找到退房门，请手动对准": "Checkout door not found, please align manually",
+    "退房门方向未改善，请手动靠近": "Direction to checkout door did not improve, please approach manually",
+    "未确认退房进度，请手动检查": "Checkout progress not confirmed, please inspect manually",
+    "恢复期间出现战斗，请手动核对进度": "Combat occurred during recovery, please check progress manually",
+    "退房期间检测到战斗，请手动检查": "Combat detected during checkout, please inspect manually",
+    "退房期间出现住宿激励页，未领取": "Lodging Incentive page appeared during checkout, nothing claimed",
+    "战斗失败，已停止，未结算。请手动选择是否重新挑战": "Combat failed; stopped without settling. Please choose whether to retry manually",
+    "未确认返回房间，已停止重复点击": "Return to room not confirmed, stopped repeated clicking",
+    "未核对领取费用，未领取": "Claim cost not verified, nothing claimed",
+    "检测到已打开的奖励页，请手动处理": "Detected an open reward page, please handle it manually",
+    "本局未核实指定掉落，请沿用游戏所选或从层级页启动": "Target drop not verified this run; keep in-game selection or start from the floor page",
+    "未能靠近宝箱，未消耗体力": "Could not approach chest, no stamina spent",
+    "未找到通关宝箱，请手动对准，未退房": "Clear chest not found, please align manually; did not check out",
+    "侧移受阻，请手动对准通关宝箱，未退房": "Strafe blocked, please align with the clear chest manually; did not check out",
+    "本层已恢复两次，仍未过门，请手动过门": "This floor recovered twice without passing the door, please pass manually",
+    "本层恢复后仍未找到门，请手动过门": "Still could not find door after floor recovery, please pass manually",
+    "每周报酬仍遮挡续订，请手动关闭": "Weekly reward still blocks renewal, please close manually",
+    "识别复核 · 等待采集恢复并核对连续画面": "Verification · Waiting for capture recovery and checking consecutive frames",
+    "关闭「红藤秘弈-内幕交换」教学提示，继续当前步骤": "Closed \"Crimson Vine - Insider Swap\" tutorial prompt, continuing current step",
+    "识别复核 · 回合画面已变化，取消旧点击并重新识别": "Verification · Round screen changed, canceling stale click and re-identifying",
+    "识别复核 · 回合开始，点击空白处继续": "Verification · Round start, clicking blank area to continue",
+    "识别复核 · 回合开始仍在原位，补点空白处一次": "Verification · Still on round start, retrying blank area click once",
+    "已选择跳过体力奖励": "Chose to skip stamina rewards",
+    "道具详情仍打开，复核后补点牌桌空白处": "Item details still open, retrying click on blank table area",
+    "印章复核 · 未提交，已核实原手牌，本回合跳过该印章继续出牌": "Seal Check · Not submitted, original hand verified, skipping seal this round",
+    "印章复核 · 已回到原牌桌，本回合跳过该印章，按当前手牌继续": "Seal Check · Returned to original table, skipping seal this round and continuing with current hand",
+    "印章复核 · 已核实目标牌，按当前手牌继续": "Seal Check · Target card verified, continuing with current hand",
+    "桌边服务 · 更换商品未确认，按当前商品继续": "Table Service · Shop refresh not confirmed, continuing with current items",
+    "桌边服务 · 商品或余额变化，跳过本轮剩余购买": "Table Service · Items or balance changed, skipping remaining purchases this round",
+    "桌边服务 · 商品与余额未变，补点下一回合一次": "Table Service · Items and balance unchanged, retrying Next Round click once",
+    "桌边服务 · 已进入下一回合": "Table Service · Entered next round",
+    "重新挑战 · 沿用本局难度": "Retrying · Keeping current difficulty",
+    "已识别上局结算 · 不重复领取，从下一局开始计数": "Recognized previous settlement · Skipping duplicate claim, counting from next run",
+    "正在加载红藤秘弈 · 等待牌局画面": "Loading Crimson Vine · Waiting for table screen",
+    "结算已返回选关，未操作体力奖励": "Settlement returned to stage select without claiming stamina rewards",
+    "角色页仍在原位 · 复核后补点挑战": "Character page still active · Retrying Challenge click after check",
+    "识别复核 · 末回合通过，选择左侧「结算」，等待奖励或选关": "Verification · Final round passed, selecting \"Settle\" on the left and waiting for rewards or stage select",
+    "选牌复核 · 选中状态变化，重新识别手牌后继续": "Card Check · Selection state changed, re-identifying hand before continuing",
+    "竞秘成功 · 查看奖励选项": "Match won · Viewing reward options",
+    "重案回顾 · 结算已返回大世界，重新选择副本并核对体力": "Cold Case Review · Settlement returned to overworld, re-selecting domain and checking stamina",
+    "暂无已核实的副本、房间或材料记录": "No verified domain, room, or material records yet",
+    "活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，按实际份数消耗 10 至 30 点空闲行程。": "When activity is below 100, energy spent is below 150, and the Idle Schedule task is incomplete, run one Peak Service session (10 to 30 Idle Schedule depending on servings).",
+    "仅在不领奖时生效，0 表示最多 99 局。": "Applies only when not claiming rewards. 0 means up to 99 runs."
   },
   "patterns": [
     [
@@ -1697,6 +1865,390 @@
     [
       "^导出失败：(.*)$",
       "Export failed: \\1"
+    ],
+    [
+      "^希尔伯特旅馆连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Hilbert Hotel paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^希尔伯特旅馆出错 · (.+) · (.+) 秒后自动继续$",
+      "Hilbert Hotel error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^咖啡工坊连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Coffee Workshop paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^咖啡工坊出错 · (.+) · (.+) 秒后自动继续$",
+      "Coffee Workshop error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^红藤秘弈连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Crimson Vine paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^红藤秘弈出错 · (.+) · (.+) 秒后自动继续$",
+      "Crimson Vine error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^日常连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Daily paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^日常出错 · (.+) · (.+) 秒后自动继续$",
+      "Daily error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^咖啡连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Coffee paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^咖啡出错 · (.+) · (.+) 秒后自动继续$",
+      "Coffee error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^红藤连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Vine paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^红藤出错 · (.+) · (.+) 秒后自动继续$",
+      "Vine error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^工坊连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Workshop paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^工坊出错 · (.+) · (.+) 秒后自动继续$",
+      "Workshop error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^旅馆连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Hotel paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^旅馆出错 · (.+) · (.+) 秒后自动继续$",
+      "Hotel error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^任务连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "Task paused after \\1 consecutive failed retries · \\2"
+    ],
+    [
+      "^任务出错 · (.+) · (.+) 秒后自动继续$",
+      "Task error · \\1 · continuing automatically in \\2s"
+    ],
+    [
+      "^(.+)连续重试 (\\d+) 次仍失败，已暂停 · (.+)$",
+      "\\1 paused after \\2 consecutive failed retries · \\3"
+    ],
+    [
+      "^(.+)出错 · (.+) · (.+) 秒后自动继续$",
+      "\\1 error · \\2 · continuing automatically in \\3s"
+    ],
+    [
+      "^已等待 (.+) 秒，自动继续事务$",
+      "Waited \\1s, resuming affairs automatically"
+    ],
+    [
+      "^历练 · (.+) · 分段靠近入口，等待 (.+)$",
+      "Trials · \\1 · Moving closer to entrance in steps, waiting for \\2"
+    ],
+    [
+      "^历练 · 已停止移动，复核 (.+)$",
+      "Trials · Stopped moving, checking \\1"
+    ],
+    [
+      "^历练 · (.+)（转向 (\\d+) 次，换位 (\\d+) 次），已停止移动，请在 10 秒内手动对准白色奖励点$",
+      "Trials · \\1 (\\2 turns, \\3 repositions), stopped moving; please aim at the white reward point within 10s"
+    ],
+    [
+      "^历练 · 已确认 (.+) 奖励交互，打开结算页$",
+      "Trials · Confirmed \\1 reward interaction, opening results screen"
+    ],
+    [
+      "^历练 · (.+)未发出，重新核对当前页面$",
+      "Trials · \\1 was not sent, re-checking current page"
+    ],
+    [
+      "^领取 (\\d+) 点活跃奖励$",
+      "Claiming \\1-pt activity reward"
+    ],
+    [
+      "^城中漫游 · 精力未满 150，峰值营业限一局，最多 (\\d+) 点空闲行程$",
+      "City Roaming · Energy below 150, Peak Service limited to one run (max \\1 Idle Schedule)"
+    ],
+    [
+      "^历练 · (.+) / (.+) · 预算 (\\d+) 点$",
+      "Trials · \\1 / \\2 · Budget \\3 pts"
+    ],
+    [
+      "^历练 · 当前 (\\d+) 点，本副本最多再消耗 (\\d+) 点$",
+      "Trials · Current \\1 pts, max remaining spend for this domain: \\2 pts"
+    ],
+    [
+      "^历练 · 已点击「(.+)」，等待核对副本详情或地图$",
+      "Trials · Clicked \"\\1\", waiting to check domain details or map"
+    ],
+    [
+      "^历练 · 已直接打开「(.+)」，核对难度和余额$",
+      "Trials · Opened \"\\1\" directly, checking difficulty and balance"
+    ],
+    [
+      "^历练 · 已核对(.+)，每份 (\\d+) 点，点击(.+)$",
+      "Trials · Verified \\1, \\2 pts per run, clicking \\3"
+    ],
+    [
+      "^历练 · 狼王的狩猎 · 距离 (.+) 米$",
+      "Trials · Wolf King Hunt · Distance \\1m"
+    ],
+    [
+      "^历练 · 距离 (.+) 米没有缩短，尝试右侧绕行 (\\d+)/3$",
+      "Trials · Distance \\1m did not decrease, trying right detour \\2/3"
+    ],
+    [
+      "^重案回顾 · 已核对本周可收取奖励次数 (\\d+)/3$",
+      "Cold Case Review · Verified remaining weekly rewards: \\1/3"
+    ],
+    [
+      "^进入 (.+) · (.+) · 现有 (\\d+) 点$",
+      "Entering \\1 · \\2 · Current \\3 pts"
+    ],
+    [
+      "^历练 · (.+) · 从(.+)切换到(.+)$",
+      "Trials · \\1 · Switching from \\2 to \\3"
+    ],
+    [
+      "^历练 · 仅传送到附近的思维图钉，请手动跑到「(.+)」入口解锁快速移动$",
+      "Trials · Teleported to nearby Mind Pin only; please run to \"\\1\" entrance manually to unlock fast travel"
+    ],
+    [
+      "^历练 · (\\d+) 倍 · 本次 (\\d+) 点 · 原有 (\\d+) 点$",
+      "Trials · \\1x · This run \\2 pts · Previous \\3 pts"
+    ],
+    [
+      "^培养目标 · 切换至(.+) · 本副本上限 (\\d+) 点 · 总预算剩余 (\\d+) 点$",
+      "Training Goals · Switching to \\1 · Domain cap \\2 pts · Total budget remaining \\3 pts"
+    ],
+    [
+      "^培养目标 · 已读取 (\\d+)/(\\d+) 种材料，未识别的目标跳过$",
+      "Training Goals · Read \\1/\\2 materials, skipping unrecognized targets"
+    ],
+    [
+      "^已进入大世界 · 等待登录奖励提示，剩余 (.+) 秒$",
+      "Entered overworld · Waiting for login reward prompt, \\1s remaining"
+    ],
+    [
+      "^小月卡 · (.+)已发送至「(.+)」(.*)，等待确认下一页$",
+      "Monthly Card · \\1 sent to \"\\2\"\\3, waiting to confirm next page"
+    ],
+    [
+      "^已核对 (.+) 希尔伯特旅馆，进入大厅$",
+      "Verified \\1 Hilbert Hotel, entering lobby"
+    ],
+    [
+      "^单局测试 PID (\\d+)，F8 停止$",
+      "Single-run test PID \\1, press F8 to stop"
+    ],
+    [
+      "^快速结算 · 已交付 (\\d+)/5 单，营业额 (.+) PT$",
+      "Fast Settlement · Delivered \\1/5 orders, revenue \\2 PT"
+    ],
+    [
+      "^制作复核 · 已确认(.+)$",
+      "Brew Check · Confirmed \\1"
+    ],
+    [
+      "^入口复核 · 「(.+)」等待输入空闲，同时复核当前画面$",
+      "Entry Check · \"\\1\" waiting for input idle while re-checking screen"
+    ],
+    [
+      "^入口复核 · (.+) · (.+) \\((\\d+), (\\d+)\\) · 720p$",
+      "Entry Check · \\1 · \\2 (\\3, \\4) · 720p"
+    ],
+    [
+      "^入口复核 · (.+) · (.+)，等待制作画面$",
+      "Entry Check · \\1 · \\2, waiting for brew screen"
+    ],
+    [
+      "^入口复核 · 「(.+)」仅检查下一页，不再点击$",
+      "Entry Check · \"\\1\" checking next page only, no further click"
+    ],
+    [
+      "^咖啡工坊 · (.+)$",
+      "Coffee Workshop · \\1"
+    ],
+    [
+      "^入口复核 · 已通过「(.+)」$",
+      "Entry Check · Passed \"\\1\""
+    ],
+    [
+      "^入口复核 · 走近柜台，第 (\\d+) 步 · 标记 (.+)$",
+      "Entry Check · Approaching counter, step \\1 · marker \\2"
+    ],
+    [
+      "^制作复核 · (.+) · 首次点击$",
+      "Brew Check · \\1 · first click"
+    ],
+    [
+      "^制作复核 · (.+)仍在原位，补点一次$",
+      "Brew Check · \\1 still in place, retrying click once"
+    ],
+    [
+      "^剩余 (\\d+) 点，保留 (\\d+) 点后不足预计消耗 (\\d+) 点，停止制作$",
+      "\\1 pts remaining; after reserving \\2 pts, not enough for estimated cost of \\3 pts, stopping brewing"
+    ],
+    [
+      "^领取 (\\d+) 份 · 消耗 (\\d+) 空闲行程$",
+      "Claimed \\1x · spent \\2 Idle Schedule"
+    ],
+    [
+      "^已核对 (.+) 银币 · 空闲行程剩余 (\\d+)$",
+      "Verified \\1 Silver Coins · \\2 Idle Schedule remaining"
+    ],
+    [
+      "^快速结算 · 已复核「(.+)」$",
+      "Fast Settlement · Verified \"\\1\""
+    ],
+    [
+      "^制作复核 · (.+)，暂停点击，等待选中、换单或结算$",
+      "Brew Check · \\1, pausing clicks while waiting for selection, order swap, or settlement"
+    ],
+    [
+      "^制作复核 · 第 (\\d+) 局营业失败，未领取奖励$",
+      "Brew Check · Run \\1 failed, no reward claimed"
+    ],
+    [
+      "^第 (\\d+)/(\\d+) 局 · 不领取奖励$",
+      "Run \\1/\\2 · Not claiming rewards"
+    ],
+    [
+      "^第 (\\d+) 局 · 已消耗 (\\d+) 点 · 空闲行程不足 5 点时停止$",
+      "Run \\1 · Spent \\2 pts · Stopping when Idle Schedule drops below 5 pts"
+    ],
+    [
+      "^第 (\\d+) 局 · 剩余体力预算 (\\d+) 点$",
+      "Run \\1 · Remaining stamina budget: \\2 pts"
+    ],
+    [
+      "^第 (\\d+) 局 · (.+)$",
+      "Run \\1 · \\2"
+    ],
+    [
+      "^已靠近红藤秘弈牌桌 · 按 (.+) 进入$",
+      "Near Crimson Vine table · Press \\1 to enter"
+    ],
+    [
+      "^正在走向牌桌 · 第 (\\d+) 步$",
+      "Walking to table · Step \\1"
+    ],
+    [
+      "^沿用游戏当前选中关卡 · 角色 (\\d+) · 第 (\\d+)/8 关$",
+      "Using current in-game stage · Character \\1 · Stage \\2/8"
+    ],
+    [
+      "^空闲行程可用 (\\d+) 点 · 领取倍数从 (\\d+) 调至 (\\d+)$",
+      "Idle Schedule available: \\1 pts · Adjusted claim multiplier from \\2 to \\3"
+    ],
+    [
+      "^核对完成 · (\\d+) 份 · 消耗 (\\d+) 点 · (.+) 银币$",
+      "Verification complete · \\1x · \\2 pts spent · \\3 Silver Coins"
+    ],
+    [
+      "^已核对到账 · 累计消耗 (\\d+) 点 · 剩余 (\\d+) 点$",
+      "Receipt verified · Total spent \\1 pts · Remaining \\2 pts"
+    ],
+    [
+      "^选牌复核 · 第 (\\d+) 张未(.+)，手牌和选中位置未变，准备补点 (\\d+)/2$",
+      "Card Check · Card \\1 not \\2, hand and selection unchanged, retrying click \\3/2"
+    ],
+    [
+      "^印章复核 · (.+)，正在核对能否安全返回牌桌$",
+      "Seal Check · \\1, checking if safe to return to table"
+    ],
+    [
+      "^桌边服务 · 候选 (.+) · 知情者计数 (.+)$",
+      "Table Service · Candidates \\1 · Insider count \\2"
+    ],
+    [
+      "^桌边服务 · 找核心刷新商品 · 秘密线索 (\\d+)$",
+      "Table Service · Refreshing shop for core item · Secret Clues \\1"
+    ],
+    [
+      "^桌边服务 · 已更换商品 · 秘密线索 (\\d+) → (\\d+)$",
+      "Table Service · Shop refreshed · Secret Clues \\1 → \\2"
+    ],
+    [
+      "^桌边服务 · 购买(.+) · 秘密线索 (\\d+) → (\\d+)$",
+      "Table Service · Buying \\1 · Secret Clues \\2 → \\3"
+    ],
+    [
+      "^桌边服务 · (.+)未确认，余额(.+)，不补点，跳过本轮剩余购买$",
+      "Table Service · \\1 unconfirmed, balance \\2, skipping remaining purchases without retrying"
+    ],
+    [
+      "^桌边服务 · (.+)所在商品位已空，余额未核实，跳过本轮剩余购买$",
+      "Table Service · Slot for \\1 is empty, balance unverified, skipping remaining purchases"
+    ],
+    [
+      "^桌边服务 · 已核实(.+)扣款，剩余 (\\d+) 条秘密线索$",
+      "Table Service · Verified charge for \\1, \\2 Secret Clues remaining"
+    ],
+    [
+      "^桌边服务 · 更换商品 · 秘密线索 (\\d+)$",
+      "Table Service · Refreshing shop · Secret Clues \\1"
+    ],
+    [
+      "^已选 (\\d+) 张 · 取消选择后重新计算$",
+      "\\1 cards selected · Deselecting to recalculate"
+    ],
+    [
+      "^印章复核 · 第 (\\d+) 回合，准备使用(.+)，目标 (.+)$",
+      "Seal Check · Round \\1, preparing to use \\2 on \\3"
+    ],
+    [
+      "^关闭(.+) · 返回角色选择$",
+      "Closing \\1 · Returning to character select"
+    ],
+    [
+      "^中途接手 · (.+) · 当前局计入本次计划$",
+      "Resumed mid-run · \\1 · Counting current run toward plan"
+    ],
+    [
+      "^开局 (\\d+)/(\\d+) · 已通关 (\\d+) 次$",
+      "Started \\1/\\2 · Cleared \\3 times"
+    ],
+    [
+      "^竞秘失败(.*) · 核对可领份数$",
+      "Match failed\\1 · Checking claimable count"
+    ],
+    [
+      "^竞秘失败(.*) · 本局计入开局次数$",
+      "Match failed\\1 · Counting this run toward start limit"
+    ],
+    [
+      "^识别复核 · (.+) · 重新识别当前画面后继续$",
+      "Verification · \\1 · Re-identifying current screen to continue"
+    ],
+    [
+      "^固定副本 · (.+) · 已用 (\\d+) 点$",
+      "Fixed Domain · \\1 · Spent \\2 pts"
+    ],
+    [
+      "^培养目标 · (.+) · (.+) · 剩余缺口 (\\d+) · 本副本已领 (\\d+) 份$",
+      "Training Goals · \\1 · \\2 · Remaining gap \\3 · Claimed \\4x in this domain"
+    ],
+    [
+      "^历练 · 预算剩余 (\\d+) 点，选择「再来一次」$",
+      "Trials · Budget remaining: \\1 pts, selecting \"Again\""
+    ],
+    [
+      "^活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，按实际份数消耗 10 至 (\\d+) 点空闲行程。$",
+      "When activity is below 100, energy spent is below 150, and the Idle Schedule task is incomplete, run one Peak Service session (10 to \\1 Idle Schedule depending on servings)."
+    ],
+    [
+      "^仅在不领奖时生效，0 表示最多 (\\d+) 局。$",
+      "Applies only when not claiming rewards. 0 means up to \\1 runs."
     ]
   ]
 }
