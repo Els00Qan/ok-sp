@@ -6,9 +6,11 @@ import uuid
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer
+from shiboken6 import isValid as _qt_is_valid
 
 import child_desktop
 import child_link as link
+import i18n
 
 
 class Control(QObject):
@@ -24,20 +26,40 @@ class Control(QObject):
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.launched.connect(self.on_launch)
+        self._last_status_text=''
+        self._last_status_task=''
+        self._last_queue_text=''
+        i18n.on_change(self._retranslate)
 
     @property
     def active(self):return bool(self.run)
 
-    def status(self,text,log=True):
-        msg='子会话 · '+text
+    def _display_status(self,text,task=None):
         p=self.p
-        if log:p.note(msg)
-        p.status.setText(msg)
-        p.summary.setText(msg)
-        p.task_state.setText(msg)
-        if self.task=='daily':p.daily_status.setText(msg)
-        if self.task in ('vine','advice'):p.vine_status.setText(msg)
-        if self.task=='hotel':p.hotel_status.setText(msg)
+        msg=i18n.t('子会话 · ')+i18n.translate_event(text)
+        active_task=self.task if task is None else task
+        if _qt_is_valid(p.status):p.status.setText(msg)
+        if _qt_is_valid(p.summary):p.summary.setText(msg)
+        if _qt_is_valid(p.task_state):p.task_state.setText(msg)
+        if active_task=='daily' and _qt_is_valid(p.daily_status):p.daily_status.setText(msg)
+        if active_task in ('vine','advice') and _qt_is_valid(p.vine_status):p.vine_status.setText(msg)
+        if active_task=='hotel' and _qt_is_valid(p.hotel_status):p.hotel_status.setText(msg)
+
+    def _retranslate(self):
+        if not _qt_is_valid(self) or not self.active:return
+        if self._last_status_text:
+            self._display_status(self._last_status_text,self._last_status_task)
+        pill=getattr(self.p,'queue_pill',None)
+        if pill is not None and _qt_is_valid(pill) and self._last_queue_text:
+            pill.setText(i18n.translate_event(self._last_queue_text))
+
+    def status(self,text,log=True):
+        raw='子会话 · '+text
+        p=self.p
+        if log:p.note(raw)
+        self._last_status_text=text
+        self._last_status_task=self.task
+        self._display_status(text,self.task)
 
     def start(self,task):
         p=self.p
@@ -152,12 +174,14 @@ class Control(QObject):
                     self.p.note('子会话 · '+text)
                     if data.get('cafe'):
                         box=self.p.cafe_log
-                        box.insertItem(0,time.strftime('%H:%M:%S')+'    '+text)
+                        box.insertItem(0,time.strftime('%H:%M:%S')+'    '+i18n.translate_event(text))
                         if box.count()>80:box.takeItem(80)
                 if 'status' in data:
                     self.status(str(data['status']),False)
+                    raw_queue=str(data.get('queue','') or '')
+                    self._last_queue_text=raw_queue
                     pill=self.p.queue_pill
-                    pill.setText(data.get('queue',''))
+                    pill.setText(i18n.translate_event(raw_queue))
                     pill.setVisible(bool(pill.text()))
         except (ValueError,TypeError,RuntimeError):
             logging.exception('子会话通信异常')
