@@ -12,6 +12,8 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QLineEdit
 
 from qfluentwidgets import ComboBox, FluentIcon as Icon
+from shiboken6 import isValid as _qt_is_valid
+import i18n
 from panel_kit import Button, RunIcon, caption, label, layout, scroll, surface
 
 import win32api
@@ -354,10 +356,30 @@ class Patrol(QObject):
         self._landmarks=None
         self._routes={}
         self._input=None
+        self._status_raw='等待操作'
         self.page=self._build()
-        self.noted.connect(self.status.setText)
+        self.noted.connect(self._set_status)
         self.updated.connect(self._refresh)
+        self._i18n_cb=self._retranslate
+        i18n.on_change(self._i18n_cb)
         self._reload_routes()
+
+    def _set_status(self,text):
+        self._status_raw=text
+        if _qt_is_valid(self.status):
+            self.status.setText(i18n.translate_event(text))
+
+    def _retranslate(self):
+        if not _qt_is_valid(self.page):return
+        self.status.setText(i18n.translate_event(self._status_raw))
+        for idx in range(self.route_combo.count()):
+            data=self.route_combo.itemData(idx)
+            if not data:
+                self.route_combo.setItemText(idx,i18n.t('暂无已保存路线'))
+            elif data in self._routes:
+                seconds=self._routes[data]['duration_ms']/1000
+                self.route_combo.setItemText(idx,i18n.translate_event(f'{data}  ·  {seconds:.1f} 秒'))
+        self._segments()
 
     @property
     def active(self):
@@ -391,9 +413,9 @@ class Patrol(QObject):
         row=layout(None,horizontal=True,gap=10)
         box.addLayout(row)
         self.name_edit=QLineEdit()
-        self.name_edit.setPlaceholderText('路线名称（必填）')
+        i18n.bind_attr(self.name_edit,'setPlaceholderText','路线名称（必填）')
         self.name_edit.setMaxLength(32)
-        self.name_edit.setFixedWidth(230)
+        self.name_edit.setMinimumWidth(230)
         self.name_edit.returnPressed.connect(self.save_recorded)
         row.addWidget(self.name_edit)
         self.record_button=Button('go','开始录制',Icon.CAMERA,self.start_record,36)
@@ -411,18 +433,18 @@ class Patrol(QObject):
         row=layout(None,horizontal=True,gap=10)
         box.addLayout(row)
         self.route_combo=ComboBox()
-        self.route_combo.setFixedWidth(260)
+        self.route_combo.setMinimumWidth(260)
         self.route_combo.currentIndexChanged.connect(self._segments)
         row.addWidget(self.route_combo)
         self.segment_combo=ComboBox()
-        self.segment_combo.setFixedWidth(195)
+        self.segment_combo.setMinimumWidth(195)
         row.addWidget(self.segment_combo)
         self.play_button=Button('go','回放路线',RunIcon.PLAY,self.start_playback,36)
         row.addWidget(self.play_button)
         row.addStretch()
         body.addWidget(playback)
 
-        self.status=label('等待操作',13,True,wrap=True)
+        self.status=label(i18n.t(self._status_raw),13,True,wrap=True,tr=False)
         body.addWidget(self.status)
         return area
 
@@ -440,11 +462,11 @@ class Patrol(QObject):
         self.route_combo.clear()
         names=list(self._routes)
         if not names:
-            self.route_combo.addItem('暂无已保存路线',userData='')
+            self.route_combo.addItem(i18n.t('暂无已保存路线'),userData='')
         else:
             for name in names:
                 seconds=self._routes[name]['duration_ms']/1000
-                self.route_combo.addItem(f'{name}  ·  {seconds:.1f} 秒',userData=name)
+                self.route_combo.addItem(i18n.translate_event(f'{name}  ·  {seconds:.1f} 秒'),userData=name)
             index=self.route_combo.findData(current) if current in self._routes else 0
             self.route_combo.setCurrentIndex(max(0,index))
         self.route_combo.blockSignals(False)
@@ -456,9 +478,9 @@ class Patrol(QObject):
         self.segment_combo.clear()
         for i,point in enumerate(route.get('landmarks',())):
             if point['ms']<route['duration_ms']:
-                self.segment_combo.addItem(f'第 {i+1} 段 · {point["ms"]/1000:.1f} 秒',userData=i)
+                self.segment_combo.addItem(i18n.translate_event(f'第 {i+1} 段 · {point["ms"]/1000:.1f} 秒'),userData=i)
         if not self.segment_combo.count():
-            self.segment_combo.addItem('从头回放 · 无定位',userData=0)
+            self.segment_combo.addItem(i18n.t('从头回放 · 无定位'),userData=0)
         self.segment_combo.setCurrentIndex(0)
 
     def _refresh(self):

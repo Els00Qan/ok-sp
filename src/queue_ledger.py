@@ -111,7 +111,8 @@ class Accounts:
                 self.journal.blocked=True
                 raise
 
-    def report(self,titles):
+    def report(self,titles,*,translate=None):
+        tr=translate or (lambda s:s)
         with self.lock:
             totals={k:0 for k in RESOURCES}
             rows=[]
@@ -120,14 +121,18 @@ class Accounts:
                 for resource,cap in row['caps'].items():
                     n=row['spent'].get(resource,0)
                     totals[resource]+=n
-                    costs.append(f'{RESOURCES[resource]} {n}/{cap}')
+                    costs.append(f'{tr(RESOURCES[resource])} {n}/{cap}')
                 step=row['steps'][-1] if row['steps'] else ''
-                rows.append(' · '.join(filter(None,[titles[key],*costs,STAGES.get(step,step)])))
+                step_label=STAGES.get(step,step)
+                rows.append(' · '.join(filter(None,[titles[key],*costs,tr(step_label) if step_label else ''])))
             if not rows:return ''
-            rows.insert(0,'本轮已核实   '+'   '.join(f'{RESOURCES[k]} {n}' for k,n in totals.items()))
+            rows.insert(0,tr('本轮已核实')+'   '+'   '.join(f'{tr(RESOURCES[k])} {n}' for k,n in totals.items()))
             if self.pending:
                 k,res,n=self.pending
-                rows.append(f'待核对 · {titles[k]} · {RESOURCES[res]} {n}，未计入已核实消耗')
+                if translate:
+                    rows.append(f"{tr('待核对')} · {titles[k]} · {tr(RESOURCES[res])} {n} · {tr('未计入已核实消耗')}")
+                else:
+                    rows.append(f'待核对 · {titles[k]} · {RESOURCES[res]} {n}，未计入已核实消耗')
             return '\n'.join(rows)
 
 

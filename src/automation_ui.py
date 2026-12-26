@@ -6,7 +6,9 @@ import time
 from PySide6.QtCore import QDateTime, Qt
 from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLineEdit, QMessageBox
 from qfluentwidgets import CheckBox, ComboBox, FluentIcon as Icon
+from shiboken6 import isValid as _qt_is_valid
 
+import i18n
 from game_mute import GameMute
 from key_bindings import KeyBindings
 from panel_kit import Button, caption, label, layout, scroll, surface, toggle
@@ -52,7 +54,8 @@ def row(parent,*widgets):
 
 
 def week_label(days,anchor):
-    return '、'.join('周'+'一二三四五六日'[d] for d in (days or (anchor.weekday(),)))
+    sep = i18n.t('、')
+    return sep.join(i18n.t('周'+'一二三四五六日'[d]) for d in (days or (anchor.weekday(),)))
 
 
 class Audio:
@@ -62,6 +65,7 @@ class Audio:
         self.observer=SoundObserver(folder=folder)
         self.thread=None
         self.error=''
+        self._details_raw=''
         self.stop=threading.Event()
         self.silent=toggle(False,'后台静音')
         box=card(body,'后台静音','自动保存当前会话的选择。只静音后台游戏，切回游戏或退出助手时恢复原有声音状态。')
@@ -69,11 +73,17 @@ class Audio:
         box=card(body,'声音与战斗提示','仅在本会话的 runtime/automation/combat_audio.json 保存化解、闪避和对照样本的频谱特征与统计，不保存录音、不按键。关闭静音后再观察。')
         self.observe=toggle(False,'观察声音')
         row(box,self.observe,label('观察化解和闪避提示'),Button('secondary','清空声音样本',None,self.clear_samples))
-        self.details=label('',14,wrap=True)
+        self.details=label('',14,wrap=True,tr=False)
         box.addWidget(self.details)
+        self._i18n_cb=self._retranslate
+        i18n.on_change(self._i18n_cb)
+
+    def _retranslate(self):
+        if not _qt_is_valid(self.details):return
+        self.details.setText(i18n.translate_event(self._details_raw))
 
     def clear_samples(self):
-        if QMessageBox.question(self.page,'清空声音样本','删除本会话的声音特征和统计？',
+        if QMessageBox.question(self.page,i18n.t('清空声音样本'),i18n.t('删除本会话的声音特征和统计？'),
                                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
             self.observe.setChecked(False)
             self.observer.clear_samples()
@@ -106,7 +116,8 @@ class Audio:
             self.thread=threading.Thread(target=self.capture,args=(pid,),daemon=True)
             self.thread.start()
         hint='请先关闭后台静音' if self.observe.isChecked() and not wanted else '等待游戏窗口' if wanted and not pid else self.error
-        self.details.setText(hint or self.observer.summary())
+        self._details_raw=hint or self.observer.summary()
+        self.details.setText(i18n.translate_event(self._details_raw))
 
     def close(self):
         self.stop.set()
@@ -117,6 +128,7 @@ class Audio:
 class Suite:
     def __init__(self,p):
         self.name = '已保存的任务队列'
+        self._last_msg=''
         self.command_result=None
         self.stop_reason=''
         self.p=p
@@ -179,6 +191,12 @@ class Suite:
             p.content.addWidget(area)
         links=[(key,title,icon) for key,title,icon,_ in entries]
         self.links=[('自动化',links[:-3]),('开发',links[-3:])]
+        self._i18n_cb=self._retranslate
+        i18n.on_change(self._i18n_cb)
+
+    def _retranslate(self):
+        if not _qt_is_valid(self.saved):return
+        self.show_plan(self._last_msg)
 
     @property
     def temporary_plan(self):
@@ -206,9 +224,11 @@ class Suite:
         self.editor=surface('clear')
         fields=layout(self.editor,gap=12)
         self.order=ComboBox()
-        for key in j.order:self.order.addItem(TASKS[key],userData=key)
+        for key in j.order:self.order.addItem(i18n.t(TASKS[key]),userData=key)
+        i18n.bind_combo_map(self.order,TASKS)
         self.choice=ComboBox()
-        for key,title in TASKS.items():self.choice.addItem(title,userData=key)
+        for key,title in TASKS.items():self.choice.addItem(i18n.t(title),userData=key)
+        i18n.bind_combo(self.choice,[(title,key) for key,title in TASKS.items()])
         def btn(text,fn):return Button('go' if fn==self.start else 'secondary',text,None,fn)
         row(box,self.choice,btn('加入队列',lambda:self.change('add')),btn('优先执行待办项',self.prioritize))
         self.insert_button=btn('仅本轮插入',self.insert_next)
@@ -216,7 +236,8 @@ class Suite:
         box.addWidget(self.editor)
         row(fields,self.order,btn('上移',lambda:self.change(-1)),btn('下移',lambda:self.change(1)),btn('移除',lambda:self.change('remove')))
         self.mode=ComboBox()
-        self.mode.addItems(list(MODES))
+        for m in MODES:self.mode.addItem(i18n.t(m),userData=m)
+        i18n.bind_combo(self.mode,[(m,m) for m in MODES])
         self.mode.setCurrentIndex(MODES.index(j.mode))
         self.when=QDateTimeEdit(QDateTime(j.anchor))
         self.when.setProperty('automation',True)
@@ -230,13 +251,14 @@ class Suite:
         self.days=[]
         for d,title in enumerate('一二三四五六日'):
             button=CheckBox('周'+title)
+            i18n.bind_attr(button,'setText','周'+title)
             button.setChecked(d in j.weekdays)
             self.days.append(button)
             daybar.addWidget(button)
         daybar.addStretch()
         fields.addWidget(self.weekly_days)
         self.weekly_days.setVisible(j.mode=='每周')
-        self.mode.currentTextChanged.connect(lambda mode:self.weekly_days.setVisible(mode=='每周'))
+        self.mode.currentIndexChanged.connect(lambda *_:self.weekly_days.setVisible(self.mode.currentData()=='每周'))
         self.rotate_at_time=toggle(bool(j.timed_rotation),'定时轮换账号')
         self.rotate_at_time.setEnabled(self.server.rotation_allowed)
         rotation_hint='到点执行「子会话」中的账号轮换，需要游戏已启动' if self.server.rotation_allowed else '国际服或绑定 UID 时不自动轮换账号'
@@ -251,16 +273,16 @@ class Suite:
         row(fields,btn('保存计划',self.save))
         fields.addWidget(caption('连续执行旅馆时请指定关卡并开启自动开战、自动过门和通关返回。红藤需开启自动进入牌桌。'))
         box=card(body,'资源与账单','历练与旅馆共用精力，咖啡和红藤共用空闲行程。各项上限按顺序执行，实际领取以游戏剩余余额为准。')
-        self.preview_cost=label('',14,wrap=True)
-        self.receipts=label('',14,wrap=True)
+        self.preview_cost=label('',14,wrap=True,tr=False)
+        self.receipts=label('',14,wrap=True,tr=False)
         box.addWidget(self.preview_cost)
         box.addWidget(self.receipts)
         self.charged=btn('已核实扣除',lambda:self.reconcile(True))
         self.uncharged=btn('已核实未扣除',lambda:self.reconcile(False))
         row(box,self.charged,self.uncharged)
         box=card(body,'运行与恢复','F8 停止并保留队列。中断后先核对账单，继续时默认不消费。完成的任务和已记录的局数不会重跑。')
-        self.saved=label('',14,wrap=True)
-        self.state=label('',14,wrap=True)
+        self.saved=label('',14,wrap=True,tr=False)
+        self.state=label('',14,wrap=True,tr=False)
         box.addWidget(self.saved)
         box.addWidget(self.state)
         row(box,btn('运行已保存队列',self.start),btn('本项结束后暂停',self.pause),btn('继续队列',self.resume))
@@ -275,51 +297,56 @@ class Suite:
         index=combo.currentIndex()
         if action=='add':
             key=self.choice.currentData()
-            if combo.findData(key)<0:combo.addItem(TASKS[key],userData=key)
+            if combo.findData(key)<0:combo.addItem(i18n.t(TASKS[key]),userData=key)
             combo.setCurrentIndex(combo.findData(key))
         elif action=='remove':
             if combo.count()>1:combo.removeItem(index)
         elif 0<=index+action<combo.count():
             key=combo.currentData()
             combo.removeItem(index)
-            combo.insertItem(index+action,TASKS[key],userData=key)
+            combo.insertItem(index+action,i18n.t(TASKS[key]),userData=key)
             combo.setCurrentIndex(index+action)
 
     def show_plan(self,msg=''):
+        self._last_msg=msg
         j=self.j
         if not self.running:self.plans.finish_timed()
-        def names(keys):return ' → '.join(TASKS[key] for key in keys)
+        def names(keys):return ' → '.join(i18n.t(TASKS[key]) for key in keys)
         # pending keeps the active task until its result is recorded.
         waiting=[k for k in j.pending if k!=j.active] if self.running else []
         self.p.queue_pill.setVisible(bool(waiting))
         if waiting:
-            self.p.queue_pill.setText(f'排队 {len(waiting)}')
-            self.p.queue_pill.setToolTip('本轮待执行 · '+names(waiting))
-        self.saved.setText('已保存 · '+names(j.order)+' · '+j.mode+(' · 允许按设置消费' if j.paid else ' · 不消费'))
+            self.p.queue_pill.setText(i18n.t('排队 {count}',count=len(waiting)))
+            self.p.queue_pill.setToolTip(i18n.t('本轮待执行 · ')+names(waiting))
+        saved_text=i18n.t('已保存 · ')+names(j.order)+' · '+i18n.t(j.mode)+i18n.t(' · 允许按设置消费' if j.paid else ' · 不消费')
         if j.mode=='每周':
-            self.saved.setText(self.saved.text()+' · '+week_label(j.weekdays,j.anchor))
-        if j.timed_rotation:self.saved.setText(self.saved.text()+f' · 定时轮换 {len(j.timed_rotation)} 个账号')
+            saved_text+=' · '+week_label(j.weekdays,j.anchor)
+        if j.timed_rotation:saved_text+=' · '+i18n.t('定时轮换 {count} 个账号',count=len(j.timed_rotation))
         if j.rotation and not j.blocked:
-            self.saved.setText('账号方案 · '+names(j.run_order)+(' · 本次允许按方案消费' if self.running and self.spending else ' · 不消费'))
-        self.saved.setText(self.saved.text()+f' · {j.cycles.options["repeat"]} 轮')
+            saved_text=i18n.t('账号方案 · ')+names(j.run_order)+i18n.t(' · 本次允许按方案消费' if self.running and self.spending else ' · 不消费')
+        saved_text+=' · '+i18n.t('{count} 轮',count=j.cycles.options["repeat"])
+        self.saved.setText(saved_text)
         self.plans.refresh()
-        if j.blocked:msg='计划记录异常，已停用。请核对 runtime/automation/queue.json'
+        state_msg=i18n.translate_event(msg) if msg else ''
+        if j.blocked:state_msg=i18n.t('计划记录异常，已停用。请核对 runtime/automation/queue.json')
         elif j.pending:
             status='执行中' if self.running else '待核对' if j.active else '已暂停'
             if self.running and self.awaiting:
                 status='核对账号与任务页面' if j.rotation else '等待大世界'
-            msg+=f'\n第 {j.cycles.index}/{j.cycles.count} 轮 · '+status+' · '+' → '.join(TASKS[k]+('（本轮不消费）' if k in j.extra else '') for k in j.pending)
+            pending_names=' → '.join(i18n.t(TASKS[k])+(i18n.t('（本轮不消费）') if k in j.extra else '') for k in j.pending)
+            round_prefix=i18n.t('第 {index}/{count} 轮',index=j.cycles.index,count=j.cycles.count)
+            state_msg+=f'\n{round_prefix} · {i18n.t(status)} · {pending_names}'
         if self.running and not self.spending and not (self.cli and self.cli.budget):
-            msg+=' · 本轮不消费'
+            state_msg+=i18n.t(' · 本轮不消费')
         if hasattr(self,'rotation_ui'):
             ui=self.rotation_ui
             if j.rotation and not j.blocked:
-                msg=ui.head()+' · '+msg.strip()
-                ui.state.setText(msg)
+                state_msg=i18n.translate_event(ui.head())+' · '+state_msg.strip()
+                ui.set_state_text(state_msg,raw=False)
             if self.temporary_plan and not self.running:
-                if not j.rotation or j.blocked:ui.state.setText(msg)
+                if not j.rotation or j.blocked:ui.set_state_text(state_msg,raw=False)
                 ui.restore()
-        self.state.setText(msg.strip() or '等待启动')
+        self.state.setText(state_msg.strip() or i18n.t('等待启动'))
         self.editor.setEnabled(not (j.pending or j.blocked or self.running))
         self.choice.setEnabled(not j.blocked)
         self.insert_button.setEnabled(bool(j.pending and not j.blocked and not j.rotation and not self.cli and not self.awaiting))
@@ -358,12 +385,12 @@ class Suite:
     def save(self):
         if self.j.pending or self.running:return
         anchor=self.when.dateTime().toPython().replace(second=0,microsecond=0,tzinfo=None)
-        days=tuple(d for d,b in enumerate(self.days) if b.isChecked()) if self.mode.currentText()=='每周' else ()
+        mode=self.mode.currentData()
+        days=tuple(d for d,b in enumerate(self.days) if b.isChecked()) if mode=='每周' else ()
         rotation=None
-        if self.rotate_at_time.isChecked() and self.mode.currentText()!=MODES[0]:
+        if self.rotate_at_time.isChecked() and mode!=MODES[0]:
             try:
-                mode=self.mode.currentText()
-                rotation=self.rotation_ui.schedule_snapshot(week_label(days,anchor) if mode=='每周' else mode,anchor,
+                rotation=self.rotation_ui.schedule_snapshot(week_label(days,anchor) if mode=='每周' else i18n.t(mode),anchor,
                     self.paid.isChecked(),self.skip_coffee.isChecked())
             except (ValueError,OSError,KeyError,TypeError,RecursionError) as exc:
                 self.show_plan('未保存定时轮换 · '+str(exc))
@@ -372,7 +399,7 @@ class Suite:
         else:self.rotate_at_time.setChecked(False)
         self.j.timed_rotation=rotation
         self.j.order=[self.order.itemData(i) for i in range(self.order.count())]
-        self.j.mode=self.mode.currentText()
+        self.j.mode=mode
         self.j.anchor=anchor
         self.j.weekdays=days
         self.j.paid=self.paid.isChecked()
@@ -406,10 +433,11 @@ class Suite:
         for key in (j.run_order if not j.blocked else j.order):
             caps=self.budgets.get(key,{}) if self.account_mode else self.caps(key,j.paid and not j.rotation)
             for k,n in caps.items():totals[k]+=n
-        self.preview_cost.setText('各任务上限合计（非当前余额）   '+'   '.join(f'{RESOURCES[k]} {n}' for k,n in totals.items()))
+        self.preview_cost.setText(i18n.t('各任务上限合计（非当前余额）')+'   '+'   '.join(f'{i18n.t(RESOURCES[k])} {n}' for k,n in totals.items()))
         previous={r:sum(d.get(r,0) for d in j.cycles.used.values()) for r in RESOURCES}
-        carry='前面各轮已消费   '+'   '.join(f'{RESOURCES[r]} {n}' for r,n in previous.items())+'\n' if any(previous.values()) else ''
-        self.receipts.setText(carry+j.accounts.report(TASKS))
+        carry=i18n.t('前面各轮已消费')+'   '+'   '.join(f'{i18n.t(RESOURCES[r])} {n}' for r,n in previous.items())+'\n' if any(previous.values()) else ''
+        titles={k:i18n.t(v) for k,v in TASKS.items()}
+        self.receipts.setText(carry+j.accounts.report(titles,translate=i18n.t))
         for button in (self.charged,self.uncharged):
             button.setVisible(bool(j.accounts.pending))
             button.setEnabled(not (self.running or self.busy() or j.blocked))
@@ -419,8 +447,9 @@ class Suite:
         if self.busy() or self.running or not book.pending or self.j.blocked:return
         key,res,n=book.pending
         result='已扣除' if charged else '未扣除'
-        if QMessageBox.question(self.p,'人工核对账单',
-                f'{TASKS[key]} · {RESOURCES[res]} {n}。已在游戏内确认{result}？只更改本地记录，不点击游戏。',
+        if QMessageBox.question(self.p,i18n.t('人工核对账单'),
+                i18n.t('{task} · {resource} {amount}。已在游戏内确认{result}？只更改本地记录，不点击游戏。',
+                       task=i18n.t(TASKS[key]),resource=i18n.t(RESOURCES[res]),amount=n,result=i18n.t(result)),
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
         def settle():
             if charged and self.j.cycles.history:
@@ -530,21 +559,18 @@ class Suite:
             self.p.entry_note('未启动 · '+reason)
         elif task=='vine':
             text='红藤秘弈未启动 · '+reason
-            self.p.vine_status.setText(text)
-            self.p.status.setText(text)
-            self.p.summary.setText(text)
+            self.p.set_vine_status(text)
+            self.p.set_status(text)
             self.p.note(text)
         elif task=='coffee':
             text='咖啡工坊未启动 · '+reason
-            self.p.status.setText(text)
-            self.p.summary.setText(text)
+            self.p.set_status(text)
             self.p.note(text)
-            if hasattr(self.p,'fee_hint'):self.p.fee_hint.setText(text)
+            if hasattr(self.p,'fee_hint'):self.p.fee_hint.setText(i18n.translate_event(text))
         elif task=='hotel':
             text='希尔伯特旅馆未启动 · '+reason
-            self.p.hotel_status.setText(text)
-            self.p.status.setText(text)
-            self.p.summary.setText(text)
+            self.p.set_hotel_status(text)
+            self.p.set_status(text)
             self.p.note(text)
         else:
             self.p.switchTo(self.p.pages['schedule'])
@@ -617,7 +643,7 @@ class Suite:
         self.j.active=self.j.exit_from=''
         self.j.accounts.current=None
         if self.store(self.j.save):
-            self.rotation_ui.state.setText('已清空待执行项')
+            self.rotation_ui.set_state_text('已清空待执行项')
             self.show_plan('已清空待执行项')
 
     def pause(self):
