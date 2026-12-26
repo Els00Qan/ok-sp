@@ -147,7 +147,12 @@ def trigger_pages(p,cfg):
                 p.buttons[name]=item
                 item.checkedChanged.connect(p.sync)
             field(formbox,title,hint,item)
-        info=caption(details, tr=not dynamic)
+        info=caption(i18n.translate_event(details) if dynamic else details, tr=not dynamic)
+        if dynamic:
+            if key == 'hotel':
+                p._hotel_status_raw = details
+            elif key == 'auto_combat':
+                p._combat_state_raw = details
         body.addWidget(info)
         return info
 
@@ -238,6 +243,7 @@ def daily_page(p,cfg):
 
     p.daily_go=control(RunIcon.PLAY,'运行任务',p.start_daily,True)
     p.daily_status=label(i18n.t('等待开始  ·  跟随「后台运行」设置，F8 停止'),13,True,wrap=True,tr=False)
+    p._daily_status_raw='等待开始  ·  跟随「后台运行」设置，F8 停止'
     content=tasks.detail_page('daily',p.daily_go,reset)
     box=tasks.forms['daily']
     from PySide6.QtWidgets import QGridLayout, QWidget
@@ -421,6 +427,7 @@ def manual_pages(p,cfg):
     p.vine_hint()
     row=line(content)
     p.vine_status=caption(i18n.t('等待开始  ·  F8 停止'),tr=False)
+    p._vine_status_raw='等待开始  ·  F8 停止'
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
@@ -472,6 +479,7 @@ def capture(p,cfg):
     preview.addWidget(p.pic,0,Qt.AlignCenter)
     preview.addWidget(caption('左下角 UID 已打码并标注「UID 已隐藏」；只影响预览，不影响识别。'))
     p.status=caption(i18n.t('已暂停  ·  不发送按键'),tr=False)
+    p._status_raw='已暂停  ·  不发送按键'
     p.status.setMaximumWidth(480)
     preview.addWidget(p.status)
     side=card(strip)

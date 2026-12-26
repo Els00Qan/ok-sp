@@ -174,6 +174,9 @@ def build_about(p,edition,version=None,releases=None):
             p.install_choice.setEnabled(allowed)
             if hasattr(p,'_update_status_raw'):
                 p.update_status.setText(i18n.translate_event(p._update_status_raw))
+            dev_idx=p.history.findData(version)
+            if version=='开发版' and dev_idx>=0:
+                p.history.setItemText(dev_idx,i18n.t(version))
 
         def refresh_versions(tags=(),selected=None):
             p.history.blockSignals(True)

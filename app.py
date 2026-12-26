@@ -338,7 +338,7 @@ class Panel(Shell):
         i18n.set_language(lang)
         self.setWindowTitle(self._window_title())
         if hasattr(self, 'versions'):
-            self.versions.setText(i18n.t('标准版' if not self.session else self.session)+'  '+VERSION)
+            self.versions.setText(i18n.t('标准版' if not self.session else self.session)+'  '+i18n.t(VERSION))
         self.refresh_window(force=True)
         self.refresh_power(force=True)
         self.refresh_elapsed(force=True)
@@ -441,6 +441,9 @@ class Panel(Shell):
             self.power_icon.symbol=symbol
             self.power_icon.tint='danger' if stop else 'ink' if self.running else '#ffffff'
             self.power_icon.refresh()
+            if self.start.layout():
+                self.start.layout().invalidate()
+                self.start.setMinimumWidth(max(146, self.start.layout().sizeHint().width()))
             self.start.updateGeometry()
         self.start.setAccessibleName(translated+' F8')
         self.summary.setText(self.status.text())

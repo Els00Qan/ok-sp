@@ -242,6 +242,9 @@ class Tasks(QWidget):
 
     def _on_locale_change(self):
         for b in self.filters.values():
+            if b.layout():
+                b.layout().invalidate()
+                b.setMinimumWidth(max(72, b.layout().sizeHint().width()))
             b.updateGeometry()
         if self.actions and all(k in self.actions for k in self.quick) and all(k in self.actions for k in self.p.buttons if k in self.spec):
             self.refresh()
