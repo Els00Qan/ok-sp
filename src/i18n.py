@@ -170,7 +170,7 @@ def bind_attr(obj: Any, method_name: str, text: str, **kwargs: Any) -> Any:
 def _apply_combo(combo: Any, entries: tuple[tuple[str, Any], ...]) -> None:
     if combo.count() == 0 and entries:
         for label_key, user_data in entries:
-            combo.addItem(t(label_key), user_data)
+            combo.addItem(t(label_key), userData=user_data)
         return
     for index, (label_key, user_data) in enumerate(entries):
         if index >= combo.count():
