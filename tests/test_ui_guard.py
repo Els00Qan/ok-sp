@@ -203,6 +203,17 @@ class ShiftedHands(TestCase):
         second=hand_layout(gray(after),10)
         self.assertTrue(first.matches(second))
 
+    def test_mid_lift_card_does_not_snap_shifted_layout_to_base(self):
+        before=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        mid_lift=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        # Simulate slot 6 moving upward 6 px through the lower rank strip.
+        x=positions(10)[5]-3
+        mid_lift[529:574,x:x+30]=np.roll(mid_lift[529:574,x:x+30],-6,axis=0)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(mid_lift),10)
+        self.assertTrue(first.shifted)
+        self.assertTrue(first.matches(second))
+
 
 class BackgroundMenus(WindowFixture):
     def setUp(self):
@@ -252,6 +263,18 @@ class BackgroundMenus(WindowFixture):
         with self.assertRaisesRegex(core.AbortRequested,'布局变化'):
             self.bot._toggle_card(2,layout,(),(2,),lambda a,g:())
         self.assertFalse(self.buttons())
+        self.send.assert_not_called()
+
+    def test_post_press_single_frame_layout_mismatch_waits_and_succeeds(self):
+        before=cards_frame(10)
+        transient=cards_frame(10,dx=-7)
+        after=cards_frame(10,picked=(3,))
+        frames=iter((transient,after,after))
+        self.b.cam.grab.side_effect=lambda *_:next(frames,after) if self.buttons() else before
+        layout=hand_layout(gray(before),10)
+        states=iter(((),(),(3,),(3,)))
+        self.bot._toggle_card(3,layout,(),(3,),lambda a,g:next(states,(3,)))
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
         self.send.assert_not_called()
 
     def test_old_capture_then_overlay_cannot_retry_a_cancelled_pick(self):

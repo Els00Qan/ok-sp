@@ -1171,20 +1171,21 @@ class Vine:
         remove=j in chosen
         action='取消选择' if remove else '选中'
         last=None
-        def checked(a,g):
+        def checked(a,g,*,strict=True):
             check_spacing(g)
             seen=selection(a,g)
             if seen is not None and not layout.matches(hand_layout(g,len(layout.xs))):
                 trace_ui('vine','hand_layout','changed')
-                raise core.AbortRequested('手牌布局变化，已停止选牌，未提交')
+                if strict:raise core.AbortRequested('手牌布局变化，已停止选牌，未提交')
+                return None
             return seen
         def result(a,g):
             nonlocal last
-            last=seen=checked(a,g)
+            last=seen=checked(a,g,strict=False)
             if seen==target:return 'done'
             if seen==chosen and time.monotonic()>=retry_at:return 'missed'
         def already_done(a):
-            return checked(a,gray(a))==target
+            return checked(a,gray(a),strict=False)==target
         for attempt in range(3):
             if attempt:
                 # A slow release can land between the timeout and the retry.

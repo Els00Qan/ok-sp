@@ -115,9 +115,14 @@ def _rank_layout(n,strip):
     # Up to five cards may be raised. Never fit an arbitrary row of objects.
     if len(anchors)<max(3,n-5):return base
     js,dx,dy=np.asarray(anchors).T
+    y=int(round(np.median(dy)))
+    # Drop vertically animating cards passing through the lower rank strip
+    # before checking deviation, so one rising card cannot snap the row to base.
+    keep=np.abs(dy-y)<=2
+    if int(keep.sum())<max(3,n-5):return base
+    js,dx,dy=js[keep],dx[keep],dy[keep]
     if max(abs(dx))<=2 and max(abs(dy))<=2:return base
     if np.ptp(dy)>4:return base
-    y=int(round(np.median(dy)))
     centered=js-js.mean()
     slope=float(centered@dx/(centered@centered))
     offsets=dx.mean()+(np.arange(n)-js.mean())*slope
