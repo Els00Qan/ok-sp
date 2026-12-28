@@ -5,7 +5,7 @@ import threading
 import time
 
 from PySide6.QtCore import QDateTime, Qt
-from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLabel, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLabel, QLineEdit, QMessageBox, QScrollArea
 from qfluentwidgets import CheckBox, ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 
@@ -198,8 +198,18 @@ class Suite:
             for field in area.findChildren(QLineEdit):
                 if type(field) is QLineEdit and not isinstance(field.parent(),QDateTimeEdit):
                     field.setProperty('automation',True)
-            p.pages[key]=area
-            p.content.addWidget(area)
+            if key=='axes':
+                # The axis editor has a tall minimum height hint; wrapping it in
+                # a scroll area keeps the main window able to shrink to 800px.
+                holder=QScrollArea()
+                holder.setWidgetResizable(True)
+                holder.setFrameShape(QScrollArea.NoFrame)
+                holder.setWidget(area)
+                p.pages[key]=holder
+                p.content.addWidget(holder)
+            else:
+                p.pages[key]=area
+                p.content.addWidget(area)
         links=[(key,title,icon) for key,title,icon,_ in entries]
         self.links=[('自动化',links[:-3]),('开发',links[-3:])]
         self._i18n_cb=self._retranslate

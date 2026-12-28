@@ -6,9 +6,12 @@ from PySide6.QtGui import QGuiApplication
 from config_store import atomic_write_text
 
 
+MAX_WIDTH, MAX_HEIGHT = 1220, 800
+
+
 def initial_rect(area):
-    width=min(1220,area.width(),max(900,area.width()-36))
-    height=min(945,area.height(),max(620,area.height()-48))
+    width=min(MAX_WIDTH,area.width(),max(900,area.width()-36))
+    height=min(MAX_HEIGHT,area.height(),max(620,area.height()-48))
     return QRect(area.x()+(area.width()-width)//2,area.y()+(area.height()-height)//2,width,height)
 
 

@@ -13,7 +13,7 @@ from window_placement import initial_rect,placement
 class PlacementTests(unittest.TestCase):
     def test_reported_desktop(self):
         area=QRect(0,0,1920,1040)
-        self.assertEqual(initial_rect(area),QRect(350,47,1220,945))
+        self.assertEqual(initial_rect(area),QRect(350,120,1220,800))
         data=dict(screen='main',left=640,top=280,width=1220,height=945)
         self.assertEqual(placement(data,{'main':area},area,QSize(900,620)),QRect(640,95,1220,945))
         for area in [QRect(0,0,1280,680),QRect(-1152,0,1152,608),QRect(0,50,850,580)]:
@@ -48,7 +48,7 @@ class PlacementTests(unittest.TestCase):
                 area=p.screen().availableGeometry()
                 if area.width()<950 or area.height()<660:self.skipTest('screen smaller than panel')
                 self.assertEqual(p.geometry(),initial_rect(area))
-                p.setGeometry(area.x()+23,area.y()+27,min(1150,area.width()-40),min(775,area.height()-40))
+                p.setGeometry(area.x()+23,area.y()+27,min(1150,area.width()-40),min(700,area.height()-40))
                 p.fold()
                 qt.processEvents()
                 expected=p.geometry()
@@ -75,4 +75,27 @@ class PlacementTests(unittest.TestCase):
             try:
                 self.assertFalse(p.isMinimized())
                 self.assertEqual(p.geometry(),expected)
+            finally:p.close()
+
+    def test_initial_size_is_capped_but_user_can_enlarge_and_maximize(self):
+        qt=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder,patch('app.CONFIG',Path(folder)),patch('app.Worker.loop'),patch('app.locate',return_value=0):
+            p=app.Panel()
+            p.timer.stop()
+            p.window_monitor.stop()
+            p.setAttribute(Qt.WA_DontShowOnScreen)
+            p.show()
+            qt.processEvents()
+            try:
+                area=p.screen().availableGeometry()
+                self.assertEqual(p.geometry(),initial_rect(area))
+                self.assertEqual(p.maximumHeight(),16777215)
+                p.resize(1220,950)
+                self.assertEqual(p.geometry().height(),950)
+                p.showMaximized()
+                qt.processEvents()
+                self.assertTrue(p.isMaximized())
+                p.showNormal()
+                qt.processEvents()
+                self.assertFalse(p.isMaximized())
             finally:p.close()

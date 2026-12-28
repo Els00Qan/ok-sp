@@ -1955,7 +1955,21 @@
     "开局引导可选开启。改善登录页唤醒和剧情跳过。更新与月卡补点前重新核对画面，遇到支付、账号验证或冲突提示时停止点击。": "Optional opening guidance improves login wake-up and story skipping. Update and monthly pass retries check the screen again. Payment, identity checks and conflicting prompts stop automatic clicks.",
     "后台画面短暂停顿时先松键再识别。增加窗口焦点、子会话采集和内存诊断，限制 OCR 缓存，空闲时释放识别模型。": "Background tasks release keys before checking a stalled screen again. Diagnostics include focus, child-session capture and memory usage. OCR caches are bounded and idle models are released.",
     "助手界面可切换中英文，英文游戏界面仅支持部分场景。GitHub 更新可单独设置 HTTP 代理，不影响 Mirror酱。": "Switch the assistant between English and Chinese. Support for English in-game screens is partial. GitHub updates can use a separate HTTP proxy without affecting MirrorChyan.",
-    "GitHub 下载困难？ 新用户可前往 Mirror酱 OK-SP 下载页（https://mirrorchyan.com/zh/projects?rid=ok-sp） 高速下载（需要 Mirror酱 CDK；可在 OK-SP「设置 → 应用启动器」填写）。": "If GitHub downloads are slow, visit MirrorChyan for OK-SP (https://mirrorchyan.com/zh/projects?rid=ok-sp). Enter a MirrorChyan CDK in Settings → App Launcher for high-speed downloads."
+    "GitHub 下载困难？ 新用户可前往 Mirror酱 OK-SP 下载页（https://mirrorchyan.com/zh/projects?rid=ok-sp） 高速下载（需要 Mirror酱 CDK；可在 OK-SP「设置 → 应用启动器」填写）。": "If GitHub downloads are slow, visit MirrorChyan for OK-SP (https://mirrorchyan.com/zh/projects?rid=ok-sp). Enter a MirrorChyan CDK in Settings → App Launcher for high-speed downloads.",
+    "状态悬浮窗": "Status Overlay",
+    "游戏全屏时显示一行任务状态，任务停止即隐藏": "Show one line of task status over the game; hides when the task stops",
+    "任务运行时在游戏画面上显示一行任务状态，任务停止即隐藏。仅支持无边框全屏或窗口模式；独占全屏下会被游戏遮挡。悬浮窗不接收鼠标，仅顶部窄条可拖动。": "Shows one line of task status over the game while a task is running and hides when it stops. Borderless fullscreen and windowed mode only; exclusive fullscreen covers desktop windows. The overlay ignores mouse clicks except for a small drag handle at the top.",
+    "悬浮窗透明度": "Overlay opacity",
+    "只调整背景透明度，文字保持清晰；开启「文字跟随透明」后文字一起变淡。": "Adjusts only background transparency and keeps text crisp. Turn on Text Fade to dim text as well.",
+    "文字跟随透明": "Fade text with overlay",
+    "关闭时仅背景透明、文字全亮；开启后文字随透明度一起变淡。": "When off, only the background is transparent and text stays bright. When on, text dims with the opacity setting.",
+    "若全屏下看不到悬浮窗，请改用无边框全屏或窗口模式（独占全屏会遮挡桌面窗口）。": "If the overlay is hidden in fullscreen, switch to borderless fullscreen or windowed mode (exclusive fullscreen covers desktop windows).",
+    "任务运行时在游戏画面上显示一行任务状态，任务停止即隐藏。悬浮窗始终位于游戏窗口之上，切到其他软件时会被遮挡。仅支持无边框全屏或窗口模式；独占全屏下会被游戏遮挡。": "Shows one line of task status over the game while a task is running and hides when it stops. The overlay always stays above the game window and is covered when you switch to other apps. Borderless fullscreen and windowed mode only; exclusive fullscreen covers desktop windows.",
+    "调整位置和大小": "Adjust position and size",
+    "点击后悬浮窗固定为白色底，拖动中间移动、拖动四边四角缩放，调整完点「保存」。": "Turns the overlay solid white for editing. Drag the center to move, or any edge/corner to resize, then click Save.",
+    "重置为默认": "Reset to default",
+    "恢复默认位置和大小": "Restore default position and size",
+    "将悬浮窗位置与尺寸恢复为默认（右上角 420×34）。": "Restore the overlay's default position and size (top-right, 420×34)."
   },
   "patterns": [
     [

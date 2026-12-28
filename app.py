@@ -157,7 +157,8 @@ class Panel(Shell):
                  launch_on_open=False,auto_start_game=True,auto_resize_game=True,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,manager_daily_budget=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
-                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,cafe_quick_finish=False)
+                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,cafe_quick_finish=False,
+                 overlay=False,overlay_opacity=75,overlay_text_fade=False)
         legacy=False
         try:
             text=self.cfgpath.read_text(encoding='utf8')
@@ -228,6 +229,19 @@ class Panel(Shell):
         self.daily.server_profile=self.server_profile
         if executor:cfg['child_mode']=False
         dashboard.setup(self,cfg)
+        self.overlay=None
+        if not (self.config_check or executor):
+            from overlay import OverlayController
+            opacity=cfg.get('overlay_opacity',75)
+            if type(opacity) is not int or not 30<=opacity<=100:opacity=75
+            self.overlay=OverlayController(self,CONFIG/'settings-overlay.json',
+                enabled=bool(cfg.get('overlay',False)),opacity=opacity,
+                text_fade=bool(cfg.get('overlay_text_fade',False)))
+            self.status.changed.connect(self.overlay.set_text)
+            self.overlay.set_text(self.status.text())
+        if self.overlay is not None:
+            self.overlay_opacity.valueChanged.connect(self._overlay_opacity_changed)
+            self.overlay_text_fade.checkedChanged.connect(self._overlay_text_fade_changed)
         self.suite.plans.bind_preferences(cfg)
         self.suite.audio.silent.setChecked(cfg['background_mute'])
         self.suite.audio.silent.checkedChanged.connect(self.save_background_mute)
@@ -281,6 +295,9 @@ class Panel(Shell):
         display = (i18n.t(prefix) if prefix else '') + i18n.translate_event(text)
         self.status.setText(display)
         self.summary.setText(display)
+        overlay = getattr(self, 'overlay', None)
+        if overlay is not None:
+            overlay.set_text(display)
 
     def set_daily_status(self, text):
         self._daily_status_raw = text
@@ -444,6 +461,8 @@ class Panel(Shell):
             self.dot.setStyleSheet('QLabel[ink]{color:'+color+'}')
         if hasattr(self,'window_panel') and self.window_panel.isVisible():
             self.window_panel.status.setText(state)
+        if self.overlay is not None:
+            self.overlay.tick(h)
         self.refresh_power()
 
     def refresh_power(self, force=False):
@@ -468,6 +487,8 @@ class Panel(Shell):
             self.start.updateGeometry()
         self.start.setAccessibleName(translated+' F8')
         self.summary.setText(self.status.text())
+        if self.overlay is not None:
+            self.overlay.set_running(bool(stop or self.running))
         self.refresh_elapsed()
 
     def refresh_elapsed(self, force=False):
@@ -572,6 +593,12 @@ class Panel(Shell):
         cfg.update(capture_preference=self.capture_preference,show_marks=self.show_marks,hotel=self.hotel_active,
                    cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard)
         cfg['combat_background']=cfg['background']
+        cfg['overlay_opacity']=self.overlay_opacity.value()
+        cfg['overlay_text_fade']=self.overlay_text_fade.isChecked()
+        if self.overlay is not None:
+            self.overlay.set_enabled(cfg['overlay'])
+            self.overlay.set_opacity(cfg['overlay_opacity'])
+            self.overlay.set_text_fade(cfg['overlay_text_fade'])
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
         cfg['hotel_budget']=self.hotel_budget.value()
@@ -641,6 +668,16 @@ class Panel(Shell):
         if self._saved_config is not None:
             self._write_config(dict(self._saved_config,background_mute=enabled))
 
+    def _overlay_opacity_changed(self,value):
+        if self.overlay is not None:self.overlay.set_opacity(value)
+        if self._saved_config is not None:
+            self._write_config(dict(self._saved_config,overlay_opacity=value))
+
+    def _overlay_text_fade_changed(self,enabled):
+        if self.overlay is not None:self.overlay.set_text_fade(enabled)
+        if self._saved_config is not None:
+            self._write_config(dict(self._saved_config,overlay_text_fade=enabled))
+
     def save_config(self,*_):
         if self.config_check or self.executor:return
         if self.config_write_blocked or getattr(getattr(self,'suite',None),'temporary_plan',False):return
@@ -660,6 +697,9 @@ class Panel(Shell):
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
                  cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
+                 overlay=self.buttons['overlay'].isChecked(),
+                 overlay_opacity=self.overlay_opacity.value(),
+                 overlay_text_fade=self.overlay_text_fade.isChecked(),
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
@@ -1167,6 +1207,9 @@ class Panel(Shell):
             self.window_guard=None
         self.timer.stop()
         self.window_monitor.stop()
+        if getattr(self,'overlay',None) is not None:
+            self.overlay.close()
+            self.overlay=None
         self.suite.ready=False
         self.child_control.shutdown()
         self.suite.close()

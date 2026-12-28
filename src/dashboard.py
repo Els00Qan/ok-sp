@@ -123,6 +123,11 @@ def trigger_pages(p,cfg):
                     p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
                 with QSignalBlocker(p.hotel_drops):
                     p.hotel_drops.setCurrentIndex(0)
+            if key=='overlay':
+                with QSignalBlocker(p.overlay_opacity):
+                    p.overlay_opacity.setValue(DEFAULTS['overlay_opacity'])
+                with QSignalBlocker(p.overlay_text_fade):
+                    p.overlay_text_fade.setChecked(DEFAULTS['overlay_text_fade'])
             p.sync()
         body=tasks.detail_page(key,action or Button('go','启用任务',Icon.POWER_BUTTON,enable,36),reset)
         formbox=tasks.forms[key]
@@ -139,6 +144,8 @@ def trigger_pages(p,cfg):
             elif name=='hotel_budget':
                 item=p.hotel_budget
                 item.valueChanged.connect(p.sync)
+            elif name=='overlay_opacity':
+                item=p.overlay_opacity
             elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
                 item.valueChanged.connect(p.sync)
@@ -180,6 +187,17 @@ def trigger_pages(p,cfg):
         ('navigate','跟随标记移动','分段调整方向，距离没有缩短时停步。'),
         ('onboarding','开局引导辅助（测试）','请同时开启「跟随追踪任务」，按当前移动设置跟随已追踪的中文或英文主线。要跳过剧情，请另开「跳过剧情」。分支、抽取、消费和账号操作需手动。不会创建或重置账号。'),
         ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
+    p.overlay_opacity=number(30,100,cfg['overlay_opacity'],5,'%')
+    p.overlay_text_fade=toggle(cfg['overlay_text_fade'],'文字跟随透明')
+    add('overlay','任务运行时在游戏画面上显示一行任务状态，任务停止即隐藏。悬浮窗始终位于游戏窗口之上，切到其他软件时会被遮挡。仅支持无边框全屏或窗口模式；独占全屏下会被游戏遮挡。',[
+        ('overlay_opacity','悬浮窗透明度','只调整背景透明度，文字保持清晰；开启「文字跟随透明」后文字一起变淡。'),
+        ('overlay_text_fade','文字跟随透明','关闭时仅背景透明、文字全亮；开启后文字随透明度一起变淡。')])
+    form=tasks.forms['overlay']
+    p.overlay_adjust=Button('secondary','调整位置和大小',slot=lambda:overlay_adjust(p),height=36)
+    field(form,'调整位置和大小','点击后悬浮窗固定为白色底，拖动中间移动、拖动四边四角缩放，调整完点「保存」。',
+          p.overlay_adjust)
+    p.overlay_reset=Button('secondary','重置为默认',slot=lambda:overlay_reset(p),height=36)
+    field(form,'恢复默认位置和大小','将悬浮窗位置与尺寸恢复为默认（右上角 420×34）。',p.overlay_reset)
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
     from hotel_chest import DROP_PAIRS
@@ -220,6 +238,25 @@ def trigger_pages(p,cfg):
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),
         ('hotel_double','优先双倍领取','预算和余额都够 120 点时领双倍，否则只领一份。'),
         ('hotel_click_ms','点击延迟','登记入住和续订松键后至少等待 50 ms，再按设置归还空闲鼠标。也用于普通过门点击，漏点时可调高。')],p.hotel_delay,p.hotel_go,dynamic=True)
+
+
+def overlay_adjust(p):
+    overlay=getattr(p,'overlay',None)
+    if overlay is None:return
+    if overlay.adjusting:
+        overlay.save_adjust()
+        i18n.bind_attr(p.overlay_adjust, 'setText', '调整位置和大小')
+    else:
+        overlay.start_adjust()
+        i18n.bind_attr(p.overlay_adjust, 'setText', '保存')
+
+
+def overlay_reset(p):
+    overlay=getattr(p,'overlay',None)
+    if overlay is None:return
+    overlay.reset_default()
+    if getattr(p, 'overlay_adjust', None) is not None:
+        i18n.bind_attr(p.overlay_adjust, 'setText', '调整位置和大小')
 
 
 def daily_page(p,cfg):
@@ -498,7 +535,8 @@ def capture(p,cfg):
     p.pic.setStyleSheet('background:#101016;color:#abb9c8;border-radius:6px;font:14px "Microsoft YaHei UI"')
     preview.addWidget(p.pic,0,Qt.AlignCenter)
     preview.addWidget(caption('左下角 UID 已打码并标注「UID 已隐藏」；只影响预览，不影响识别。'))
-    p.status=caption(i18n.t('已暂停  ·  不发送按键'),tr=False)
+    from overlay import StatusLabel
+    p.status=StatusLabel(i18n.t('已暂停  ·  不发送按键'))
     p._status_raw='已暂停  ·  不发送按键'
     p.status.setMaximumWidth(480)
     preview.addWidget(p.status)

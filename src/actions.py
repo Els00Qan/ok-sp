@@ -20,7 +20,7 @@ DEFAULTS=dict(background=True, talk=True, skip=False, combat_replay=False,
               hotel_level='', hotel_difficulty=0, hotel_team=0,
               hotel_mode='full', hotel_runs=90, hotel_free='manual',
               hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
-              cursor_sync=True)
+              cursor_sync=True, overlay=False, overlay_opacity=75, overlay_text_fade=False)
 
 
 def normalize_story_settings(cfg):

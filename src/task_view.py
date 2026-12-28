@@ -23,6 +23,7 @@ TASKS = {
     'auto_combat': Task('自动战斗', '简化模式或自动循环（测试），跟随「后台运行」设置', Icon.GAME, 'trigger', 'battle'),
     'talk': Task('跳过剧情', '游戏光标出现后，自动点击跳过按钮、右上角快进或剧情梗概中的跳过剧情', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
+    'overlay': Task('状态悬浮窗', '游戏全屏时显示一行任务状态，任务停止即隐藏', Icon.VIEW, 'trigger'),
     'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'manual', 'battle'),
 }
 FILTERS = {

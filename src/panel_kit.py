@@ -4,7 +4,7 @@ import i18n
 from PySide6.QtCore import Qt, QSize, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap, QIcon, QPainterPath, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-                               QStackedWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget, QLayout)
 from qfluentwidgets import (FluentIcon as Icon, ScrollArea, SwitchButton, isDarkTheme)
 from qframelesswindow import FramelessWindow
 
@@ -324,6 +324,9 @@ class Shell(FramelessWindow):
         title.hBoxLayout.insertSpacing(3, 12)
         title.hBoxLayout.insertWidget(4, label('白银之城', 12, ink='chip'), 0, Qt.AlignVCenter)
         main = layout(self, margins=(0,44,0,0))
+        # Keep the geometry we set: tall task pages must not force the window
+        # to grow on every move, and the user stays free to resize or maximize.
+        main.setSizeConstraint(QLayout.SetNoConstraint)
         bar = surface('toolbar')
         bar.setFixedHeight(54)
         main.addWidget(bar)
