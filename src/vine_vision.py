@@ -115,7 +115,7 @@ def _rank_layout(n,strip):
     # Up to five cards may be raised. Never fit an arbitrary row of objects.
     if len(anchors)<max(3,n-5):return base
     js,dx,dy=np.asarray(anchors).T
-    if max(abs(dx))<=3 and max(abs(dy))<=3:return base
+    if max(abs(dx))<=2 and max(abs(dy))<=2:return base
     if np.ptp(dy)>4:return base
     y=int(round(np.median(dy)))
     centered=js-js.mean()

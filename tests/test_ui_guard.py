@@ -193,6 +193,16 @@ class ShiftedHands(TestCase):
         self.assertFalse(hand_layout(gray(broken)).shifted)
         self.assertFalse(read_hand(broken))
 
+    def test_ten_card_layout_near_three_px_offset_does_not_snap_cliff(self):
+        before=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        after=cards_frame(10,dx=-3,dy=-2,pitch=0,picked=(4,))
+        # Simulate 1 px jitter on one slot (-3 -> -4) while a card is raised.
+        x=positions(10)[2]-3
+        after[530:568,x:x+30]=np.roll(after[530:568,x:x+30],-1,axis=1)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(after),10)
+        self.assertTrue(first.matches(second))
+
 
 class BackgroundMenus(WindowFixture):
     def setUp(self):
