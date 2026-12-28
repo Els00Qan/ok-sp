@@ -71,9 +71,9 @@ class AxisPage(QWidget):
         help_row=layout(None,True,gap=10)
         eb.addLayout(help_row)
         help_row.addWidget(caption(
-            '指令：E(秒) / Q / holdE(秒) / attack(秒) / wait(秒) / switch(1-4) / '
-            'l_click / r_click / l_hold(秒) / r_hold(秒) / jump / walk(方向, 秒) / '
-            'keydown(键) / keyup(键) / mousedown / mouseup / arc'))
+            '指令：E(秒) / Q / holdE(秒) / attack(秒) / wait(秒) / switch(槽位或角色id) / '
+            'F(槽位或角色id) / l_click / r_click / l_hold(秒) / r_hold(秒) / jump / '
+            'walk(方向, 秒) / keydown(键) / keyup(键) / mousedown / mouseup'))
         help_row.addStretch()
         self.policy_example=ComboBox()
         self.policy_example.setFixedWidth(300)
@@ -84,6 +84,11 @@ class AxisPage(QWidget):
             'spend(等待秒, 下降百分点, 资源槽名)、full、empty、slot(百分比, 资源槽名)。'
             'full/empty 看反应釜；slot/spend 看在场角色自己的资源槽，未校准角色不能配置资源槽条件。'
             'if_ 可嵌套，最多三层。'))
+        eb.addWidget(caption(
+            'switch 接受 1-6 的槽位或 4 位角色 id，可填两个：优先切第一个，'
+            '找不到再切第二个。5=下一位、6=上一位，由游戏自动循环。'
+            'F(槽位或角色 id) 是处决：识别到屏幕上的 F 提示后先切到指定角色再按 F，'
+            '不填目标则直接按 F。'))
 
         rows=surface('inset')
         eb.addWidget(rows)
@@ -111,6 +116,20 @@ class AxisPage(QWidget):
         self.policy_entry_mark=label('',12,ink='dim')
         self.policy_entry_mark.setFixedWidth(26)
         head.addWidget(self.policy_entry_mark)
+        rule(grid)
+        # The shared no-branch script: runs when every if_ in a role's own
+        # script missed. Not touched by 「清空全部」.
+        fallback=layout(None,True,gap=8)
+        grid.addLayout(fallback)
+        fallback.addWidget(label('兜底脚本',13,True))
+        self.policy_fallback=QLineEdit()
+        i18n.bind_attr(self.policy_fallback,'setPlaceholderText',
+                       '所有 if_ 都未命中时执行；留空 = 什么都不做')
+        self.policy_fallback.textEdited.connect(self._fallback_edited)
+        fallback.addWidget(self.policy_fallback,1)
+        self.policy_fallback_mark=label('',12,ink='dim')
+        self.policy_fallback_mark.setFixedWidth(26)
+        fallback.addWidget(self.policy_fallback_mark)
         rule(grid)
         # The role table lives in the page's own scroller. A nested ScrollArea
         # would swallow the wheel and stop the whole page from moving, so the
@@ -309,6 +328,11 @@ class AxisPage(QWidget):
         self.policy_entry_mark.setText('')
         self.policy_entry_mark.setToolTip('')
         self.policy_entry_mark.setStyleSheet('')
+        with QSignalBlocker(self.policy_fallback):
+            self.policy_fallback.setText(self.policies.fallback)
+        self.policy_fallback_mark.setText('')
+        self.policy_fallback_mark.setToolTip('')
+        self.policy_fallback_mark.setStyleSheet('')
         with QSignalBlocker(self.policy_opener):
             self.policy_opener.setCurrentIndex(
                 max(0,self.policy_opener.findData(self.policies.opener)))
@@ -334,14 +358,20 @@ class AxisPage(QWidget):
         if self._pending_axis is not None:
             self._show_pending_axis()
         errors=[]
-        for rid,(edit,mark) in [(None,(self.policy_entry,self.policy_entry_mark)),*self.policy_rows.items()]:
-            error=clean_script(edit.text(),rid=rid)[1]
+        for rid,(edit,mark) in [(None,(self.policy_entry,self.policy_entry_mark)),
+                                ('fallback',(self.policy_fallback,self.policy_fallback_mark)),
+                                *self.policy_rows.items()]:
+            if rid=='fallback':
+                error=clean_script(edit.text())[1]
+                label='兜底脚本'
+            else:
+                error=clean_script(edit.text(),rid=rid)[1]
+                label=i18n.t(self.policies.roles[rid]['name']) if rid else '入场脚本'
             mark.setText('!' if error else '')
             mark.setStyleSheet('color:#d9534f' if error else '')
             mark.setToolTip(i18n.translate_event(error) if error else '')
             if error:
-                name=i18n.t(self.policies.roles[rid]['name'] if rid else '入场脚本')
-                errors.append(name+' · '+i18n.translate_event(error))
+                errors.append(label+' · '+i18n.translate_event(error))
         if errors:
             i18n.bind_attr(self.policy_status,'setText',' · '.join(errors[:2]))
         return errors
@@ -379,6 +409,10 @@ class AxisPage(QWidget):
         if not self._editing_current_axis():return
         self._draft_edited(self.policies.set_entry(text))
 
+    def _fallback_edited(self,text):
+        if not self._editing_current_axis():return
+        self._draft_edited(self.policies.set_fallback(text))
+
     def _script_edited(self,rid,text):
         if not self._editing_current_axis():return
         self._draft_edited(self.policies.set_script(rid,text))
@@ -413,6 +447,8 @@ class AxisPage(QWidget):
             self.policies.set_opener(self.policy_opener.currentData())
         if self.policy_entry.text().strip()!=self.policies.entry:
             self.policies.set_entry(self.policy_entry.text())
+        if self.policy_fallback.text().strip()!=self.policies.fallback:
+            self.policies.set_fallback(self.policy_fallback.text())
         for rid,(edit,mark) in self.policy_rows.items():
             if edit.text().strip()!=self.policies.roles[rid]['script']:
                 self.policies.set_script(rid,edit.text())

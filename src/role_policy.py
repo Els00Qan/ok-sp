@@ -19,7 +19,7 @@ import numpy as np
 from combo_engine import MAX_SCRIPT, compile_combo
 from config_store import atomic_write_text
 from project_paths import ASSETS
-from silver_match import ROLES
+from silver_match import ROLES, SAME_ROLE, canonical_role
 
 FILE='role_policy.json'
 AXES='axes'
@@ -27,6 +27,10 @@ ACTIVE='active.json'
 DEFAULT_AXIS='默认轴'
 MAX_NAME=32
 TEAM_NAME='自动合轴（测试）'
+# The shared no-branch script: when every if_ in a role's own script misses,
+# this runs. 雾宁 and 海基 share it like every other role. The player may clear
+# it to go back to "hold the attack and stay on field".
+FALLBACK_DEFAULT='E, l_click, l_click, switch(5)'
 # Bad characters for a Windows file name, plus control characters.
 _BAD_NAME=re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # The opener: which slot to stand in when the fight starts. It is its own
@@ -62,10 +66,21 @@ def _skills(rid,names):
 
 
 def default_roles():
-    """One row per catalogued role: its name, its role tag, its skill icons."""
+    """One row per catalogued role: its name, its role tag, its skill icons.
+
+    雾宁 (1001) and 海基 (1002) are the same character in combat: they share
+    every resource bar and can never stand on field together, so only 雾宁
+    owns a row. A party holding 海基 uses 雾宁's script, and either id finds
+    the other's slot and bars. 海基 still has a portrait of its own, which the
+    team reader keeps for that reason.
+    """
     names=_icon_names()
-    return {rid:dict(name=role['name'],role=role['role'],skills=_skills(rid,names))
-            for rid,role in ROLES.items()}
+    roles={}
+    for rid,role in ROLES.items():
+        if rid in SAME_ROLE:
+            continue
+        roles[rid]=dict(name=role['name'],role=role['role'],skills=_skills(rid,names))
+    return roles
 
 
 def clean_script(text,*,rid=None):
@@ -127,6 +142,7 @@ def _read_axis(path):
         return None
     if not isinstance(data,dict) or not isinstance(data.get('roles'),dict):return None
     if not isinstance(data.get('entry',''),str):return None
+    if 'fallback' in data and not isinstance(data['fallback'],str):return None
     opener=data.get('opener',0)
     if type(opener) not in (int,str) or str(opener) not in ('0','1','2','3','4'):return None
     if any(not isinstance(item,dict) or not isinstance(item.get('script'),str)
@@ -134,14 +150,29 @@ def _read_axis(path):
     return data
 
 
-def _dump(roles,entry,opener,name,original=None):
+def _dump(roles,entry,opener,name,fallback,original=None):
     # Preserve unknown roles and metadata when the catalogue changes.
     data=dict(original or {})
     saved=dict(data.get('roles',{}))
     for rid,row in roles.items():
         if row['script'] or rid in saved:
             saved[rid]=dict(saved.get(rid,{}),script=row['script'])
-    return dict(data,version=3,name=name,entry=entry,opener=opener,roles=saved)
+    return dict(data,version=3,name=name,entry=entry,opener=opener,
+                fallback=fallback,roles=saved)
+
+
+def _clean_fallback(text):
+    """The shared no-branch script. Empty is valid and means "do nothing"."""
+    if text is None:
+        return '',None
+    if not isinstance(text,str):
+        return '', '兜底脚本必须是文本'
+    text=text.strip()
+    if len(text)>MAX_SCRIPT:
+        return '', f'兜底脚本不能超过 {MAX_SCRIPT} 个字符'
+    if not text:
+        return '',None
+    return text, compile_combo(text)[1]
 
 
 def _atomic_json(path,data):
@@ -168,6 +199,7 @@ class Policies:
         self.roles=default_roles()
         self.entry=''
         self.opener=0
+        self.fallback=FALLBACK_DEFAULT
         self.name=DEFAULT_AXIS
         # ``None`` means the file has not been read yet, so the first reload
         # always happens.
@@ -285,10 +317,14 @@ class Policies:
             row['script']=clean_script_lenient(data.get('roles',{}).get(rid,{}).get('script'))
         entry=clean_script_lenient(data.get('entry'))
         opener=_clean_opener(data.get('opener'))
+        # An axis written before the fallback field existed keeps the shared
+        # default, so older files gain the new behaviour without a migration.
+        fallback=clean_script_lenient(data.get('fallback',FALLBACK_DEFAULT))
         with self._lock:
             self.roles=roles
             self.entry=entry
             self.opener=opener
+            self.fallback=fallback
             self.name=name
             self._stamp=self._file_stamp(path)
             self._dirty=False
@@ -314,7 +350,7 @@ class Policies:
             original=_read_axis(path) if path.exists() else None
             if (path.exists() and original is None) or path.is_symlink():return False
             if self.issue and name==self.name:return False
-            data=_dump(self.roles,self.entry,self.opener,name,original)
+            data=_dump(self.roles,self.entry,self.opener,name,self.fallback,original)
             if not _atomic_json(path,data):return False
             if name!=self.name or not self.active_path.exists():
                 if not _atomic_json(self.active_path,dict(active=name)):return False
@@ -334,7 +370,7 @@ class Policies:
         if error:return error
         if self._exists(name):return '轴名已存在'
         if self.axes_dir is None:return '未配置文件目录'
-        if not _atomic_json(self.axes_dir/(name+'.json'),_dump({},'',0,name)):
+        if not _atomic_json(self.axes_dir/(name+'.json'),_dump({},'',0,name,FALLBACK_DEFAULT)):
             return '新建轴失败'
         return self.select(name)
 
@@ -349,7 +385,7 @@ class Policies:
         if data is None and (self.issue or old!=self.name or self.path.exists()):return '来源轴不可用'
         if old==self.name:
             with self._lock:
-                data=_dump(self.roles,self.entry,self.opener,name,data)
+                data=_dump(self.roles,self.entry,self.opener,name,self.fallback,data)
         if not _atomic_json(self.axes_dir/(name+'.json'),dict(data,name=name)):return '另存轴失败'
         return self.select(name)
 
@@ -442,7 +478,23 @@ class Policies:
             self._dirty=True
         return None
 
+    def set_fallback(self,text):
+        """Validate and store the shared no-branch script. Error or None."""
+        script,error=_clean_fallback(text)
+        if error:
+            return error
+        with self._lock:
+            self.fallback=script
+            self._dirty=True
+        return None
+
     def clear(self):
+        """Clear every role script and the entry script.
+
+        The fallback is deliberately kept: it is the shared "nothing else
+        matched" table, not one of the role scripts, and wiping it by accident
+        would stop every character from cycling.
+        """
         with self._lock:
             for row in self.roles.values():
                 row['script']=''
@@ -461,6 +513,7 @@ class Policies:
             roles={rid:dict(row) for rid,row in self.roles.items()}
             entry=self.entry
             opener=self.opener
+            fallback=self.fallback
             # Editing a draft (or a failed save) must not arm a partially
             # typed combo. In-memory plans without a folder are intentional.
             if self.issue or self._dirty and self.folder is not None:
@@ -470,9 +523,10 @@ class Policies:
                     row['script']=clean_script_lenient(saved.get(rid,{}).get('script'))
                 entry=clean_script_lenient((data or {}).get('entry'))
                 opener=_clean_opener((data or {}).get('opener'))
+                fallback=clean_script_lenient((data or {}).get('fallback',FALLBACK_DEFAULT))
             name=self.name
         return dict(version=1,team='roster',roster=True,policies=roles,entry=entry,
-                    opener=opener,axis=name,
+                    opener=opener,fallback=fallback,axis=name,
                     instances=bool(instances),sound=bool(sound))
 
 
@@ -495,6 +549,7 @@ def parse_plan(data):
     return dict(version=1,team='roster',roster=True,policies=policies,
                 entry=clean_script_lenient(data.get('entry')),
                 opener=_clean_opener(data.get('opener')),
+                fallback=clean_script_lenient(data.get('fallback',FALLBACK_DEFAULT)),
                 axis=data.get('axis') or '',
                 instances=data.get('instances') is True,
                 sound=data.get('sound') is True)

@@ -1,6 +1,10 @@
 """Read character-specific gauges only from a verified 1280x720 battle HUD."""
+from functools import lru_cache
+
 import cv2
 import numpy as np
+
+from project_paths import ASSETS
 
 # The reactor meter is the disc between the four portraits. Its centre is the
 # centroid of the portrait slots, so it stays put whatever the party order is.
@@ -176,6 +180,70 @@ def lance(img, rid):
     return round(100 * filled / len(LANCE_CARTRIDGES))
 
 
+# The 处决 prompt: a dark plaque with a pale border and an F glyph, on a red
+# glow. Only the plaque and its glyph are matched. The white ring around it
+# fades as the prompt expires, so it is deliberately left out of the template.
+F_PROMPT_SCORE=.80       # NCC of the plaque and glyph at 720p
+F_PROMPT_BRIGHT=110      # the plaque interior is this dark
+F_PROMPT_WARM=10         # red minus blue, the glow behind the plaque
+F_PROMPT_WARM_SHARE=.45  # how much of the plaque interior must carry the glow
+
+
+@lru_cache(maxsize=1)
+def _f_prompt():
+    try:
+        with np.load(ASSETS / 'f_prompt.npz', allow_pickle=False) as data:
+            tpl = data['f']
+    except (OSError, ValueError, KeyError, EOFError):
+        return None
+    if (not isinstance(tpl, np.ndarray) or tpl.ndim != 2
+            or tpl.dtype != np.uint8 or min(tpl.shape) < 4):
+        return None
+    return tpl
+
+
+def f_prompt(img):
+    """True when the 处决 F prompt is on screen in this 720p frame.
+
+    The inner plaque is matched at half resolution first, which is about 5 ms,
+    then refined at full resolution around the best few peaks. A plain frame
+    that merely has a bright patch where the prompt would be scores far below
+    the threshold, and the colour test on the plaque interior rejects the E
+    and Q key caps, which are the same shape in a different colour.
+    """
+    tpl = _f_prompt()
+    if tpl is None or not isinstance(img, np.ndarray) or img.shape != (720, 1280, 3):
+        return False
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    th, tw = tpl.shape
+    half = cv2.resize(tpl, (max(4, tw // 2), max(4, th // 2)), interpolation=cv2.INTER_AREA)
+    small = cv2.resize(gray, (640, 360), interpolation=cv2.INTER_AREA)
+    scores = cv2.matchTemplate(small, half, cv2.TM_CCOEFF_NORMED)
+    best = -1.0
+    where = None
+    for _ in range(3):
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .45:
+            break
+        x0, y0 = max(0, x * 2 - 4), max(0, y * 2 - 4)
+        x1, y1 = min(1280, x0 + tw + 8), min(720, y0 + th + 8)
+        window = gray[y0:y1, x0:x1]
+        if window.shape[0] >= th and window.shape[1] >= tw:
+            _, fine, _, (fx, fy) = cv2.minMaxLoc(
+                cv2.matchTemplate(window, tpl, cv2.TM_CCOEFF_NORMED))
+            if fine > best:
+                best, where = fine, (x0 + fx, y0 + fy)
+        scores[max(0, y - 6):y + 6, max(0, x - 6):x + 6] = -1
+    if where is None or best < F_PROMPT_SCORE:
+        return False
+    x, y = where
+    patch = img[y:y + th, x:x + tw].astype(int)
+    interior = patch[2:th - 2, 2:tw - 2]
+    dark = (interior[..., 0] < F_PROMPT_BRIGHT) & (interior[..., 1] < F_PROMPT_BRIGHT)
+    warm = (interior[..., 2] - interior[..., 0]) > F_PROMPT_WARM
+    return bool(dark.mean() >= .4 and warm.mean() >= F_PROMPT_WARM_SHARE)
+
+
 # Each character carries its own resource bars under the portraits, drawn in its
 # own colour at its own place. A role may have more than one: 雾宁 has ammo marks
 # and a charge bar stacked. These are the readers calibrated so far; the rest are
@@ -204,6 +272,9 @@ def slot_meter(img,rid=None,name=None):
     """
     if rid is None:
         return None
+    # 海基 (1002) and 雾宁 (1001) are the same character, so they share a bar.
+    from silver_match import canonical_role
+    rid=canonical_role(rid)
     readers=SLOT_READERS.get(rid)
     if not readers:
         return None
@@ -221,7 +292,8 @@ def slot_meter(img,rid=None,name=None):
 
 def slot_names(rid=None):
     """The bars this role has, in the order a script may name them."""
-    readers=SLOT_READERS.get(rid) or ()
+    from silver_match import canonical_role
+    readers=SLOT_READERS.get(canonical_role(rid)) or ()
     out=[]
     for reader in readers:
         for name,fn in SLOT_NAMES.items():
@@ -232,7 +304,8 @@ def slot_names(rid=None):
 
 def slot_ready(rid=None):
     """Whether this character has a calibrated resource bar."""
-    return rid in SLOT_READERS
+    from silver_match import canonical_role
+    return canonical_role(rid) in SLOT_READERS
 
 
 def reactor_full(img):

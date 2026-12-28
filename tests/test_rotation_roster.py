@@ -26,6 +26,7 @@ class RosterDirectorTests(unittest.TestCase):
         self.active=stack.enter_context(patch('rotation_driver.active_slot',return_value=1))
         self.icons=stack.enter_context(patch('rotation_driver.lit_skill',return_value=True))
         stack.enter_context(patch('rotation_driver.gauge',return_value=None))
+        self.prompt=stack.enter_context(patch('rotation_driver.f_prompt',return_value=False))
         stack.enter_context(patch.object(ComboAxis,'sample_resource'))
         self.frame=np.zeros((720,1280,3),np.uint8)
         self.attack=Mock()
@@ -205,7 +206,12 @@ class RosterDirectorTests(unittest.TestCase):
         self.assertEqual(self.keys(),['trial_2'])
 
     def test_cached_roster_cannot_authorize_cast_after_reordering(self):
-        self.start()
+        # No fallback: this test is about a stale roster, not about what an
+        # unconfigured role does.
+        p=Policies(None)
+        self.assertIsNone(p.set_script(ROSTER[0],'Q, switch(2)'))
+        self.assertIsNone(p.set_fallback(''))
+        self.start(plan=p.plan())
         self.team.return_value=ROSTER[::-1]
         self.tick(10.45)
         self.send.assert_not_called()
@@ -276,3 +282,27 @@ class RosterDirectorTests(unittest.TestCase):
         self.tick(10.7)
         self.tick(11.05)
         self.assertEqual(self.keys(),['trial_Q'])
+
+    def test_f_is_dispatched_only_when_the_prompt_is_read(self):
+        p=Policies(None)
+        self.assertIsNone(p.set_script(ROSTER[0],'F'))
+        self.start(plan=p.plan())
+        # No prompt yet: nothing is sent.
+        self.tick(10.45)
+        self.assertEqual(self.keys(),[])
+        # The prompt appears: the tap goes through the normal dispatcher, and
+        # the short tap releases on the following frame.
+        self.prompt.return_value=True
+        self.tick(10.75)
+        self.assertEqual(self.keys(),['trial_down:F'])
+        self.tick(10.85)
+        self.assertEqual(self.keys(),['trial_down:F','trial_up:F'])
+
+    def test_the_cycle_keys_dispatch_their_digits(self):
+        for key in ('5','6'):
+            with self.subTest(key=key):
+                self.send.reset_mock()
+                self.team.return_value=ROSTER
+                self.start(script=f'switch({key})')
+                self.tick(10.45)
+                self.assertEqual(self.keys(),[f'trial_{key}'])

@@ -9,7 +9,8 @@ from role_policy import TEAM_NAME, parse_plan
 from rotation_trial import (CINDERELLA, CinderellaRotation, DetectiveRotation,
                             active_slot, detective_resources, exhausted_slot, lit_skill, read_team)
 from team_workshop import TEAMS, validate
-from combat_resources import gauge
+from combat_resources import f_prompt, gauge
+from silver_match import canonical_role
 from combat_planner import SkillState, AdaptiveRotation
 from local_axis import parse_axis
 from vision import Seen
@@ -195,7 +196,7 @@ class Director:
             return sorted(found)==sorted(expected) if expected==CINDERELLA else found==expected
         if self.roster_mode:
             team='roster' if (len(found)==4 and len(set(found))==4 and
-                              all(rid in self.plan['policies'] for rid in found)) else None
+                              all(canonical_role(rid) in self.plan['policies'] for rid in found)) else None
         else:
             plans=self.plans or {self.plan['team']:self.plan}
             team=next((k for k in plans if matches(k)),None)
@@ -213,9 +214,13 @@ class Director:
                 return False
             self.roster=found
             if self.roster_mode:
-                scripts={rid:self.plan['policies'][rid]['script'] for rid in found}
+                # 雾宁 and 海基 are the same character, so either id uses 雾宁's
+                # script and the shared resource bars.
+                scripts={rid:self.plan['policies'].get(canonical_role(rid),{}).get('script','')
+                         for rid in found}
                 policy=ComboAxis(found,scripts,self.plan.get('entry') or '',
-                                 self.plan.get('opener') or 0)
+                                 self.plan.get('opener') or 0,
+                                 self.plan.get('fallback') or '')
             else:
                 self.plan=plans[team]
                 self.name,self.expected=TEAMS[team]
@@ -235,7 +240,7 @@ class Director:
         return True
 
     def read_meter(self,img,slot,now):
-        reading=gauge(img,self.roster[slot-1])
+        reading=gauge(img,canonical_role(self.roster[slot-1]))
         last=self.last_meter
         self.last_meter=(slot,now,reading) if reading is not None else None
         self.meter=None
@@ -348,6 +353,9 @@ class Director:
             r.resources=detective_resources(img) if slot==1 else None
         if isinstance(r,ComboAxis):
             r.sample_resource(img,slot,now)
+            # The 处决 prompt is read once per frame here, beside the other HUD
+            # reads, so the executor never touches the image itself.
+            r.exec_ready=f_prompt(img)
         e,q=(lit_skill(img,self.roster[slot-1],k,use_ring=self.roster_mode) for k in 'EQ')
         self.read_meter(img,slot,now)
         self.skill_feedback(now,slot,e,q)
@@ -463,6 +471,8 @@ class Director:
         elif key=='tap':
             op=self.visual.op
             if not op or op.closed or op.step!='tap':op=self.visual.begin('tap',self.background,img,stamp)
+        elif key=='F':
+            op=UiOperation('combat','exec','prompt_exec',self.background)
         else:op=UiOperation('combat','skill_e' if key=='E' else 'skill_q','skill_ready',self.background)
         try:
             sent=dispatch(h,action,Seen(label,action),opts,valid,shape)
@@ -479,7 +489,7 @@ class Director:
                 self.visual.finish('unconfirmed')
                 op=self.visual.begin('tap',self.background,img,stamp)
         op.delivered(sent,attempt)
-        if key.isdigit() and sent:self.switch_op,self.expected_slot=op,int(key)
+        if key.isdigit() and key in '1234' and sent:self.switch_op,self.expected_slot=op,int(key)
         # A focus change after key-down is not a reason to send a second Q.
         if sent or attempt.pressed:
             now=time.monotonic()

@@ -188,7 +188,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(view.names.count(), 3)
 
         home = alpha.parent
-        (home / 'CON').mkdir()
+        # Windows cannot create a directory named CON, so that reserved name
+        # is covered by the input validation above instead of by a real folder.
         (home / 'bad name').mkdir()
         (home / 'note.txt').write_text('x', encoding='utf8')
         second = self.make_sessions(FakePanel(self.root, session='alpha'))

@@ -32,7 +32,7 @@ COMMANDS = (
     Cmd('holdE','持续时间(s)，必填','长按 E','holdE(1.5)',False),
     Cmd('attack','持续时间(s)，选填','长按普攻','attack, attack(2)',False),
     Cmd('wait','等待时间(s)，必填','停顿','wait(0.5)',False),
-    Cmd('switch','槽位 1-4，必填','切到指定槽位','switch(1)',False),
+    Cmd('switch','槽位 1-6 或角色 id，可填两个：优先切第一个，找不到再切第二个','切到指定槽位或角色','switch(1), switch(3, 4), switch(1502)',False),
     Cmd('spend','等待窗口(s)、下降百分点、资源槽名，选填','资源条下降','spend, spend(2), spend(2, 10), spend(2, 10, charge)',True),
     Cmd('full','—','反应釜已满','if_(full, switch(1))',True),
     Cmd('empty','—','反应釜为空','if_(empty, switch(1))',True),
@@ -53,7 +53,7 @@ COMMANDS = (
     # Movement and the other bound actions.
     Cmd('jump','—','跳跃','jump',False),
     Cmd('walk','方向、持续秒数，必填','移动','walk(W, 0.5)',False),
-    Cmd('arc','—','释放弧盘技能','arc',False),
+    Cmd('F','槽位 1-6 或角色 id，选填：先切到该角色再按 F；不填则直接按 F','处决','F, F(2), F(1502)',False),
 )
 BY_NAME={c.name:c for c in COMMANDS}
 # One argument at most, and only these commands take a bare value.
@@ -103,6 +103,28 @@ def _slot(node):
     if not value.is_integer() or not 1<=value<=4:
         raise _Fail('switch 只接受 1 到 4 的槽位')
     return int(value)
+
+
+def _switch_arg(node):
+    """One switch target: a slot (1-4), a special (5 next / 6 previous), or a role id.
+
+    The role id is written as a bare four-digit number, so ``switch(1502)``
+    means "the character whose id is 1502" rather than slot 1502.
+    """
+    value=_num(node,'switch')
+    if not value.is_integer():
+        raise _Fail('switch 的参数必须是整数')
+    value=int(value)
+    if 1<=value<=6:
+        return ('slot',value)
+    if 1000<=value<=9999:
+        return ('role',value)
+    raise _Fail('switch 只接受 1 到 6 的槽位或 4 位角色 id')
+
+
+def _exec_arg(node):
+    """One 处决 target, the same shape as a switch target."""
+    return _switch_arg(node)
 
 
 def _seconds(node,name,default=None):
@@ -172,8 +194,9 @@ def _call(node,depth):
     if name=='wait':
         return ('wait',_seconds(args[0] if args else None,name))
     if name=='switch':
-        if len(args)!=1:raise _Fail('switch 需要一个槽位')
-        return ('switch',_slot(args[0]))
+        if not 1<=len(args)<=2:raise _Fail('switch 需要 1 个或 2 个目标')
+        targets=tuple(_switch_arg(a) for a in args)
+        return ('switch',)+targets
     if name=='spend':
         window=_seconds(args[0] if args else None,name,2.)
         if not window:raise _Fail('spend 的窗口必须大于 0')
@@ -211,15 +234,16 @@ def _call(node,depth):
     if name=='jump':
         if args:raise _Fail('jump 不接受参数')
         return ('press','jump')
-    if name=='arc':
-        if args:raise _Fail('arc 不接受参数')
-        return ('press','arc')
     if name=='walk':
         if len(args)!=2:raise _Fail('walk 需要方向和秒数，例如 walk(W, 0.5)')
         direction=_name(args[0],'walk')
         if direction not in WALK_KEYS:
             raise _Fail('walk 的方向只能是 W、A、S 或 D')
         return ('walk',WALK_KEYS[direction],_seconds(args[1],'walk'))
+    if name=='F':
+        if len(args)>1:raise _Fail('F 最多接受一个目标')
+        target=_exec_arg(args[0]) if args else None
+        return ('exec',target)
     raise _Fail(f'未知指令 {name}')
 
 

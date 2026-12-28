@@ -149,6 +149,12 @@ DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 for _key,_scan in zip('1234EQ',(2,3,4,5,0x12,0x10)):
     SCANS['trial_'+_key]=_scan
     VIRTUAL['trial_'+_key]=ord(_key)
+# 5 and 6 are the game's own next / previous character keys. They are plain
+# digits with no slot to verify afterwards.
+SCANS['trial_5']=6
+VIRTUAL['trial_5']=ord('5')
+SCANS['trial_6']=7
+VIRTUAL['trial_6']=ord('6')
 SCANS['trial_holdE']=SCANS['trial_E']
 VIRTUAL['trial_holdE']=VIRTUAL['trial_E']
 DURATION['trial_holdE']=.52

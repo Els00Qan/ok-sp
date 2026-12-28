@@ -16,6 +16,16 @@ TARGETS=DATA['targets']
 ROLES=DATA['roles']
 BY_ITEM={item:title for title,ids in TARGETS.items() for item in ids}
 CENTRES={'gift':(342,640,938),'cards':(332,640,948)}
+# Two ids that are the same character. 雾宁 (1001) and 海基 (1002) are the
+# female and male lead of 白银之城: they share every resource bar and can
+# never stand on field together, apart from the opening story, so the fight
+# code treats them as one role. The portrait matcher still needs both skins.
+SAME_ROLE={'1002':'1001'}
+
+
+def canonical_role(rid):
+    """The id a character is treated as. Only the alias table differs."""
+    return SAME_ROLE.get(rid,rid)
 
 
 def clean(text):

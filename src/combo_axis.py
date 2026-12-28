@@ -10,6 +10,7 @@ as it read just before our own cast, waits at most n seconds for it to fall,
 and runs the branch only when that fall was observed.
 """
 from combo_engine import DEFAULT_DROP, WALK_KEYS, compile_combo
+from silver_match import canonical_role
 
 # A script loops from its first step once the last one is done.
 POST_CAST=.55      # settle before the next key, as the adaptive policy does
@@ -19,7 +20,9 @@ REPEAT_EVERY=.40   # until() resends its key on this cadence
 REPEAT_LIMIT=40    # and gives up after this many presses, so a script ends
 KEY_WAIT=1.5       # a plain key step waits this long for its icon, then gives up
 SWITCH_SETTLE=.7   # a switch animation washes the icons out this long
-
+EXEC_PRESS=.06     # the 处决 F press is one short tap
+EXEC_COOLDOWN=.9   # one 处决 per prompt; the prompt fades, so never spam it
+EXEC_WAIT=1.5      # an F step waits this long for a prompt, then moves on
 KEEP=object()      # the step finished at once; read the next one
 
 
@@ -42,7 +45,7 @@ class _Frame:
 class ComboAxis:
     """Drive one role's script. Unreadable input keeps the current step."""
 
-    def __init__(self,roster,scripts,entry='',opener=0):
+    def __init__(self,roster,scripts,entry='',opener=0,fallback=''):
         self.roster=tuple(roster)
         self.combos={}
         self.errors={}
@@ -64,7 +67,7 @@ class ComboAxis:
         # opens from the slot the player picked. It is a synthetic switch step.
         self.opener=int(opener) if type(opener) is int and 1<=opener<=4 else 0
         if self.opener:
-            self.entry=(('switch',self.opener),)+self.entry
+            self.entry=(('switch',('slot',self.opener)),)+self.entry
         self.entry_done=not self.entry
         self.entry_step=0
         self.slot=self.candidate=self.target=None
@@ -118,12 +121,172 @@ class ComboAxis:
         # The key condition currently being watched: (name, deadline) or None.
         self.if_watch=None
         self.failures=0
+        # The shared no-branch script. It runs only when every if_ in the role's
+        # own script missed; the player may clear it to mean "do nothing".
+        self.fallback_script=fallback or ''
+        self.fallback_steps=self._compile_fallback(self.fallback_script)
+        # True while the shared fallback, not the role's own script, is running.
+        self._fb_pass=False
+        # Whether an if_ branch ran during the current pass of the script.
+        self._branch_hit=False
+        # The on-screen 处决 prompt, read by the driver from the frame.
+        self.exec_ready=False
+        self.exec_wait=0.
+        self.pending_exec=0
+        self.exec_deadline=0.
+        self._exec_done=0.
+        # 5 and 6 rotate the party themselves, so the switch animation is
+        # waited out here rather than through a verified slot change.
+        self._cycle_until=0.
 
     # --- the interface the driver already calls on every policy ---
     def configure(self,roster,plan):
         self.grace=plan.get('grace_ms',600)/1000
         self.fast_support=bool(plan.get('fast_support',False))
         return self
+
+    def _compile_fallback(self,text):
+        """The shared no-branch script, compiled once for every role.
+
+        A broken fallback is not fatal: it is dropped and the fight goes on
+        with the role scripts alone, exactly as it did before the field existed.
+        """
+        if not text:
+            return ()
+        steps,error=compile_combo(text)
+        if error:
+            self.errors['fallback']=error
+            return ()
+        return tuple(steps)
+
+    # --- switch and 处决 target resolution ---
+    def _canonical(self,rid):
+        """The id used for the resource slots and scripts (雾宁 = 海基)."""
+        if rid is None or rid=='':
+            return rid
+        return canonical_role(str(rid))
+
+    def _slot_of_role(self,rid):
+        """The party slot (1-4) holding this role, or 0 when it is not here.
+
+        雾宁 and 海基 are the same character: a party can only ever contain
+        one of them, so either id finds the other's slot. The roster holds
+        strings while a script's target is a number, so compare as strings.
+        """
+        rid=str(self._canonical(str(rid)))
+        for i,member in enumerate(self.roster):
+            if str(self._canonical(str(member)))==rid:
+                return i+1
+        return 0
+
+    def _resolve_target(self,target):
+        """Turn one switch target into a slot number, or 0 when not found.
+
+        ``('slot', n)`` is 1-4 directly; 5 and 6 are the game's own "next" and
+        "previous", which loop around the party, so they are just a digit to
+        press. ``('role', rid)`` is looked up in the current roster; a role
+        that is not in the party cannot be switched to, which is what lets
+        ``switch(a, b)`` fall through to its second target.
+        """
+        if not isinstance(target,tuple) or len(target)!=2:
+            # A plain number is an older synthetic step; treat it as a slot.
+            return int(target) if type(target) is int and 1<=target<=4 else 0
+        kind,value=target
+        if kind=='slot':
+            return value if 1<=value<=6 else 0
+        if kind=='role':
+            return self._slot_of_role(value)
+        return 0
+
+    def _switch_step(self,step,now):
+        """Run one ``switch`` step, trying each target in turn."""
+        if now<self._cycle_until:
+            self.reason='等待切人动画'
+            return 'idle'
+        for target in step[1:]:
+            slot=self._resolve_target(target)
+            if not slot:
+                continue
+            if slot==self.slot:
+                # Already the right person: nothing to press.
+                break
+            if slot>=5:
+                # 5 and 6 are the game's own cycle keys. The game rotates the
+                # party itself, so there is no slot to verify; the step is done
+                # and the next decision waits for the switch animation.
+                self._advance()
+                self._cycle_until=now+SWITCH_SETTLE
+                self.reason='切至下一位' if slot==5 else '切至上一位'
+                return str(slot)
+            self.reason=f'切至 {slot} 号位'
+            return str(slot)
+        self._advance()
+        return KEEP
+
+    def _exec_step(self,step,now):
+        """``F``: switch to the named person first, then press F.
+
+        The prompt is read from the frame by the driver. While it is on screen
+        the step acts at once: switch first, then press F. The step waits a
+        bounded time for a prompt to appear, then moves on, so a script never
+        stalls on a prompt that never comes. A wrong F is ignored by the game,
+        so there is no penalty for a late press; the cooldown only stops one
+        prompt from being pressed twice.
+        """
+        target=step[1]
+        if not self.exec_ready:
+            if not self.exec_wait:
+                self.exec_wait=now+EXEC_WAIT
+                self.reason='等待处决提示'
+                return 'idle'
+            if now<self.exec_wait:
+                self.reason='等待处决提示'
+                return 'idle'
+            self.exec_wait=0.
+            self.reason='处决提示未出现，跳过'
+            self._advance()
+            return KEEP
+        self.exec_wait=0.
+        slot=self._resolve_target(target) if target is not None else self.slot
+        if slot and slot!=self.slot:
+            # Switch first. F follows from _pending_exec once the target is on
+            # field, because a switch always ends the step that started it.
+            self._advance()
+            self.pending_exec=slot
+            self.exec_deadline=now+EXEC_WAIT
+            self.reason=f'处决，先切至 {slot} 号位'
+            return str(slot)
+        if self._exec_done and now<self._exec_done+EXEC_COOLDOWN:
+            self._advance()
+            self.reason='处决冷却中'
+            return 'idle'
+        self._advance()
+        self.reason='处决'
+        return self._timed('F',EXEC_PRESS,advance=False)
+
+    def _pending_exec(self,now):
+        """Finish a 处决 that had to switch first: press F once on field.
+
+        Returns the move to send, or 'idle' while the switch is still on its
+        way. ``None`` means the 处决 is over and the script may run again.
+        """
+        slot=self.pending_exec
+        if slot!=self.slot:
+            if now<self.exec_deadline:
+                self.reason=f'处决，先切至 {slot} 号位'
+                return str(slot)
+            self.pending_exec=0
+            self.reason='处决未执行，切人未确认'
+            return None
+        self.pending_exec=0
+        if not self.exec_ready:
+            self.reason='处决提示已消失'
+            return None
+        if self._exec_done and now<self._exec_done+EXEC_COOLDOWN:
+            self.reason='处决冷却中'
+            return None
+        self.reason='处决'
+        return self._timed('F',EXEC_PRESS,advance=False)
 
     def release_held(self):
         """Ask for every key this script still holds to come up.
@@ -145,6 +308,7 @@ class ComboAxis:
         self.dim.clear()
         self.wait_until=0.
         self.pre_cast=self.until_watch=None
+        self.pending_exec=0
         self.pending_release=self.release_held()
         self._ack=None
         if any(frame.phase=='spend' for frame in self.stack):
@@ -178,6 +342,11 @@ class ComboAxis:
     def sent(self,now,key,*,uncertain=False):
         self.sent_at=now
         if key.isdigit():
+            if key in ('5','6'):
+                # The cycle keys never name a slot, so there is nothing to
+                # verify afterwards: the handoff is picked up as an ordinary
+                # slot change on the next frame.
+                return
             # A proposed switch can still lose to a guard or stale capture.
             # Only an actual key-down starts the slot verification window.
             self.retries=self.retries+1 if self.target==int(key) else 0
@@ -197,9 +366,10 @@ class ComboAxis:
                 self.held[name]=release
             if advance:self._advance()
             key=name
-        if key in ('E','Q'):
-            if uncertain:self.uncertain.add((self.slot,key))
-            self.tried.add(key)
+        if key in ('E','Q','F'):
+            if key in ('E','Q') and uncertain:self.uncertain.add((self.slot,key))
+            if key in ('E','Q'):self.tried.add(key)
+            if key=='F':self._exec_done=now
             # Freeze every bar as it read before this cast, so the spend
             # trigger still sees the fall even though the next frame is 0.55 s
             # later. It is the slot meters: those are what a cast drains.
@@ -273,6 +443,9 @@ class ComboAxis:
                 if now<self.retry_at:
                     return
                 if self.retries>=2:
+                    # The switch never arrived. Drop a pending 处决 rather than
+                    # keep trying to reach a character that is not coming.
+                    self.pending_exec=0
                     self.fallback=True
                     return
                 return str(self.target)
@@ -284,6 +457,9 @@ class ComboAxis:
             self.entered=now
             self.pre_cast=self.until_watch=None
             self.tried.clear()
+            # A new character starts from its own script, never mid-fallback.
+            self._fb_pass=False
+            self._branch_hit=False
             # The party changed, so the skill icons are about to be washed out
             # white by the switch animation and fade back in. Until then a dark
             # icon is not evidence that the skill is unavailable.
@@ -304,13 +480,46 @@ class ComboAxis:
             self.timed=None
             self.held.pop(name,None)
             return move
+        if self.pending_exec:
+            out=self._pending_exec(now)
+            return out
         return self.decide(now,slot,e_visible,q_visible)
 
     # --- program counter ---
-    def _steps(self):
-        if not self.entry_done:
-            return self.entry
-        return self.combos.get(self.roster[self.slot-1]) if self.slot else None
+    def _own_script(self):
+        """The script written for the role on field, if any.
+
+        The script table is keyed by canonical id, so 海基 (1002) reads 雾宁's
+        (1001) script and the other way round.
+        """
+        if not self.slot:
+            return None
+        rid=self.roster[self.slot-1] if 0<self.slot<=len(self.roster) else None
+        return self.combos.get(self._canonical(rid)) or self.combos.get(rid)
+
+    def _role_steps(self):
+        """The script for whoever is on field, or the shared fallback.
+
+        A role with no script of its own falls back to the shared table, which
+        is how "nothing to do here" becomes a real action: cast, click, move
+        to the next character. The player may clear it to go back to holding
+        the attack and staying on field.
+        """
+        if self._fb_pass:
+            return self.fallback_steps or None
+        return self._own_script() or (self.fallback_steps or None)
+
+    def _all_conditional(self,steps):
+        """True when a script has only if_ steps, so it has no else of its own.
+
+        That is the case the shared fallback exists for: every if_ missed and
+        the script itself would otherwise do nothing.
+        """
+        return bool(steps) and all(step[0]=='if' for step in steps)
+
+    def _hit(self):
+        """Remember that a branch ran during this pass of the script."""
+        self._branch_hit=True
 
     def _advance(self):
         """Move past the current step, unwinding finished branches."""
@@ -336,7 +545,7 @@ class ComboAxis:
                 self.reason='入场动作完成'
                 if self.held and not self.timed:self.pending_release=self.release_held()
             return
-        steps=self.combos.get(self.roster[self.slot-1]) if self.slot else None
+        steps=self._role_steps()
         if not steps:
             return
         self.step+=1
@@ -344,6 +553,22 @@ class ComboAxis:
             self.step=0
             self.rounds+=1
             self.tried.clear()
+            own=self._own_script()
+            if self._fb_pass:
+                # The fallback ran its course; hand back to the role's script.
+                self._fb_pass=False
+                self._branch_hit=False
+            elif own and not self._branch_hit and self._all_conditional(own):
+                # Every if_ in the role's own script missed. Run the shared
+                # fallback when there is one; when the player cleared it, the
+                # role simply holds the attack, exactly as it did before.
+                if self.fallback_steps:
+                    self._fb_pass=True
+                    self._branch_hit=False
+                else:
+                    self._branch_hit=False
+            else:
+                self._branch_hit=False
             if self.held and not self.timed:self.pending_release=self.release_held()
 
     def _current(self):
@@ -357,7 +582,7 @@ class ComboAxis:
                 return self.entry[self.entry_step]
             self.entry_done=True
             self.step=0
-        steps=self.combos.get(self.roster[self.slot-1]) if self.slot else None
+        steps=self._role_steps()
         if not steps or self.step>=len(steps):
             return None
         return steps[self.step]
@@ -394,7 +619,7 @@ class ComboAxis:
             return
         # The entry script runs even for a party nobody configured, because it
         # is what puts the intended opener on field in the first place.
-        if self.entry_done and not self.combos.get(self.roster[slot-1]):
+        if self.entry_done and not self._role_steps():
             self.reason='无出招表，留场普攻'
             return
         # The settle delay only gates new keys. A spend watcher must keep
@@ -443,6 +668,7 @@ class ComboAxis:
                 watch=_Frame(step[2],condition[1],condition[2],self._baseline(now,name),name)
                 watch.armed_at=now
                 self.stack.append(watch)
+                self._hit()
                 self.reason='等待资源条下降' if name is None else f'等待 {name} 下降'
                 return 'idle'
             if condition[0]=='level':
@@ -452,6 +678,7 @@ class ComboAxis:
                 have=self.resource_level
                 if have==want:
                     self.stack.append(_Frame(step[2]))
+                    self._hit()
                     self.reason=f'条件 {want}，执行分支'
                     return 'idle'
                 self.reason=(f'条件 {want} 未满足，跳过' if have is not None
@@ -466,6 +693,7 @@ class ComboAxis:
                 label=which or '资源槽'
                 if have is not None and have<=limit:
                     self.stack.append(_Frame(step[2]))
+                    self._hit()
                     self.reason=f'{label} {have:.0f}% ≤ {limit:g}%，执行分支'
                     return 'idle'
                 if have is None:
@@ -478,6 +706,7 @@ class ComboAxis:
             lit=e_visible if lit_name=='E' else q_visible
             if lit:
                 self.stack.append(_Frame(step[2]))
+                self._hit()
                 self.reason=f'条件 {lit_name} 已亮，执行分支'
                 return 'idle'
             # Right after a switch the icons are washed out white and fade back
@@ -501,12 +730,9 @@ class ComboAxis:
             self._advance()
             return KEEP
         if kind=='switch':
-            target=step[1]
-            if target!=self.slot:
-                self.reason=f'切至 {target} 号位'
-                return str(target)
-            self._advance()
-            return KEEP
+            return self._switch_step(step,now)
+        if kind=='exec':
+            return self._exec_step(step,now)
         if kind=='attack':
             if self.attack_until==0.:
                 self.attack_until=now+step[1]
@@ -530,7 +756,7 @@ class ComboAxis:
             return self._timed(step[1][0].upper(),step[2])
         if kind=='press':
             self.reason=step[1]
-            return self._timed('SPACE' if step[1]=='jump' else 'E',.06)
+            return self._timed('SPACE',.06)
         if kind=='walk':
             key=next(k for k,v in WALK_KEYS.items() if v==step[1])
             self.reason='移动'

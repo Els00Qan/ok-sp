@@ -195,6 +195,46 @@ class PoliciesTests(unittest.TestCase):
         self.assertFalse(p.dirty)
         self.assertFalse(p.reload_if_changed())
 
+    def test_fallback_default_round_trips_and_survives_clear_all(self):
+        from role_policy import FALLBACK_DEFAULT
+        p = Policies(self.folder)
+        self.assertEqual(p.fallback, FALLBACK_DEFAULT)
+        self.assertEqual(p.plan()['fallback'], FALLBACK_DEFAULT)
+        self.assertIsNone(p.set_fallback('E, l_click, l_click, switch(6)'))
+        self.assertTrue(p.save())
+        self.assertEqual(p.plan()['fallback'], 'E, l_click, l_click, switch(6)')
+        # 清空全部 clears role scripts and the entry, never the fallback.
+        self.assertIsNone(p.set_script('1501', 'attack(1)'))
+        self.assertTrue(p.save())
+        self.assertTrue(p.clear())
+        self.assertEqual(p.fallback, 'E, l_click, l_click, switch(6)')
+        self.assertEqual(p.roles['1501']['script'], '')
+        self.assertEqual(p.plan()['fallback'], 'E, l_click, l_click, switch(6)')
+        # A cleared fallback is valid and persists as empty.
+        self.assertIsNone(p.set_fallback(''))
+        self.assertTrue(p.save())
+        self.assertEqual(Policies(self.folder).fallback, '')
+        self.assertIsNotNone(p.set_fallback('E('))
+
+    def test_an_axis_without_a_fallback_field_gets_the_default(self):
+        from role_policy import FALLBACK_DEFAULT
+        p = Policies(self.folder)
+        self.assertIsNone(p.create('旧轴'))
+        path = p.axes_dir / '旧轴.json'
+        path.write_text(json.dumps({'version': 3, 'name': '旧轴', 'opener': 0,
+                                    'entry': '', 'roles': {}}), encoding='utf8')
+        self.assertTrue(p.load('旧轴'))
+        self.assertEqual(p.fallback, FALLBACK_DEFAULT)
+        self.assertEqual(p.plan()['fallback'], FALLBACK_DEFAULT)
+
+    def test_a_new_axis_starts_with_the_default_fallback(self):
+        from role_policy import FALLBACK_DEFAULT
+        p = Policies(self.folder)
+        self.assertIsNone(p.create('新轴'))
+        self.assertEqual(p.fallback, FALLBACK_DEFAULT)
+        self.assertEqual(p.plan()['fallback'], FALLBACK_DEFAULT)
+        self.assertEqual(p.plan()['policies']['1001']['script'], '')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -79,3 +79,51 @@ class MeterTests(unittest.TestCase):
         self.assertNotIn('buffs',validate(plan))
         plan['buffs']={'1501':0}
         self.assertEqual(validate(plan)['buffs'],plan['buffs'])
+
+
+class ExecPromptTests(unittest.TestCase):
+    """The 处决 F prompt is matched by NCC and checked for its red glow."""
+
+    def test_a_blank_or_wrongly_sized_frame_is_never_a_prompt(self):
+        from combat_resources import f_prompt
+        self.assertFalse(f_prompt(np.zeros((720, 1280, 3), np.uint8)))
+        self.assertFalse(f_prompt(np.zeros((1080, 1920, 3), np.uint8)))
+        self.assertFalse(f_prompt(np.full((720, 1280, 3), 255, np.uint8)))
+        self.assertFalse(f_prompt(None))
+
+    def test_the_saved_template_is_a_usable_plaque(self):
+        from combat_resources import _f_prompt
+        tpl = _f_prompt()
+        self.assertIsNotNone(tpl)
+        self.assertEqual(tpl.ndim, 2)
+        self.assertGreater(tpl.std(), 20)
+        self.assertEqual(tpl.shape, (17, 19))
+
+    def test_the_prompt_is_found_only_where_it_is_drawn(self):
+        """A frame with the real plaque pasted in is a prompt; a wiped one is not.
+
+        The synthetic frame is built from the shipped template itself, so the
+        NCC sees exactly the pixels it expects. This guards the shape and
+        colour gates without depending on a saved screenshot.
+        """
+        from combat_resources import f_prompt, _f_prompt
+        tpl = _f_prompt()
+        h, w = tpl.shape
+        x, y = 424, 212
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        # Red glow behind the plaque, as the capture shows.
+        frame[y - 6:y + h + 6, x - 6:x + w + 6] = (30, 20, 120)
+        # The plaque itself, dark with a pale glyph.
+        frame[y:y + h, x:x + w, 0] = (tpl * 0.35).astype(np.uint8)
+        frame[y:y + h, x:x + w, 1] = (tpl * 0.35).astype(np.uint8)
+        frame[y:y + h, x:x + w, 2] = tpl
+        self.assertTrue(f_prompt(frame))
+        # The prompt can be anywhere on screen; wiping it out is what removes it.
+        wiped = frame.copy()
+        wiped[y - 6:y + h + 6, x - 6:x + w + 6] = 0
+        self.assertFalse(f_prompt(wiped))
+        # A cool plaque with no red glow is an E/Q key cap, not the prompt.
+        # Reverse only the interior, since the gate looks inside the border.
+        cool = frame.copy()
+        cool[y + 2:y + h - 2, x + 2:x + w - 2] = cool[y + 2:y + h - 2, x + 2:x + w - 2][:, :, ::-1]
+        self.assertFalse(f_prompt(cool))

@@ -1597,7 +1597,6 @@
     "默认同色优先。高分稳过会模拟补牌，优先达标，再争取拿到回合目标的 120%。孤行成长流买到「孤行之冠」后尝试五张散证，未买到时按综合速通出牌。": "Flush is the default. High score simulates draws to clear the round, then aims for 120%. Solo growth uses five singles after acquiring the Solo Crown and balanced play until then.",
     "「战斗模式」选择「自动合轴（测试）」时按四人头像分别处理，不限定编队，按「使用中」的轴执行。每行一个出招表，角色上场后按它执行，执行完从头循环；留空表示该角色只普攻、不切人。完整语法见工作目录「自动合轴说明.md」。": "Select Auto Combo (Test) to recognize any four characters by portrait and run the active rotation. Each character loops their own script while on the field. An empty script keeps that character on the field using basic attacks. See the combo guide in the working folder for syntax.",
     "每个轴单独保存为 runtime/automation/axes/<轴名>.json；可保存多份并命名，同一时刻只有「使用中」的一份供给战斗。": "Save multiple named rotations in runtime/automation/axes/. Combat uses only the active file.",
-    "指令：E(秒) / Q / holdE(秒) / attack(秒) / wait(秒) / switch(1-4) / l_click / r_click / l_hold(秒) / r_hold(秒) / jump / walk(方向, 秒) / keydown(键) / keyup(键) / mousedown / mouseup / arc": "Commands include E(sec), Q, holdE(sec), attack(sec), wait(sec), switch(1–4), l_click, r_click, l_hold(sec), r_hold(sec), jump, walk(direction, sec), keydown(key), keyup(key), mousedown, mouseup and arc.",
     "条件：if_(条件, 指令…) 与 until(条件, 指令)。条件可以是 E、Q、spend(等待秒, 下降百分点, 资源槽名)、full、empty、slot(百分比, 资源槽名)。full/empty 看反应釜；slot/spend 看在场角色自己的资源槽，未校准角色不能配置资源槽条件。if_ 可嵌套，最多三层。": "Use if_(condition, commands…) or until(condition, command). E and Q check skill readiness. full and empty check the reactor. slot(percent, meter) and spend(seconds, drop, meter) require a calibrated character meter. Nest up to three if_ blocks.",
     "轴名不能包含 <>:\"/\\|?* 等字符": "Use a valid Windows file name without path separators.",
     "轴文件": "Rotation Files",
@@ -1955,7 +1954,13 @@
     "开局引导可选开启。改善登录页唤醒和剧情跳过。更新与月卡补点前重新核对画面，遇到支付、账号验证或冲突提示时停止点击。": "Optional opening guidance improves login wake-up and story skipping. Update and monthly pass retries check the screen again. Payment, identity checks and conflicting prompts stop automatic clicks.",
     "后台画面短暂停顿时先松键再识别。增加窗口焦点、子会话采集和内存诊断，限制 OCR 缓存，空闲时释放识别模型。": "Background tasks release keys before checking a stalled screen again. Diagnostics include focus, child-session capture and memory usage. OCR caches are bounded and idle models are released.",
     "助手界面可切换中英文，英文游戏界面仅支持部分场景。GitHub 更新可单独设置 HTTP 代理，不影响 Mirror酱。": "Switch the assistant between English and Chinese. Support for English in-game screens is partial. GitHub updates can use a separate HTTP proxy without affecting MirrorChyan.",
-    "GitHub 下载困难？ 新用户可前往 Mirror酱 OK-SP 下载页（https://mirrorchyan.com/zh/projects?rid=ok-sp） 高速下载（需要 Mirror酱 CDK；可在 OK-SP「设置 → 应用启动器」填写）。": "If GitHub downloads are slow, visit MirrorChyan for OK-SP (https://mirrorchyan.com/zh/projects?rid=ok-sp). Enter a MirrorChyan CDK in Settings → App Launcher for high-speed downloads."
+    "GitHub 下载困难？ 新用户可前往 Mirror酱 OK-SP 下载页（https://mirrorchyan.com/zh/projects?rid=ok-sp） 高速下载（需要 Mirror酱 CDK；可在 OK-SP「设置 → 应用启动器」填写）。": "If GitHub downloads are slow, visit MirrorChyan for OK-SP (https://mirrorchyan.com/zh/projects?rid=ok-sp). Enter a MirrorChyan CDK in Settings → App Launcher for high-speed downloads.",
+    "指令：E(秒) / Q / holdE(秒) / attack(秒) / wait(秒) / switch(槽位或角色id) / F(槽位或角色id) / l_click / r_click / l_hold(秒) / r_hold(秒) / jump / walk(方向, 秒) / keydown(键) / keyup(键) / mousedown / mouseup": "Commands include E(sec), Q, holdE(sec), attack(sec), wait(sec), switch(slot or role id), F(slot or role id), l_click, r_click, l_hold(sec), r_hold(sec), jump, walk(direction, sec), keydown(key), keyup(key), mousedown and mouseup.",
+    "switch 接受 1-6 的槽位或 4 位角色 id，可填两个：优先切第一个，找不到再切第二个。5=下一位、6=上一位，由游戏自动循环。F(槽位或角色 id) 是处决：识别到屏幕上的 F 提示后先切到指定角色再按 F，不填目标则直接按 F。": "switch takes 1–6 for a slot or a four-digit role id, and up to two targets: the first is tried, the second only when the first is not in the party. 5 is the next character and 6 the previous one; the game cycles them on its own. F(slot or role id) is an execution: when the on-screen F prompt appears, switch to that character first and then press F. Leave the target out to press F on whoever is on field.",
+    "兜底脚本": "Fallback Script",
+    "所有 if_ 都未命中时执行；留空 = 什么都不做": "Runs when every if_ misses. Leave blank to do nothing.",
+    "兜底脚本必须是文本": "The fallback script must be text.",
+    "兜底脚本不能超过 400 个字符": "A fallback script can contain up to 400 characters."
   },
   "patterns": [
     [
