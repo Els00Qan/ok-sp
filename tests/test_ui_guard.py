@@ -214,6 +214,17 @@ class ShiftedHands(TestCase):
         self.assertTrue(first.shifted)
         self.assertTrue(first.matches(second))
 
+    def test_five_raised_right_slots_do_not_extrapolate_one_px_step(self):
+        before=cards_frame(10,dx=-5,dy=0,pitch=0)
+        after=cards_frame(10,dx=-5,dy=0,pitch=0,picked=(5,6,7,8,9))
+        # Match real 10-card 1080p rounding: slots 1..2 at -5, slots 3..5 at -6.
+        for j in (2,3,4):
+            x=positions(10)[j]-5
+            after[530:568,x:x+30]=np.roll(after[530:568,x:x+30],-1,axis=1)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(after),10)
+        self.assertTrue(first.matches(second))
+
 
 class BackgroundMenus(WindowFixture):
     def setUp(self):

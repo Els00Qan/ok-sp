@@ -123,9 +123,17 @@ def _rank_layout(n,strip):
     js,dx,dy=js[keep],dx[keep],dy[keep]
     if max(abs(dx))<=2 and max(abs(dy))<=2:return base
     if np.ptp(dy)>4:return base
-    centered=js-js.mean()
-    slope=float(centered@dx/(centered@centered))
-    offsets=dx.mean()+(np.arange(n)-js.mean())*slope
+    # Extrapolating a slope from clustered unraised cards (e.g. only slots 1..5
+    # left after raising 6..10) turns a 1 px rounding step into a 3 px error at
+    # the far end. Keep a flat shift when remaining anchors are both clustered
+    # and nearly uniform.
+    if int(js.max()-js.min())<=n//2 and np.ptp(dx)<=2:
+        slope=0.
+        offsets=np.full(n,float(np.median(dx)))
+    else:
+        centered=js-js.mean()
+        slope=float(centered@dx/(centered@centered))
+        offsets=dx.mean()+(np.arange(n)-js.mean())*slope
     if (abs(slope)>3 or max(abs(offsets))>21 or max(abs(offsets[js]-dx))>2.5):
         return base
     return HandLayout(tuple(int(round(x+d)) for x,d in zip(xs,offsets)),y)
