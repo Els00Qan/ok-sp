@@ -311,3 +311,15 @@ class BackgroundMenus(WindowFixture):
                 self.bot.set_selection(CARDS[:8],(),(3,))
         self.assertFalse(self.buttons())
         self.move.assert_not_called()
+
+    def test_cancelled_pre_press_exits_as_retryable_without_reclick(self):
+        before=cards_frame(10)
+        self.b.cam.grab.return_value=before
+        layout=hand_layout(gray(before),10)
+        with patch.object(self.bot,'ui_click',return_value=False) as clicked, \
+             patch('vine.time') as clock:
+            clock.monotonic.side_effect=count(0,.15)
+            with self.assertRaisesRegex(core.AbortRequested,'取消原点击') as raised:
+                self.bot._toggle_card(3,layout,(),(3,),lambda a,g:())
+        self.assertFalse(raised.exception.final)
+        self.assertEqual(clicked.call_count,1)

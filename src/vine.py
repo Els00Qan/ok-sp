@@ -1174,10 +1174,14 @@ class Vine:
         def checked(a,g,*,strict=True):
             check_spacing(g)
             seen=selection(a,g)
-            if seen is not None and not layout.matches(hand_layout(g,len(layout.xs))):
-                trace_ui('vine','hand_layout','changed')
-                if strict:raise core.AbortRequested('手牌布局变化，已停止选牌，未提交',final=False)
-                return None
+            if seen is not None:
+                observed=hand_layout(g,len(layout.xs))
+                if not layout.matches(observed):
+                    trace_ui('vine','hand_layout','changed')
+                    if strict:
+                        self.report(f'布局差异 · 第 {j+1} 张 · 期望 x={layout.xs[0]}..{layout.xs[-1]} dy={layout.dy} · 实测 x={observed.xs[0]}..{observed.xs[-1]} dy={observed.dy}')
+                        raise core.AbortRequested('手牌布局变化，已停止选牌，未提交',final=False)
+                    return None
             return seen
         def result(a,g):
             nonlocal last
@@ -1223,9 +1227,14 @@ class Vine:
             # hand reappearing does not mean a real click was missed.
             if sent is False:
                 trace_ui('vine','hand_layout','cancelled')
-                _,img=self.reread('选牌状态',lambda a,g:checked(a,g)==target,
-                                  '选牌前画面变化，已取消原点击，未提交',table=True)
-                break
+                # A rejected pre-press check never sent a click; check briefly
+                # in case the target landed anyway, then yield to outer retry
+                # instead of waiting in reread forever for an unpressed card.
+                if self.poll(lambda a,g:checked(a,g,strict=False)==target,1.2,2):
+                    _,img=self.table_wait('选牌状态',lambda a,g:checked(a,g,strict=False)==target,
+                                          '选牌前画面变化，已取消原点击，未提交',1.5)
+                    break
+                raise core.AbortRequested('选牌前画面变化，已取消原点击，未提交',final=False)
         else:
             # No more clicks after the original two supplements. A delayed
             # lift can still complete the step without toggling it off again.
