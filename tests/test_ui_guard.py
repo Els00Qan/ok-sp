@@ -260,8 +260,9 @@ class BackgroundMenus(WindowFixture):
         before=cards_frame(8)
         self.b.cam.grab.return_value=cards_frame(8,dx=-7)
         layout=hand_layout(gray(before))
-        with self.assertRaisesRegex(core.AbortRequested,'布局变化'):
+        with self.assertRaisesRegex(core.AbortRequested,'布局变化') as raised:
             self.bot._toggle_card(2,layout,(),(2,),lambda a,g:())
+        self.assertFalse(raised.exception.final)
         self.assertFalse(self.buttons())
         self.send.assert_not_called()
 

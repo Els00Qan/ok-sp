@@ -1176,7 +1176,7 @@ class Vine:
             seen=selection(a,g)
             if seen is not None and not layout.matches(hand_layout(g,len(layout.xs))):
                 trace_ui('vine','hand_layout','changed')
-                if strict:raise core.AbortRequested('手牌布局变化，已停止选牌，未提交')
+                if strict:raise core.AbortRequested('手牌布局变化，已停止选牌，未提交',final=False)
                 return None
             return seen
         def result(a,g):
