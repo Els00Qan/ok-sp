@@ -338,6 +338,27 @@ class TestEntry(unittest.TestCase):
                 if case=='ready':api.mouse_event.assert_called_once_with(entry.wc.MOUSEEVENTF_MOVE,3,0,0,0)
                 else:api.mouse_event.assert_not_called()
 
+    def test_title_wake_can_nudge_a_visible_cursor(self):
+        for case,expected in (('stable',True),('hidden',None),('busy',None)):
+            with self.subTest(case=case), ExitStack() as stack:
+                w=stack.enter_context(patch('entry.w'))
+                api=stack.enter_context(patch('entry.win32api'))
+                stack.enter_context(patch('entry.owner',return_value=(10,10)))
+                stack.enter_context(patch('entry.is_game',return_value=True))
+                stack.enter_context(patch('entry.read_only',return_value=False))
+                stack.enter_context(patch('entry.pressed',return_value=False))
+                stop=Mock()
+                stop.is_set.return_value=False
+                stop.wait.return_value=False
+                w.GetForegroundWindow.return_value=10
+                w.IsIconic.return_value=False
+                w.IsWindowEnabled.return_value=True
+                w.GetCursorInfo.side_effect=[(1,0,(1,1)),(0 if case=='hidden' else 1,0,(1,1))]
+                api.GetLastInputInfo.side_effect=[1,2 if case=='busy' else 1]
+                self.assertIs(entry.wake_login_cursor((10,10),stop,allow_visible=True),expected)
+                if expected:api.mouse_event.assert_called_once_with(entry.wc.MOUSEEVENTF_MOVE,3,0,0,0)
+                else:api.mouse_event.assert_not_called()
+
     def test_title_wake_is_bounded_and_requires_fresh_authorization(self):
         hints=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
                ('退出',1238,664),('版本号:1.0.0.36',84,682)]
@@ -500,6 +521,12 @@ class TestEntry(unittest.TestCase):
                 result,clicks,_=self.replay(login+title+[(10,caption)]*2,profile=profile,background=bg)
                 self.assertEqual(clicks,[(10,(640,509))])
                 self.assertEqual((fg.call_count,post.call_count),(0,1) if bg else (1,0))
+                if not bg:self.assertTrue(fg.call_args.kwargs.get('allow_visible'))
+        progress=[]
+        with patch('entry.wake_login_cursor',return_value=True):
+            self.replay([(10,Cue('idle',stage='title_hint'))]*8,progress=progress)
+        self.assertIn(entry.TITLE_MOVE,progress)
+        self.assertNotIn('登录 · 已轻移隐藏鼠标，重新核对登录画面',progress)
         with patch('entry.wake_background_title',return_value=True) as post:
             self.assertFalse(self.replay(login+title+[(10,caption)],profile=profile,background=True)[1])
             post.assert_called_once()

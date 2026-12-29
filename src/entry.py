@@ -653,7 +653,7 @@ def pressed():
     return any(down(k) for k in (1,2,4,16,17,18,91,92,0x77))
 
 
-def wake_login_cursor(identity,stop,*,mouse_guard=False):
+def wake_login_cursor(identity,stop,*,mouse_guard=False,allow_visible=False):
     """True after a move, False if unnecessary, None to discard a stale frame."""
     h=identity[0]
     def ready():
@@ -661,13 +661,16 @@ def wake_login_cursor(identity,stop,*,mouse_guard=False):
                 and owner(h)==identity and not read_only(h) and not w.IsIconic(h)
                 and w.IsWindowEnabled(h) and not pressed())
     try:
-        if w.GetCursorInfo()[0]!=0:return False
+        shown=w.GetCursorInfo()[0]!=0
+        # A visible cursor can still leave a title caption asleep. Only the
+        # verified title hint may ask for that nudge.
+        if shown and not allow_visible:return False
         if not ready():return None
         last=win32api.GetLastInputInfo()
         if (stop.wait(.35) or last!=win32api.GetLastInputInfo()
-                or w.GetCursorInfo()[0]!=0 or not ready()):return None
+                or (w.GetCursorInfo()[0]!=0)!=shown or not ready()):return None
         with mouse_gesture(h,mouse_guard,foreground=True):
-            if mouse_guard and (not ready() or w.GetCursorInfo()[0]!=0):return None
+            if mouse_guard and (not ready() or (w.GetCursorInfo()[0]!=0)!=shown):return None
             win32api.mouse_event(wc.MOUSEEVENTF_MOVE,3,0,0,0)
         return True
     except (OSError,win32api.error):
@@ -1332,16 +1335,20 @@ class Entry(QObject):
                           and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
                           and (identity,'enter') not in flow.used and wake_key not in cursor_woken)
                 if may_wake and not bg and (auto_login or cue.kind=='enter' or cue.stage=='title_hint'):
-                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard)
+                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard,
+                                           allow_visible=cue.stage=='title_hint')
                     if woke:
                         cursor_woken.add(wake_key)
-                        show('登录 · 已轻移隐藏鼠标，重新核对登录画面')
+                        if cue.stage=='title_hint':
+                            trace_ui('entry','title_wake','sent')
+                            show(TITLE_MOVE)
+                        else:show('登录 · 已轻移隐藏鼠标，重新核对登录画面')
                     if woke is not False:
                         flow.previous=None
                         continue
                 if cue.stage=='title_hint':
-                    # A visible cursor can also leave the caption asleep. Use
-                    # window messages for that case, including in a child session.
+                    # Window messages cover a background client, or a foreground
+                    # nudge that was not sent. An entry still requires the caption.
                     if may_wake and wake_background_title(self.run_identity,layout,self.stop,foreground=not bg):
                         cursor_woken.add(wake_key)
                         trace_ui('entry','title_wake','sent')
