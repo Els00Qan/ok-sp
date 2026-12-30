@@ -48,7 +48,8 @@ class RosterDirectorTests(unittest.TestCase):
         self.clock.return_value=t+age
         return self.d.control(self.frame,t,None,self.attack,self.send,42,
                               dict(guard=True,dodge=True,auto_combat=True,team_rotation=self.d.plan),
-                              self.valid,self.frame.shape,Mock(pending=False),move)
+                              self.valid,self.frame.shape,
+                              Mock(pending=False,hold_confirmed=False,in_combat=False),move)
 
     def keys(self):
         return [c.args[1] for c in self.send.call_args_list]
@@ -251,7 +252,8 @@ class RosterDirectorTests(unittest.TestCase):
         self.clock.return_value=10.49
         check=Mock(return_value=True)
         self.assertTrue(self.d.control(self.frame,10.45,None,self.attack,self.send,42,
-                        {'guard':True,'auto_combat':True},self.valid,self.frame.shape,Mock(pending=False),'',
+                        {'guard':True,'auto_combat':True},self.valid,self.frame.shape,
+                        Mock(pending=False,hold_confirmed=False,in_combat=False),'',
                         recheck=check))
         check.assert_called_once()
         self.assertFalse(self.keys())
@@ -266,7 +268,8 @@ class RosterDirectorTests(unittest.TestCase):
             return False
         self.clock.return_value=10.49
         self.assertTrue(self.d.control(self.frame,10.45,None,self.attack,self.send,42,
-                        {'auto_combat':True},self.valid,self.frame.shape,Mock(pending=False),'',
+                        {'auto_combat':True},self.valid,self.frame.shape,
+                        Mock(pending=False,hold_confirmed=False,in_combat=False),'',
                         recheck=change_window))
         self.assertFalse(self.keys())
 

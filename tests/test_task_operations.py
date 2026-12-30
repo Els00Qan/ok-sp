@@ -196,7 +196,7 @@ class TaskOperations(unittest.TestCase):
         journal=Journal()
         d=Director(preset('cinderella'),journal,Mock())
         d.background=True
-        d.rotation=Mock(slot=1,step=2,reason='',rounds=0)
+        d.rotation=Mock(slot=1,step=2,reason='',rounds=0,retries=0)
         with (patch.object(d,'decide',return_value='E'),patch('rotation_driver.down',return_value=False),
               patch('rotation_driver.time.monotonic',return_value=1.)):
             d.tick(self.frame,1.,None,Mock(),Mock(return_value=True),1,{},lambda:True,None)
@@ -215,7 +215,7 @@ class TaskOperations(unittest.TestCase):
     def rotation(self):
         d=Director(preset('detective'),Journal(),Mock())
         d.background=True
-        d.rotation=Mock(slot=1,step=2,reason='',rounds=0)
+        d.rotation=Mock(slot=1,step=2,reason='',rounds=0,retries=0)
         self.enterContext(patch('rotation_driver.down',return_value=False))
         clock=self.enterContext(patch('rotation_driver.time.monotonic'))
         def tick(key,now,sent=True):
