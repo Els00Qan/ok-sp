@@ -12,7 +12,9 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 25
+    # v1.0.0 adds ~100 offline test files; the full suite takes about 28 minutes
+    # on windows-latest. Leave headroom for runner jitter.
+    timeout-minutes: 45
 
     env:
       PYTHONIOENCODING: 'UTF-8'
