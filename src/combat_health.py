@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from combat import simple_hud_state
+from defense_hp import DefenseHP
 from ui_guard import UiOperation
 
 
@@ -92,6 +93,7 @@ class Pending:
     seen: int = 0
     warned: bool = False
     operation: object = None
+    warning_id: int = None
 
 
 class HoldWatch:
@@ -246,7 +248,7 @@ class HoldTrace:
 class CombatHealth:
     """Worker-owned decisions. The UI reads only the published value."""
     def __init__(self, journal, clips, notify):
-        self.journal = journal
+        self.hp = DefenseHP(journal)
         self.clips = clips
         self.notify = notify
         self.hold = HoldWatch()
@@ -258,6 +260,16 @@ class CombatHealth:
         self.published = {}
         self.last_notice = -100.
         self.pause('等待战斗')
+
+    @property
+    def journal(self):
+        return self.hp.journal
+
+    @journal.setter
+    def journal(self, journal):
+        # The worker may select a larger journal immediately before a run.
+        # Warning, input and observation IDs must share one sequence space.
+        self.hp.journal = journal
 
     def publish(self, attack):
         self.published = dict(background=self.route, defense=self.feedback, attack=attack,
@@ -271,6 +283,7 @@ class CombatHealth:
         return row
 
     def pause(self, reason, *, cut=True):
+        self.hp.pause()
         self.holds.stop('interrupted')
         if self.pending:
             self.finish('interrupted', self.last)
@@ -282,6 +295,7 @@ class CombatHealth:
         self.publish(reason)
 
     def lost_capture(self, stamp):
+        self.hp.pause('capture_lost')
         if self.last is not None:
             row = self.journal.add('attack_feedback', background=self.route, reason='capture_lost',**self.holds.link())
             self.clips.trigger(row, stamp)
@@ -310,16 +324,18 @@ class CombatHealth:
         row = self.journal.add('defense_feedback', move=p.move, input_seq=p.seq,
                                background=p.bg, attempts=p.attempts, reason=reason,
                                elapsed_ms=round(1000 * max(0., stamp-p.start)),
+                               **({'warning_id':p.warning_id} if p.warning_id else {}),
                                **(p.operation.link() if p.operation else {}))
         if reason in ('persistent', 'uncertain'):
             self.warn(row, stamp, self.feedback)
             p.warned = True
             self.pending = p
 
-    def observe(self, img, stamp, bg, cue, decision, *, check_hold=False):
+    def observe(self, img, stamp, bg, cue, decision, *, check_hold=False, evidence=None):
         if self.last is not None and (self.route != bg or not 0 < stamp-self.last <= .45):
             self.pause('重新确认战斗', cut=False)
         self.route, self.last = bg, stamp
+        self.hp.observe(img, stamp, evidence)
         self.holds.observe(img,stamp)
         self.clips.sample(img, stamp, bg, force=decision in ('first','repeat'))
         p = self.pending
@@ -351,7 +367,8 @@ class CombatHealth:
             self.warn(row, stamp, self.hold.status)
         return reason == 'retry_hold'
 
-    def dispatched(self, row, stamp, decision, operation=None):
+    def dispatched(self, row, stamp, decision, operation=None, *, sent_at=None, frame=None):
+        self.hp.dispatched(row, stamp, sent_at, frame)
         if row['result'] != 'sent':
             self.feedback = '未发送' if row['result']=='not_sent' else '投递结果未知'
         elif decision in ('first','repeat'):
@@ -360,7 +377,8 @@ class CombatHealth:
                 self.pending.attempts += 1
             else:
                 if self.pending and self.pending.operation:self.pending.operation.finish('interrupted')
-                self.pending = Pending(row['move'], row['seq'], stamp, row['background'])
+                self.pending = Pending(row['move'], row['seq'], stamp, row['background'],
+                                       warning_id=row.get('warning_id'))
             self.pending.operation=operation
             self.feedback = '已投递，等待画面' if row['background'] else '已发送，等待画面'
             if self.pending.warned:

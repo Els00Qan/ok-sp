@@ -64,6 +64,31 @@ class RoomSearch(Replay):
         self.assertFalse(self.step(5.4,hall(17),('supply',624,288)).action)
         self.assertEqual(self.step(5.7,hall(18),('supply',624,288)).action,'walk')
 
+    def test_flickering_walls_do_not_keep_turning_away_from_the_door(self):
+        # The avatar moves, but the camera faces the same wall. Exposure
+        # changes by eight levels between samples, even after a real slide.
+        for i in range(12):
+            scene=hall(i,54 if self.r.reframes else 0)
+            self.step(.1+i*.31,cv2.add(scene,8*(i%2)))
+        self.assertEqual(self.sent,[('turn_right','search')]*2+
+                         [('left','reframe'),('back','reframe_back')])
+        self.assertFalse(self.r.door_progress or self.r.passage)
+        self.assertFalse(self.step(4.,hall(13),('supply',624,288)).action)
+        self.assertEqual(self.step(4.3,hall(14),('supply',624,288)).action,'walk')
+
+    def test_exposure_change_alone_is_not_a_fresh_room(self):
+        for i in range(12):
+            self.step(.1+i*.31,cv2.add(hall(0),8*(i%2)))
+        self.assertEqual(self.sent,[('turn_right','search')]*2)
+        self.assertFalse(self.r.reframes or self.r.recovery_reason)
+
+    def test_responsive_camera_with_flicker_does_not_reframe(self):
+        for i in range(7):
+            self.step(.1+i*.31,cv2.add(hall(i,-52*i),8*(i%2)))
+        self.assertGreaterEqual(self.r.searches,2)
+        self.assertTrue(all(move=='turn_right' for move,_ in self.sent))
+        self.assertFalse(self.r.reframes or self.r.recovery_reason)
+
     def test_frozen_or_unsettled_frames_never_authorize_reverse(self):
         self.scan()
         for t,n,dx in ((2.2,6,54),(2.5,6,54),(2.8,7,90)):

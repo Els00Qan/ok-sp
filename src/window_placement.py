@@ -1,15 +1,27 @@
 """Remember the assistant window in Qt logical coordinates, independently of game pixels."""
 import json
 import logging
-from PySide6.QtCore import QObject, QEvent, QRect, QTimer, Qt
+from PySide6.QtCore import QObject, QEvent, QRect, QSize, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from config_store import atomic_write_text
 
 
+# Only the first launch uses this size. A saved or user-resized window may be taller.
+DEFAULT_WIDTH,DEFAULT_HEIGHT=1220,800
+MINIMUM=QSize(900,620)
+
+
 def initial_rect(area):
-    width=min(1220,area.width(),max(900,area.width()-36))
-    height=min(945,area.height(),max(620,area.height()-48))
+    width=min(DEFAULT_WIDTH,area.width(),max(MINIMUM.width(),area.width()-36))
+    height=min(DEFAULT_HEIGHT,area.height(),max(MINIMUM.height(),area.height()-48))
     return QRect(area.x()+(area.width()-width)//2,area.y()+(area.height()-height)//2,width,height)
+
+
+def fit_rect(rect,area,minimum):
+    size=rect.size().expandedTo(minimum).boundedTo(area.size())
+    x=max(area.left(),min(rect.x(),area.right()-size.width()+1))
+    y=max(area.top(),min(rect.y(),area.bottom()-size.height()+1))
+    return QRect(x,y,size.width(),size.height())
 
 
 def placement(data, screens, primary, minimum):
@@ -20,11 +32,7 @@ def placement(data, screens, primary, minimum):
     if width<=0 or height<=0:return
     area=screens.get(data.get('screen')) if isinstance(data.get('screen'),str) else None
     if area is None:area=primary
-    width=min(area.width(),max(minimum.width(),width))
-    height=min(area.height(),max(minimum.height(),height))
-    x=max(0,min(x,area.width()-width))
-    y=max(0,min(y,area.height()-height))
-    return QRect(area.x()+x,area.y()+y,width,height)
+    return fit_rect(QRect(area.x()+x,area.y()+y,width,height),area,minimum)
 
 
 class WindowPlacement(QObject):
@@ -41,10 +49,19 @@ class WindowPlacement(QObject):
         except (OSError,ValueError):data=None
         screens={screen.name():screen.availableGeometry() for screen in QGuiApplication.screens()}
         primary=QGuiApplication.primaryScreen().availableGeometry()
-        rect=placement(data,screens,primary,panel.minimumSize())
+        rect=placement(data,screens,primary,MINIMUM)
+        # Restore the target monitor before applying its smaller minimum. Qt
+        # would otherwise enlarge the saved rect to fit the primary screen's floor.
+        target=QGuiApplication.screenAt(rect.center()) if rect else None
+        if target and target!=panel.screen():
+            panel.setScreen(target)
+        self.area_connection=None
+        self.fit_pending=False
+        self.watch_screen(panel.screen())
+        panel.windowHandle().screenChanged.connect(self.watch_screen)
         if not rect:
             panel.setGeometry(initial_rect(panel.screen().availableGeometry()))
-        if rect:
+        else:
             self.last=data
             panel.setGeometry(rect)
             panel.collapsed=data.get('collapsed') is True
@@ -52,6 +69,22 @@ class WindowPlacement(QObject):
             if data.get('maximized') is True:
                 panel.setWindowState(Qt.WindowMaximized)
         panel.installEventFilter(self)
+
+    def watch_screen(self,screen):
+        if screen is None:return
+        if self.area_connection is not None:
+            QObject.disconnect(self.area_connection)
+        self.area_connection=screen.availableGeometryChanged.connect(self.work_area_changed)
+        self.work_area_changed(screen.availableGeometry())
+
+    def work_area_changed(self,area):
+        if not area.isValid():return
+        self.panel.setMinimumSize(MINIMUM.boundedTo(area.size()))
+        # Allow the native move / DPI change to settle before constraining
+        # the window. Ordinary moves on the same monitor remain unrestricted.
+        if self.shown:
+            self.fit_pending=True
+            self.timer.start(450)
 
     def eventFilter(self,obj,event):
         kind=event.type()
@@ -69,6 +102,12 @@ class WindowPlacement(QObject):
         maximized=panel.isMaximized()
         rect=panel.normalGeometry() if maximized or panel.isMinimized() else panel.geometry()
         if not rect.isValid():return
+        if self.fit_pending and not maximized and not panel.isMinimized():
+            self.fit_pending=False
+            fitted=fit_rect(rect,panel.screen().availableGeometry(),panel.minimumSize())
+            if fitted!=rect:
+                panel.setGeometry(fitted)
+                rect=panel.geometry()
         screen=QGuiApplication.screenAt(rect.center()) or panel.screen()
         area=screen.availableGeometry()
         data=dict(screen=screen.name(),left=rect.x()-area.x(),top=rect.y()-area.y(),

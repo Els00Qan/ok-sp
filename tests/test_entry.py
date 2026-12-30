@@ -13,9 +13,40 @@ UPDATE=[('提示',641,263),('更新已完成，请重新启动游戏',639,357),(
 TITLE=[('服务器',640,500),('点击进入游戏',642,575)]
 LAUNCH=[('开始游戏',1100,575)]
 SAVED=[('138****0000',530,325),('一键登录',640,454),('登录其他账号',640,494)]
+CN_MENU=[('公告',1238,182),('设置',1237,250),('登出',1238,316),('修复',1236,382),
+         ('退出',1238,664),('版本号：1.0.0.41',82,682)]
+CN_LOGO=CN_MENU+[('白银之城',631,328)]
 
 
 class TestEntry(unittest.TestCase):
+    def test_start_caption_survives_clipped_logo_subtitle_in_centre_crop(self):
+        full=CN_MENU+[('CLI',530,508),('CK',577,508),('START',724,508)]
+        img=np.zeros((720,1280,3),np.uint8)
+        def read(center):
+            reader=Mock()
+            reader.words.side_effect=[center,full,[('CLICKTOSTART',641,508)]]
+            return entry.recognize(img,False,reader)
+        first=read([('ACE',677,372)])
+        self.assertEqual(first,Cue('enter',entry.TITLE_POINT))
+        self.assertEqual(read([('LACE',672,374)]),first)
+        self.assertEqual(self.replay([(10,first)]*2,background=True)[1],[(10,entry.TITLE_POINT)])
+        for extra in [('ACE',640,372),('ACE',677,342),('PLACE',677,372),
+                      ('确认',677,372),('其他弹窗',636,342),('登录验证',680,350)]:
+            with self.subTest(extra=extra):
+                self.assertFalse(entry.title_obstructed([('ACE',677,372)]))
+                self.assertTrue(entry.title_obstructed([('ACE',677,372),extra]))
+                self.assertFalse(read([('ACE',677,372),extra]).point)
+        for caption in ([],[('CLICK',640,508)]):
+            self.assertFalse(classify(CN_MENU+[('ACE',677,372)]+caption).point)
+
+    def test_partial_caption_in_center_crop_never_counts_as_blank(self):
+        img=np.zeros((720,1280,3),np.uint8)
+        for partial in ('START','CLICK','重新登录','其他按钮'):
+            reader=Mock()
+            reader.words.side_effect=[[(partial,618,506)],CN_LOGO,[],[]]
+            result=entry.recognize(img,False,reader)
+            self.assertFalse(result.missing_caption or result.point)
+
     def test_launcher_and_login_receipts_veto_sensitive_actions_outside_the_button(self):
         reader=Mock()
         img=np.zeros((720,1280,3),np.uint8)
@@ -176,6 +207,18 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(classify(rows,read_title=local),Cue('enter',(640,509)))
         local.return_value=[('CLICK',554,508),('START',728,508)]
         self.assertFalse(classify(rows,read_title=local).point)
+
+    def test_cn_logo_fragments_only_allow_a_new_exact_read_in_the_logo_box(self):
+        for text in ('银之城','门银城','白银城','门银之城','日银之城'):
+            with self.subTest(text=text):
+                rows=CN_MENU+[(text,631,332)]
+                weak=classify(rows)
+                self.assertEqual((weak.kind,weak.stage,weak.point),('idle','title_hint',()))
+                self.assertFalse(weak.missing_caption)
+                self.assertTrue(classify(rows,read_logo=lambda:True).missing_caption)
+                for bad in (CN_MENU+[(text,631,450)],rows+[('验证码',630,423)],
+                            rows+[('START',640,509)],rows+[('取消',700,477)]):
+                    self.assertFalse(classify(bad,read_logo=lambda:True).missing_caption)
 
     def test_dim_title_is_reread_without_accepting_partial_caption(self):
         img=np.zeros((720,1280,3),np.uint8)
@@ -369,14 +412,16 @@ class TestEntry(unittest.TestCase):
 
     def replay(self,sequence,folder=None,denied=False,overlap=0,multiple=False,step=1.3,background=None,
                launch=True,starting=0,sole=None,monthly=True,uid='',valid_path=True,profile=entry.DEFAULT_SERVER,channel=None,
-               f8_after=None,progress=None,retry_game=None,retry_uid='',retry_probe=None):
+               f8_after=None,progress=None,retry_game=None,retry_uid='',retry_probe=None,missing_frames=0,
+               running_game_only=False):
         # One entry per iteration. The first frame of a new window is used to focus it.
         task=Entry()
         task.run_identity=retry_game
         task.run_uid=retry_uid
         if progress is not None:task.progress.connect(progress.append)
         task.server_profile=profile
-        task.plan=Mock(background=bool(background),launch=launch,monthly_prompt=monthly)
+        task.plan=Mock(background=bool(background),launch=launch,monthly_prompt=monthly,
+                       running_game_only=running_game_only)
         tick=[-1]
         launches=[]
         events=[]
@@ -390,10 +435,11 @@ class TestEntry(unittest.TestCase):
         def dispatch(who,p,*args,mouse_guard=False):
             events.append((who[0],p))
             return True
-        def retry(who,cue,layout,stop,refresh,*,cursor_sync,mouse_guard=False):
+        def retry(who,cue,layout,stop,refresh,*,cursor_sync,mouse_guard=False,valid=None):
             if retry_probe:
                 if not retry_probe(refresh):return 'changed'
             elif not refresh():return 'changed'
+            if valid and not valid(who[0]):return 'changed'
             dispatch(who,cue.point)
             return 'sent'
         with ExitStack() as stack:
@@ -419,7 +465,13 @@ class TestEntry(unittest.TestCase):
             stub('read_only',return_value=denied)
             focus=stub('focus')
             stub('w',GetForegroundWindow=lambda:state()[0] if background is None else 99,IsIconic=lambda h:False)
-            stub('Capture').return_value.grab.return_value=np.full((720,1280,3),56,np.uint8)
+            grab=stub('Capture').return_value.grab
+            grab.return_value=np.full((720,1280,3),56,np.uint8)
+            if missing_frames:
+                def delayed_frame(_):
+                    if tick[0]<missing_frames:raise RuntimeError('窗口画面不可用，等待游戏恢复')
+                    return grab.return_value
+                grab.side_effect=delayed_frame
             stub('Vision')
             stub('recognize',side_effect=detect)
             stub('click',side_effect=dispatch)
@@ -451,6 +503,16 @@ class TestEntry(unittest.TestCase):
         result,events,starts=self.replay([(10,classify(SAVED))]*12,**options)
         self.assertIn('登录状态改变',result)
         self.assertEqual((events,starts),([],0))
+
+    def test_outer_retry_stops_on_one_conflict_even_if_the_other_uid_is_missing(self):
+        uid,other='1000000001','1000000002'
+        for kind in ('world','resume'):
+            frames=[(10,Cue(kind))]*12
+            for samples in ([other,'',uid,uid],[uid,other,uid,uid],['',other,'',uid,uid]):
+                result,events,starts=self.replay(frames,background=True,retry_game=(10,10,100.),
+                                                 retry_uid=uid,uid=samples,monthly=False)
+                self.assertIn('账号已变化',result)
+                self.assertEqual((events,starts),([],0))
 
     def test_outer_retry_recovers_when_same_account_reappears(self):
         uid='1000000001'
@@ -532,6 +594,121 @@ class TestEntry(unittest.TestCase):
                     self.assertEqual(bool(local.call_args.kwargs.get('foreground')),not bg)
                     if bg:physical.assert_not_called()
                     if not profile.international:self.assertFalse(any('国际服' in t for t in progress))
+
+    def test_cn_background_blank_title_waits_then_rechecks_twice_and_sends_once(self):
+        hint=classify(CN_LOGO)
+        self.assertTrue(hint.missing_caption)
+        options=dict(step=1,background=True,channel=entry.LAUNCHER)
+        log=[]
+        def probe(identity,cue,layout,stop,refresh,*,cursor_sync,mouse_guard,valid):
+            self.assertEqual(identity,(10,10))
+            self.assertTrue(cue.matches(hint))
+            self.assertFalse(cursor_sync or mouse_guard)
+            self.assertTrue(refresh())
+            self.assertTrue(refresh())
+            self.assertTrue(valid(identity[0]))
+            with patch('entry.game_identity',return_value=(10,10,999.)):
+                self.assertFalse(valid(identity[0]))
+            return 'sent'
+        with (patch('entry.wake_background_title',return_value=True) as wake,
+              patch('entry.pressed',return_value=False),patch('entry._retry_background',side_effect=probe) as send):
+            title=[(10,hint)]
+            self.replay(title*11,**options)
+            send.assert_not_called()
+            wake.reset_mock()
+            frames=[(10,Cue('auth'))]*2+[(10,Cue('resources'))]*3+[(10,Cue('loading'))]*2
+            frames+=title*35+[(10,Cue('world'))]*13
+            self.assertEqual(self.replay(frames,progress=log,**options),(entry.READY,[],0))
+            wake.assert_called_once()
+            send.assert_called_once()
+            self.assertIn(entry.TITLE_CHECK,log)
+            self.assertEqual(log.count(entry.TITLE_PROBE),1)
+            self.assertIn(entry.TITLE_PENDING,log)
+
+    def test_cn_probe_flickering_logo_rereads_without_repeating_activation(self):
+        hint=classify(CN_LOGO)
+        weak=classify(CN_MENU+[('门银之城',630,332)])
+        def probe(identity,cue,layout,stop,refresh,**_):
+            for _ in range(2):
+                with patch('entry.recognize',side_effect=[weak,weak,hint]) as read:
+                    self.assertTrue(refresh())
+                    self.assertEqual(read.call_count,3)
+            return 'sent'
+        with (patch('entry.wake_background_title',return_value=True),
+              patch('entry.pressed',return_value=False),patch('entry._retry_background',side_effect=probe) as send):
+            log=[]
+            self.replay([(10,hint)]*35,background=True,channel=entry.LAUNCHER,progress=log)
+            send.assert_called_once()
+            self.assertEqual(log.count(entry.TITLE_PROBE),1)
+
+    def test_cn_probe_logo_rereads_are_bounded_and_abort_on_other_screens(self):
+        hint,weak=classify(CN_LOGO),classify(CN_MENU)
+        for other in (weak,Cue('idle'),Cue('auth'),Cue('review'),Cue('world'),Cue('enter',entry.TITLE_POINT)):
+            def probe(identity,cue,layout,stop,refresh,**_):
+                with patch('entry.recognize',side_effect=[weak,other,weak,hint]) as read:
+                    self.assertFalse(refresh())
+                    self.assertEqual(read.call_count,entry.TITLE_LOGO_READS if other==weak else 2)
+                return 'changed'
+            with (self.subTest(other=other),patch('entry.wake_background_title',return_value=True),
+                  patch('entry.pressed',return_value=False),patch('entry._retry_background',side_effect=probe) as send):
+                self.replay([(10,hint)]*35,background=True,channel=entry.LAUNCHER)
+                send.assert_called_once()
+
+    def test_cn_background_probe_rejects_changed_window_prompt_stop_and_auth(self):
+        hint=classify(CN_LOGO)
+        for replacement in (Cue('auth'),Cue('review'),classify(CN_MENU),Cue('enter',entry.TITLE_POINT),
+                            Cue('world'),'window','stop'):
+            def probe(identity,cue,layout,stop,refresh,**_):
+                self.assertTrue(refresh())
+                if replacement=='window':
+                    with patch('entry.game_identity',return_value=(10,10,101.)):self.assertFalse(refresh())
+                elif replacement=='stop':
+                    with patch('entry.down',return_value=True):self.assertFalse(refresh())
+                else:
+                    with patch('entry.recognize',return_value=replacement):self.assertFalse(refresh())
+                return 'changed'
+            with (self.subTest(replacement=replacement),patch('entry.wake_background_title',return_value=True),
+                  patch('entry.pressed',return_value=False),patch('entry._retry_background',side_effect=probe) as send):
+                log=[]
+                self.assertEqual(self.replay([(10,hint)]*35,background=True,channel=entry.LAUNCHER,progress=log),
+                                 (entry.STOP,[],0))
+                send.assert_called_once()
+                self.assertNotIn(entry.TITLE_PROBE,log)
+
+    def test_blank_title_probe_needs_verified_cn_background_and_fresh_stable_logo(self):
+        from server_profile import ServerProfile
+        hint=classify(CN_LOGO)
+        title=[(10,hint)]*22
+        menu=[(10,classify(CN_MENU))]*22
+        for sequence,options in [(title,dict(channel=None)),(title,dict(background=None)),
+                                 (title,dict(profile=ServerProfile(uid='1000000001'))),
+                                 (title,dict(channel=entry.GLOBAL_LAUNCHER,profile=ServerProfile('global','EU'))),
+                                 (title,dict(launch=False)),(title,dict(f8_after=5)),(menu,{}),
+                                 (menu+[(10,hint)],{}),(title[:6]+[(10,Cue('auth'))]*2+title,{}),
+                                 (title[:6]+[(10,Cue('loading'))]*2+title,{})]:
+            with (self.subTest(last=sequence[-1],options=options),
+                  patch('entry.wake_login_cursor',return_value=False),
+                  patch('entry.wake_background_title',return_value=True),
+                  patch('entry.pressed',return_value=False),patch('entry._retry_background') as send):
+                args=dict(channel=entry.LAUNCHER,background=True)
+                args.update(options)
+                self.assertEqual(self.replay(sequence,**args)[1:],([],0))
+                send.assert_not_called()
+        for woke,busy in ((False,False),(True,True)):
+            with (patch('entry.wake_background_title',return_value=woke),
+                  patch('entry.pressed',return_value=busy),patch('entry._retry_background') as send):
+                self.assertEqual(self.replay(title,background=True,channel=entry.LAUNCHER)[1:],([],0))
+                send.assert_not_called()
+
+    def test_caption_becomes_visible_before_grace_uses_normal_entry_only(self):
+        hint=classify(CN_LOGO)
+        caption=classify(CN_LOGO+[('CLICK TO START',640,509)])
+        frames=[(10,hint)]*7+[(10,caption)]*2+[(10,hint)]*15+[(10,Cue('world'))]*12
+        with (patch('entry.wake_background_title',return_value=True),patch('entry.pressed',return_value=False),
+              patch('entry._retry_background') as probe):
+            self.assertEqual(self.replay(frames,background=True,channel=entry.LAUNCHER),
+                             (entry.READY,[(10,entry.TITLE_POINT)],0))
+            probe.assert_not_called()
 
     def test_english_10041_bulletins_needs_full_menu_and_unobstructed_start(self):
         # English UI on the CN client. "New" is a separate badge above Bulletins.
@@ -704,6 +881,28 @@ class TestEntry(unittest.TestCase):
                 api.SetCursorPos.assert_not_called()
                 api.mouse_event.assert_not_called()
 
+    def test_binding_reacquires_two_samples_after_uid_fade_only_on_same_window(self):
+        from server_profile import ServerProfile
+        uid='1000000001'
+        profile=ServerProfile('global','Asia',uid=uid)
+        for kind in ('world','resume'):
+            frames=[(10,Cue(kind))]*24
+            for samples in (['',uid,uid],[uid,'',uid,uid],['','',uid,uid]):
+                with self.subTest(kind=kind,samples=samples):
+                    progress=[]
+                    result=self.replay(frames,profile=profile,uid=samples,monthly=False,progress=progress)
+                    self.assertEqual(result,(entry.READY,[],0))
+                    self.assertTrue(any('UID' in text for text in progress))
+            for samples in (['1000000002','',uid,uid],[uid,'1000000002',uid,uid]):
+                message,clicks,restarts=self.replay(frames,uid=samples,profile=profile,monthly=False)
+                self.assertIn('不符',message)
+                self.assertEqual((clicks,restarts),([],0))
+            for changed,stop_at in ((frames[:4]+[(12,Cue(kind))]*20,None),(frames,4)):
+                message,clicks,restarts=self.replay(changed,profile=profile,uid=['',uid,uid],
+                                                   monthly=False,f8_after=stop_at)
+                self.assertNotEqual(message,entry.READY)
+                self.assertEqual((clicks,restarts),([],0))
+
     def test_pinned_daily_requires_two_uid_reads_before_resume_or_world(self):
         from server_profile import ServerProfile
         uid='1000000001'
@@ -803,6 +1002,16 @@ class TestEntry(unittest.TestCase):
             self.assertIn('未退出',result)
             self.assertEqual((events,n),([],0))
 
+    def test_missing_frames_expire_without_click_or_relaunch(self):
+        trace=[(10,Cue('world'))]*42
+        progress=[]
+        result=self.replay(trace,step=10,background=True,missing_frames=len(trace),progress=progress)
+        self.assertEqual(result,(entry.ENTRY_TIMEOUT,[],0))
+        self.assertIn('等待有效窗口画面',progress)
+        # Recovery inside the grace period should still accept the world.
+        self.assertEqual(self.replay(trace,step=10,background=True,missing_frames=30),
+                         (entry.READY,[],0))
+
     def test_long_loading_becomes_read_only(self):
         trace=[(10,classify(TITLE))]*3+[(10,Cue('loading'))]*15
         self.assertEqual(self.replay(trace+[(10,Cue('world'))]*2,step=22)[0],entry.READY)
@@ -853,6 +1062,32 @@ class TestEntry(unittest.TestCase):
         result,events,launches=self.replay(frames+[(10,Cue('world'))]*6,step=21,background=True)
         self.assertEqual((result,events,launches),(entry.READY,[(10,(642,575))],0))
 
+    def test_title_timeout_is_bounded_and_only_accepts_world_during_grace(self):
+        for rows in (CN_MENU,CN_LOGO):
+            with (self.subTest(has_logo=rows==CN_LOGO),patch('entry.wake_background_title',return_value=True),
+                  patch('entry.pressed',return_value=False),patch('entry._retry_background',return_value='sent') as probe):
+                log=[]
+                frames=[(10,classify(rows))]*510
+                result=self.replay(frames,background=True,channel=entry.LAUNCHER,step=1,progress=log)
+                self.assertEqual(result,(entry.TITLE_TIMEOUT,[],0))
+                self.assertEqual(probe.call_count,int(rows==CN_LOGO))
+                waiting=[msg for msg in log if msg.startswith('标题页超时')]
+                self.assertEqual(len(waiting),entry.TITLE_RECHECK_LIMIT)
+                self.assertIn('（5/5）',waiting[-1])
+                self.assertFalse(any('自动继续' in msg for msg in waiting))
+        with patch('entry.wake_background_title',return_value=True),patch('entry._retry_background') as probe:
+            # A button showing up only after expiry cannot restart the input budget.
+            base=[(10,classify(CN_MENU))]*301+[(10,Cue('enter',entry.TITLE_POINT))]*9
+            self.assertEqual(self.replay(base+[(10,Cue('world'))]*16,background=True,step=1),
+                             (entry.READY,[],0))
+            probe.assert_not_called()
+
+    def test_entry_timeout_bounds_unreadable_frames_and_loading(self):
+        for cue in (Cue('idle'),Cue('loading'),Cue('resources')):
+            with self.subTest(cue=cue):
+                self.assertEqual(self.replay([(10,cue)]*180,step=10,background=True),
+                                 (entry.ENTRY_TIMEOUT,[],0))
+
     def test_update_wait_keeps_original_window_and_never_restarts(self):
         update=(10,classify(UPDATE))
         frames=[update]*12
@@ -896,6 +1131,19 @@ class TestEntry(unittest.TestCase):
             self.assertEqual(classify(rows+[('短信验证码',640,315)]),Cue('auth'))
             self.assertFalse(classify(rows+[('用户协议',640,319)]).point)
         self.assertEqual(classify([('连接中',644,104)]+TITLE),Cue('connecting'))
+
+    def test_running_only_never_opens_reuses_or_clicks_a_launcher(self):
+        opts=dict(running_game_only=True,background=True)
+        with patch('entry.resolve_launcher',side_effect=AssertionError('unexpected launcher lookup')):
+            for h in (0,1):
+                for launch in (True,False):
+                    frames=[(h,classify(LAUNCH,True))]*4
+                    self.assertEqual(self.replay(frames,launch=launch,**opts),(entry.RUNNING_REQUIRED,[],0))
+            self.assertEqual(self.replay([(0,None)]*5,starting=2,**opts),(entry.RUNNING_REQUIRED,[],0))
+            self.assertEqual(self.replay([(10,classify(UPDATE))]*4,**opts),(entry.MANUAL_RESTART,[],0))
+            trace=[(0,None)]*3+[(10,classify(TITLE))]*3+[(10,Cue('world'))]*12
+            self.assertEqual(self.replay(trace,starting=3,**opts),(entry.READY,[(10,(642,575))],0))
+            self.assertEqual(self.replay(trace[3:],launch=False,**opts),(entry.READY,[],0))
 
     def test_running_or_starting_game_never_needs_launcher(self):
         with patch('entry.official',side_effect=AssertionError('unexpected launcher lookup')):

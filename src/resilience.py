@@ -12,6 +12,7 @@ from replay import Journal
 RETRY_DELAY=5.0
 RETRY_MAX_ATTEMPTS=5
 RETRY_HINT='5 秒后自动继续'
+PAUSE_NOTICE='暂时卡住 · '
 
 # The diagnostic ring is independent of high-rate battle/selection inputs.
 # Never retain an error message, path, task text or account identifier here.
@@ -22,6 +23,15 @@ _STEPS=frozenset(('deadline overlay monthly_uid retry_uid reward route recovery 
                   'checkout_wait checkout_path menu sprint_timeout enter_wait start approach tab '
                   'phone notice pick card_wait chest_path cursor handoff hotel return bill page '
                   'weekly_receipt training_receipt weekly_return multiplier navigation combat confirm').split())
+
+
+def same_nav_point(previous,current):
+    """Same named navigation control at 720p. Never compare amounts or actions here."""
+    if not (isinstance(previous,tuple) and isinstance(current,tuple)
+            and len(previous)==len(current)==2):return False
+    from numbers import Real
+    return (all(isinstance(x,Real) and not isinstance(x,bool) for x in previous+current)
+            and all(abs(float(a)-float(b))<=5 for a,b in zip(previous,current)))
 
 
 def pause_events():
@@ -92,7 +102,7 @@ class PauseBackoff:
         reason=reason.replace('，已停止操作','').replace('，已停止，未结算','，未结算')
         reason=reason.replace('，请手动过门','，重新找门，不再续订')
         reason=reason.replace('，请手动对准','，重新定位').replace('，请手动靠近','，重新定位')
-        return f'{label}暂时卡住 · {delay:g} 秒后自动继续并重新识别 · 第 {self.count} 次 · {reason}'
+        return f'{label}{PAUSE_NOTICE}{delay:g} 秒后自动继续并重新识别 · 第 {self.count} 次 · {reason}'
 
 
 def recoverable(exc,stop=None):

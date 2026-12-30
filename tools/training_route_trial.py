@@ -14,7 +14,8 @@ import pythoncom
 from actions import BasicAttack, down
 from daily import Route, Ledger, dv, stable_detail, F2
 from entry import owner
-from key_bindings import apply_bindings, read_bindings
+from key_bindings import load_trial_bindings
+from key_catalog import hotkey_name, hotkey_vk
 from screen import locate, read_only, is_game, w
 
 OUT=ROOT/'runtime'/'training-navigation'
@@ -128,14 +129,15 @@ class Visit(Route):
 
 
 def main(pid,indices):
+    load_trial_bindings(ROOT)
+    log(f'开始实机导航测试，禁止开战和领奖，{hotkey_name()} 停止')
     h=locate()
-    if not h or owner(h)[1]!=pid or not is_game(h) or read_only(h) or down(0x77):
+    if not h or owner(h)[1]!=pid or not is_game(h) or read_only(h) or down(hotkey_vk()):
         raise RuntimeError('游戏身份、权限或停止键检查未通过')
-    apply_bindings(read_bindings(ROOT/'key_bindings.json'))
     stop=threading.Event()
     def cancel():
         while not stop.wait(.04):
-            if down(0x77) or (OUT/'stop').exists():
+            if down(hotkey_vk()) or (OUT/'stop').exists():
                 stop.set()
                 break
     threading.Thread(target=cancel,daemon=True).start()
@@ -160,7 +162,6 @@ if __name__=='__main__':
     pythoncom.CoInitialize()
     try:
         cv2.setNumThreads(1)
-        log('开始实机导航测试，禁止开战和领奖，F8 停止')
         main(int(sys.argv[1]),set(map(int,sys.argv[2:])))
     except Exception:
         traceback.print_exc()

@@ -1,6 +1,6 @@
 """Budget and daily route tests. No game input."""
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 from pathlib import Path
 import daily_vision as dv
 from daily import Daily, Ledger, Route, RewardApproach, start_stage
@@ -458,6 +458,136 @@ class DailyTakeover(unittest.TestCase):
                         Route.send(r,'click',(300,400),nav_check=lambda img:fresh)
                     self.assertEqual(clicks,[])
 
+    def test_mouse_conflicts_recheck_only_unsent_navigation(self):
+        for reason in ('busy','moved','timeout','pressed','switched','pending','trial','changed',
+                       'new_epoch','new_owner','stop','unmarked'):
+            with self.subTest(reason=reason):
+                r=self.route(budget=120)
+                r.h=1
+                r.epoch=r.stamp=0
+                r.shape=(720,1280)
+                r.valid=Mock(return_value=True)
+                r.wait=Mock()
+                r.book.pending=30 if reason=='pending' else 0
+                r.book.weekly_trial=reason=='trial'
+                now=[0.]
+                attempts=[]
+                def frame():
+                    r.stamp=now[0]
+                    if reason=='new_epoch':r.epoch+=1
+                    return 'fresh'
+                r.frame=Mock(side_effect=frame)
+                def after_delay(seconds):
+                    now[0]+=seconds
+                    if reason=='stop':raise RuntimeError('停止')
+                    if reason=='new_owner':r.valid.return_value=False
+                r.wait.side_effect=after_delay
+                def dispatch(h,move,seen,cfg,*args):
+                    a=cfg['attempt']
+                    attempts.append(a)
+                    if len(attempts)>3:return True
+                    a.pressed=reason=='pressed'
+                    a.switched=reason=='switched'
+                    a.cursor_moved=reason=='moved'
+                    a.cursor_wait_timeout=reason not in ('busy','moved')
+                    if reason=='busy':a.cursor_busy='按键占用'
+                    return False
+                check=Mock(return_value=(305,396))
+                if reason=='changed':check.side_effect=[(301,400),(310,400)]
+                def send():
+                    Route.send(r,'click',(300,400),0,nav_check=check,wait_cursor=reason!='unmarked')
+                with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.clock',side_effect=lambda:now[0]),patch('daily.background_input',side_effect=dispatch):
+                    if reason in ('busy','moved','timeout'):
+                        send()
+                        self.assertEqual(len({id(a) for a in attempts}),4)
+                        self.assertEqual(check.call_count,6)
+                        self.assertEqual([c.args[0] for c in r.wait.call_args_list if c.args[0]>=1],[3.,5.,8.])
+                    else:
+                        with self.assertRaises(RuntimeError):send()
+                        self.assertEqual(len(attempts),1)
+
+    def test_unpressed_navigation_requires_a_new_pair_after_a_blank_and_exits_on_change(self):
+        for mode in ('gap','unreadable','moved','pending','trial','rematch','stop'):
+            with self.subTest(mode=mode):
+                r=self.route(budget=120)
+                r.h=1
+                r.epoch=r.stamp=0
+                r.shape=(720,1280)
+                r.valid=Mock(return_value=True)
+                r.frame=Mock(return_value='fresh')
+                r.book.pending=0
+                r.book.weekly_trial=False
+                def wait(seconds):
+                    if seconds<1:
+                        if mode=='pending':r.book.pending=30
+                        if mode=='trial':r.book.weekly_trial=True
+                        if mode=='rematch':r.book.rematch_pending=True
+                        if mode=='stop':r.valid.return_value=False
+                r.wait=Mock(side_effect=wait)
+                def dispatch(h,move,seen,cfg,*args):
+                    cfg['attempt'].cursor_busy='按键占用'
+                    return send.call_count==2
+                p=(300,400)
+                replies={'gap':[p,None,(305,398),p],'unreadable':[None]*5,'moved':[p,(306,400)]}
+                check=Mock(side_effect=replies.get(mode,[p,p]))
+                with (patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.clock',return_value=.1),
+                      patch('daily.background_input',side_effect=dispatch) as send):
+                    if mode=='gap':
+                        Route.send(r,'click',p,1.35,nav_check=check,wait_cursor=True)
+                        self.assertEqual((check.call_count,send.call_count),(4,2))
+                        self.assertEqual(r.wait.call_args.args,(1.35,))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            Route.send(r,'click',p,1.35,nav_check=check,wait_cursor=True)
+                        self.assertEqual(send.call_count,1)
+
+    def test_menu_observation_retries_keep_original_window_and_do_not_send_keys(self):
+        from daily import nav_target,ObservationTimeout
+        from resilience import same_nav_point
+        r=self.route()
+        r.h,r.identity=7,23
+        r.stop=Mock()
+        r.stop.is_set.return_value=False
+        r.wait=Mock()
+        for replaced in (False,True):
+            r.stable=Mock(side_effect=[ObservationTimeout('缺帧'),ObservationTimeout('缺帧'),(305,402)])
+            with patch('daily.locate',return_value=7),patch('daily.owner',return_value=24 if replaced else 23),patch('daily.read_only',return_value=False):
+                if replaced:
+                    with self.assertRaisesRegex(RuntimeError,'窗口或权限'):nav_target(r,Mock(),'待办')
+                    self.assertEqual(r.stable.call_count,1)
+                else:
+                    self.assertEqual(nav_target(r,Mock(),'待办'),(305,402))
+                    self.assertEqual(r.stable.call_count,3)
+                    self.assertIs(r.stable.call_args.kwargs['same'],same_nav_point)
+            r.send.assert_not_called()
+            r.click.assert_not_called()
+
+    def test_navigation_tolerance_is_for_coordinates_only(self):
+        from resilience import same_nav_point
+        self.assertTrue(same_nav_point((110,230),(115,225)))
+        for invalid in (None,(),('scroll_up',),(110,236),(False,230),(110,float('nan')),
+                        (110,230,210),((110,230),210)):
+            self.assertFalse(same_nav_point((110,230),invalid))
+        self.assertFalse(dv.same_training_choice(((110,230),210),((111,231),209)))
+
+    def test_temporary_capture_loss_releases_keys_and_starts_a_new_pair(self):
+        from daily import CaptureUnavailable
+        import numpy as np
+        r=self.route()
+        r.h=1
+        r.epoch=0
+        r.shape=r.frame_adapter=None
+        r.valid=Mock(return_value=True)
+        r.wait=Mock()
+        raw=np.zeros((720,1280,3),np.uint8)
+        r.cam.grab.side_effect=[raw,CaptureUnavailable('黑帧'),raw,raw]
+        with patch('daily.w.GetForegroundWindow',return_value=2),patch('daily.defense_strip'):
+            result=r._read_stable(lambda img:(300,400),'待办',4)
+        self.assertEqual(result,(300,400))
+        self.assertEqual(r.epoch,1)
+        self.assertEqual(r.cam.grab.call_count,4)
+        r.attack.release.assert_called_once()
+
     def test_training_navigation_rechecks_after_wait_and_never_replays_a_press(self):
         for target,pressed,success in (((302,401),False,True),((309,400),False,False),
                                        (None,False,False),((300,400),True,False)):
@@ -564,7 +694,8 @@ class BattlePass(unittest.TestCase):
                 ('已达本周经验上限','',True),
                 ('','本周经验上限：12000/12000',True),
                 ('','本周经验上限:9800/12000',False),
-                ('','本周经验上限:0/0',False),
+                ('','本周经验上限:0/0',None),
+                ('','本周经验上限:12001/12000',None),
                 ('本周经验上限','',False),
                 ('','12000/12000',False)):
             with self.subTest(toast=toast,counter=counter):
@@ -585,25 +716,32 @@ class BattlePass(unittest.TestCase):
     def test_cap_before_or_after_click_exits_and_continues(self):
         for before in (True,False):
             r=self.route()
-            r.page.side_effect=['world','pass_tasks','pass_tasks','pass_tasks']
-            with patch('daily.dv.scene',return_value='pass_tasks'), \
+            r.page.side_effect=['world']+['pass_tasks']*(2 if before else 3)+['pass_track']*2
+            def red_dot(img,x,y,size=7):
+                return x==615  # 纪事 has a dot, 行录 has no pending claim
+            with patch('daily.dv.scene',side_effect=['pass_tasks']*(1 if before else 2)+['pass_track']), \
                  patch('daily.dv.pass_weekly_cap',side_effect=[True] if before else [False,True]), \
-                 patch('daily.dv.red',return_value=True),patch('daily.dv.gray'), \
+                 patch('daily.dv.red',side_effect=red_dot),patch('daily.dv.gray'), \
                  patch('daily.dv.locate',return_value=(936,659)):
                 r.execute()
-            self.assertEqual(r.click.call_args_list,[] if before else [call(936,659)])
+            self.assertEqual(r.click.call_args_list,[] if before else [call(936,659,page_check=ANY)])
             r.home.assert_called_once()
             r.stages.assert_called_once()
             self.assertEqual(r.free,0)
+            self.assertTrue(r.book.pass_capped)
 
     def test_cap_on_takeover_does_not_reopen_pass(self):
         r=self.route()
-        r.page.return_value='pass_tasks'
-        with patch('daily.dv.scene',return_value='pass_tasks'),patch('daily.dv.pass_weekly_cap',return_value=True):
+        r.page.side_effect=['pass_tasks','pass_track','pass_track']
+        with patch('daily.dv.scene',side_effect=['pass_tasks','pass_track']), \
+             patch('daily.dv.pass_weekly_cap',return_value=True), \
+             patch('daily.dv.red',return_value=False):
             r.execute()
         r.home.assert_called_once()
         r.menu.assert_not_called()
         r.stages.assert_called_once()
+        self.assertEqual(r.click.call_args_list,[])
+        self.assertTrue(r.book.pass_capped)
 
     def test_normal_claim_still_checks_track(self):
         r=self.route()
@@ -611,7 +749,7 @@ class BattlePass(unittest.TestCase):
         with patch('daily.dv.pass_reward',side_effect=[(936,659),(),()]):
             r.battle_pass()
         self.assertEqual(r.free,1)
-        r.click.assert_called_once_with(936,659)
+        r.click.assert_called_once_with(936,659,page_check=ANY)
         r.home.assert_called_once()
         self.assertFalse(r.book.pass_capped)
 
@@ -978,6 +1116,7 @@ class Budgets(unittest.TestCase):
             with patch('daily.dv.scene',return_value='training'),patch('daily.dv.destination',return_value=None) as card:
                 self.assertTrue(Route.select(r))
                 self.assertEqual(r.send.call_args.args,(move,(935,411)))
+                self.assertTrue(r.send.call_args.kwargs['training_strip'])
                 check=r.send.call_args.kwargs['nav_check']
                 self.assertEqual(check(None),(935,411))
                 r.reader.words.return_value=[(target,565,215)]
@@ -1347,6 +1486,52 @@ class Budgets(unittest.TestCase):
             x,y=dv.weekly_marker(img)
             self.assertAlmostEqual(x,480+w//2,delta=8)
             self.assertAlmostEqual(y,240+h//2,delta=8)
+
+    def test_far_weekly_loop_needs_both_completed_arena_and_crossing_trails(self):
+        import cv2
+        import numpy as np
+        img=np.zeros((720,1280,3),np.uint8)
+        t=cv2.resize(dv.T['weekly_light'],(36,18),interpolation=cv2.INTER_AREA)
+        img[240:258,530:566]=t[:,:,None]
+        self.assertIsNone(dv.weekly_marker(img))
+        for key in ('weekly_esc','weekly_done'):
+            x,y=dv.T['xy_'+key]
+            tile=dv.T[key]
+            h,w=tile.shape
+            img[y:y+h,x:x+w]=tile[:,:,None]
+        pos=dv.weekly_marker(img)
+        self.assertIsNotNone(pos)
+        self.assertAlmostEqual(pos[0],548,delta=3)
+        self.assertAlmostEqual(pos[1],249,delta=3)
+        width=dv.weekly_loop_width(img,pos)
+        self.assertLess(width,76)
+        img[248:252,631:636]=250  # another light near the edge of the sample
+        self.assertEqual(dv.weekly_loop_width(img,pos),width)
+        img[248:252,631:636]=0
+        # Orange fires and solid white lamps must not steer a completed fight.
+        img[240:258,530:566,0]=20
+        self.assertIsNone(dv.weekly_marker(img))
+        img[240:258,530:566]=255
+        self.assertIsNone(dv.weekly_marker(img))
+
+    def test_weekly_stride_depends_on_current_loop_size_and_keeps_step_limit(self):
+        import numpy as np
+        from daily import RewardSearchStopped
+        r=Mock(plan=Plan(group='重案回顾',name='告别与焚毁',budget=60),h=1)
+        img=np.zeros((720,1280,3),np.uint8)
+        finder=RewardApproach(weekly=True)
+        with (patch('daily.dv.navigation',return_value=''),patch('daily.dv.weekly_complete',return_value=True),
+              patch('daily.dv.weekly_marker',return_value=(640,250)),patch('daily.dv.prompt',return_value=False),
+              patch('daily.w.GetForegroundWindow',return_value=2)):
+            for tick,width in enumerate((36,42,54,68,96,156),1):
+                img[240:260,640-width//2:640+width//2]=247
+                self.assertFalse(finder.step(r,img,tick))
+                self.assertFalse(finder.step(r,img,tick+.1))
+            self.assertEqual([c.args[0] for c in r.send.call_args_list],['walk']*4+['near']*2)
+            finder.moves=36
+            finder.step(r,img,7.)
+            with self.assertRaises(RewardSearchStopped):finder.step(r,img,7.1)
+            self.assertEqual(r.send.call_count,6)
 
     def test_weekly_completion_releases_attack_before_scanning(self):
         r=Mock(plan=Plan(group='重案回顾',name='永恒与瞬息',budget=60),h=1,stamp=0)

@@ -63,6 +63,14 @@ class OriginalGameRecovery(TestCase):
         self.assertIs(b.set_selection(self.cards,(),(2,)),self.picked)
         self.assertEqual(waits,[3,5,8])
         self.assertEqual(len(b.clicks),3)
+
+    def test_unreadable_hand_after_pick_stops_after_five_passive_checks(self):
+        b=self.game(self.table,screen())
+        waits=self.after(b,6,self.picked)
+        with self.assertRaisesRegex(core.AbortRequested,'未继续'):
+            b.set_selection(self.cards,(),(2,))
+        self.assertEqual(waits,[3,5,8,8,8])
+        self.assertEqual(len(b.clicks),1)
         self.assertIsNone(b.b.card_retry)
 
     def test_score_animation_cannot_resubmit_a_hand(self):
@@ -77,6 +85,49 @@ class OriginalGameRecovery(TestCase):
         self.assertFalse(b.hand_advanced((5,816,1500,1,2,12),tuple(reversed(self.cards))))
         self.assertFalse(b.hand_advanced(self.nums,('2R',)+self.cards[1:]))
         self.assertTrue(b.hand_advanced((5,816,1500,1,2,12),('2R',)+self.cards[1:]))
+
+    def test_identical_redeal_needs_consumed_action_and_a_settled_hand(self):
+        for discard,updated in ((True,(5,384,1500,0,3,12)),(False,(5,816,1500,1,2,12))):
+            b=self.game(self.table)
+            b.last_play=self.nums,self.cards
+            b.pending_draw=discard,(2,)
+            self.score.return_value=updated
+            self.assertFalse(b._same_face_draw(updated,self.cards))
+            b._delivered_play=b.last_play
+            self.assertFalse(b.hand_advanced(updated,self.cards))
+            self.assertEqual(b.wait_submitted(),(updated,self.cards))
+            self.assertTrue(b.hand_advanced(updated,self.cards))
+            b.confirm_draw(updated,self.cards)
+            b.confirm_draw(updated,self.cards)
+            self.assertEqual(dict(b.used_cards),{self.cards[2]:1})
+            self.assertFalse(b.clicks)
+
+    def test_animating_unchanged_hand_or_different_counter_cannot_advance(self):
+        b=self.game(self.table)
+        b.last_play=self.nums,self.cards
+        b.pending_draw=False,(2,)
+        b._delivered_play=b.last_play
+        for nums in ((5,384,1500,1,2,12),(5,816,1500,1,3,12),(5,816,1500,0,3,12),
+                     (6,816,1500,1,2,12),(5,816,1500,1,1,12),(5,816,1501,1,2,12)):
+            self.assertFalse(b._same_face_draw(nums,self.cards))
+        changed=(5,816,1500,1,2,12)
+        self.score.return_value=changed
+        self.assertFalse(b._same_face_draw(changed,tuple(reversed(self.cards))))
+        self.after(b,1,self.shop)
+        with patch('vine.lifted',return_value=(2,)):
+            self.assertEqual(b.wait_submitted(),'shop')
+        self.assertFalse(b.hand_advanced(changed,self.cards))
+        self.assertFalse(b.clicks)
+
+    def test_same_table_with_no_progress_ends_without_resubmitting(self):
+        b=self.game(self.table)
+        b.last_play=self.nums,self.cards
+        b.pending_draw=True,(2,)
+        waits=self.after(b,6,self.shop)
+        with self.assertRaisesRegex(core.AbortRequested,'不重复出牌'):
+            b.wait_submitted()
+        self.assertEqual(waits,[3,5,8,8,8])
+        self.assertEqual(b.clicks,[])
 
     def test_prepress_refusal_only_clears_the_unsubmitted_hand(self):
         from actions import InputAttempt
@@ -187,6 +238,7 @@ class OriginalGameRecovery(TestCase):
         old.used_cards.update(('TY','TY','6G'))
         old.pending_draw=False,(0,)
         old.last_play=self.nums,self.cards
+        old.pick_cancellations=3
         old.run=Mock(side_effect=RuntimeError('capture interrupted'))
         new=TimedRun(self.table)
         new.run=Mock(return_value='ok')
@@ -198,6 +250,7 @@ class OriginalGameRecovery(TestCase):
             task.run(True,VinePlan())
         new.run.assert_called_once()
         self.assertTrue(new.resume_keep)
+        self.assertEqual(new.pick_cancellations,3)
         self.assertEqual(new.used_cards,old.used_cards)
         self.assertIsNot(new.used_cards,old.used_cards)
         for _ in range(2):

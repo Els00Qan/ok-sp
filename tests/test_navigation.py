@@ -29,6 +29,51 @@ class Navigation(unittest.TestCase):
         p.show()
         self.qt.processEvents()
 
+    def test_assistant_hotkey_rebind_updates_toolbar_task_stop_and_cancels_exit(self):
+        from key_catalog import hotkey_name,set_hotkey
+        from PySide6.QtWidgets import QLabel
+        p=self.p
+        kb=p.suite.bindings
+        self.addCleanup(set_hotkey,hotkey_name())
+        self.addCleanup(kb.reset)
+        held={0x7B}
+        with patch('app.down',side_effect=held.__contains__),patch.object(p,'power') as power, \
+             patch.object(p,'isActiveWindow',return_value=True):
+            combo=kb.combos['assistant']
+            combo.setCurrentIndex(combo.findText('F12'))
+            self.assertIn('F12',p.start.accessibleName())
+            self.assertIn('F12',[label.text() for label in p.start.findChildren(QLabel)])
+            self.assertIn('F12',p.daily_status.text())
+            self.assertIn('F12',p.vine_status.text())
+            self.assertNotIn('{hotkey}',kb.status_label.text())
+            kb.set_binding('todo','F8')
+            self.assertIn('F8',kb.status_label.text())
+            p.keys()
+            held.clear()
+            held.add(0x77)
+            p.keys()
+            power.assert_not_called()
+            held.add(0x7B)
+            p.keys()
+            p.keys()
+            power.assert_called_once_with()
+            held.clear()
+            p.keys()
+            held.add(0x7B)
+            p.task_stopped(manual=True)
+            p.keys()
+            power.assert_called_once_with()
+            held.clear()
+            p.keys()
+            with patch('app.managed_session.cancel_exit',return_value=True) as cancel:
+                held.add(0x7B)
+                p.keys()
+                cancel.assert_called_once_with(p)
+            power.assert_called_once_with()
+            kb.reset()
+            self.assertIn('F8',p.start.accessibleName())
+            self.assertIn('F8',p.daily_status.text())
+
     def test_toolbar_preserves_full_messages_and_accepts_hover(self):
         p=self.p
         message='等待界面响应 · '*15+'请手动关闭详情页 [vine.py:630 wait_stable]'
@@ -181,16 +226,29 @@ class Navigation(unittest.TestCase):
             p.update_button.click()
             check.assert_called_once()
 
+    def test_vine_strategy_choices_and_reset(self):
+        p=self.p
+        self.assertEqual([p.vine_strategy.itemData(i) for i in range(p.vine_strategy.count())],
+                         ['growth','highscore','precision'])
+        self.assertEqual(p.vine_strategy.currentData(),'precision')
+        p.vine_strategy.setCurrentIndex(p.vine_strategy.findData('highscore'))
+        p.tasks.reset['vine'].click()
+        self.assertEqual(p.vine_strategy.currentData(),'precision')
+        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_strategy'],'precision')
+
     def test_vine_strategy_shared_by_advice_and_auto(self):
         p=self.p
-        self.assertEqual(p.vine_strategy.currentData(),'flush')
-        p.vine_strategy.setCurrentIndex(2)
-        self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_strategy'],'classic')
         with patch.object(p,'toggle_coffee') as run:
-            for button,advice in ((p.vine_tip,True),(p.vine_go,False)):
-                button.click()
-                job=run.call_args.kwargs['vine']
-                self.assertEqual((job.strategy,job.advice,job.claim),('classic',advice,False))
+            for strategy in ('growth','highscore','precision'):
+                p.vine_strategy.setCurrentIndex(p.vine_strategy.findData(strategy))
+                self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['vine_strategy'],strategy)
+                for button,advice in ((p.vine_tip,True),(p.vine_go,False)):
+                    run.reset_mock()
+                    button.click()
+                    run.assert_called_once()
+                    job=run.call_args.kwargs['vine']
+                    self.assertEqual((job.strategy,job.advice,job.claim),(strategy,advice,False))
+                    self.assertEqual(job.shop,not advice)
 
     def test_vine_zero_round_switch(self):
         p=self.p

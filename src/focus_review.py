@@ -7,6 +7,7 @@ DEFENSE_REASONS = frozenset(('等待红光闪避', '防御优先', '防御闪避
 SWITCH_REASON = '切人已确认'
 DIM_REASON = '图标已连续两帧变暗'
 DROP_REASON = '资源条连续下降'
+COOLDOWN_REASON = '已连续核对技能冷却'
 FEEDBACK_LIMIT_MS = {'E': 1500.0, 'Q': 5000.0}
 
 
@@ -57,8 +58,30 @@ def _background(record):
     return None
 
 
+def review_record(record):
+    """Read only typed combat labels from a sanitized diagnostic export.
+
+    The generic 'key' field is always secret in archives. Never weaken that
+    rule or depend on it for matching the same slot's E/Q receipt.
+    """
+    if (record.get('kind') not in ('rotation', 'rotation_recheck', 'skill_feedback')
+            or record.get('key') not in ('<redacted>', None, '')):
+        return record
+    skill = record.get('skill')
+    action = record.get('combat_action')
+    target = record.get('target_slot')
+    if isinstance(skill, str) and skill in SKILL_KEYS:
+        return dict(record, key=skill)
+    if record.get('kind') != 'skill_feedback':
+        if type(target) is int and 1 <= target <= 4:
+            return dict(record, key=str(target))
+        if isinstance(action, str) and action in ('dodge','guard','pending','tap','attack','execute','F'):
+            return dict(record, key=action)
+    return dict(record, key='') if record.get('key') == '<redacted>' else record
+
+
 def _ordered(rows):
-    records = [row for row in rows if isinstance(row, dict)]
+    records = [review_record(row) for row in rows if isinstance(row, dict)]
     indexed = list(enumerate(records))
     if indexed and all(_int(row.get('seq')) is not None for _, row in indexed):
         by_seq = sorted(indexed, key=lambda pair: (_int(pair[1].get('seq')), pair[0]))
@@ -87,6 +110,19 @@ def _elapsed(record):
         return None, True
     value = _num(raw)
     return value, value is not None
+
+
+def cooldown_review(record):
+    """A later check on the original role can outlive the icon review."""
+    record = review_record(record)
+    if (record.get('kind') != 'skill_feedback' or record.get('reason') != COOLDOWN_REASON
+            or record.get('delivered', True) is not True
+            or not _slot(record) or record.get('key') not in ('E', 'Q')):
+        return False
+    elapsed, valid = _elapsed(record)
+    seconds = _num(record.get('cd_seconds'))
+    return (valid and (elapsed is None or elapsed >= 0)
+            and (record.get('cd_seconds') is None or seconds is not None and seconds > 0))
 
 
 def _segments(rows):
@@ -168,6 +204,9 @@ def _summarize(segment):
                 first_skill = _delay(start, ts)
         elif kind == 'skill_feedback':
             feedback['total'] += 1
+            if record.get('delivered', True) is not True:
+                feedback['other'] += 1
+                continue
             key = str(record.get('key') or '')
             reason = str(record.get('reason') or '')
             elapsed, elapsed_valid = _elapsed(record)
@@ -177,6 +216,8 @@ def _summarize(segment):
             elif (reason == DROP_REASON and key == 'E' and elapsed_valid
                   and elapsed is not None and 0 <= elapsed <= FEEDBACK_LIMIT_MS['E']):
                 feedback['drops'] += 1
+            elif cooldown_review(record):
+                feedback['cooldown'] = feedback.get('cooldown', 0) + 1
             else:
                 feedback['other'] += 1
         elif not inputs and kind == 'defense' and record.get('sent') is True:

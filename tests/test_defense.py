@@ -25,6 +25,130 @@ def hud(icon='',caption='',stage=1):
 
 
 class CombatPrompts(unittest.TestCase):
+    def test_active_scan_charges_processing_time_and_hud_recovery_is_bounded(self):
+        from combat import PriorityFrame
+        pq=PriorityFrame(lambda:5.)
+        self.assertEqual(pq.delay(None,.025),.025)
+        self.assertAlmostEqual(pq.delay(4.98,.025),.012)
+        self.assertEqual(pq.delay(4.92,.025),.001)
+        self.assertFalse(pq.track(4.9,False))
+        self.assertTrue(pq.track(5.,True))
+        self.assertTrue(pq.track(5.1,False))
+        self.assertFalse(pq.track(5.31,False))
+        pq.queued=object()
+        self.assertEqual(pq.delay(None,.033),.001)
+
+    def test_new_flash_within_a_second_is_not_throttled_out_of_diagnostics(self):
+        from replay import Journal
+        g=Guard()
+        log=Journal()
+        frame=hud()
+        with patch.object(g,'cue',side_effect=[('guard',(650,220)),('',()),('guard',(660,240))]):
+            for t in (1.,1.32,1.957):
+                g.observe(frame,t)
+                g.trace(log,t,t+.01,False,8)
+        self.assertEqual([e['move'] for e in log.snapshot() if e.get('decision')=='ray'],['guard','guard'])
+
+    def test_reappearing_caption_can_preempt_without_consuming_real_latch(self):
+        g=Guard()
+        frame=hud('guard','guard')
+        self.assertEqual(g.observe(frame,1.)[2],'guard')
+        with patch.object(g,'cue',return_value=('',())):
+            g.observe(hud(),1.05)
+            g.observe(hud(),1.12)
+        self.assertTrue(g.needs_priority(frame,None,1.19,{'guard':True}))
+        self.assertEqual(g.prompt_gaps,2)
+        self.assertEqual(g.observe(frame,1.19)[2],'guard')
+
+    def test_red_ray_survives_one_brief_hud_gap_but_never_fires_on_it(self):
+        g=Guard()
+        frame=hud()
+        hidden=np.zeros_like(frame)
+        with patch.object(g,'cue',return_value=('dodge',(630,184))):
+            self.assertFalse(g.observe(frame,1.)[2])
+            self.assertFalse(g.observe(frame,1.11)[2])
+            self.assertIsNone(g.observe(hidden,1.15))
+            self.assertFalse(g.in_combat)
+            self.assertFalse(g.observe(frame,1.18)[2])
+            self.assertEqual(g.observe(frame,1.206)[2],'dodge')
+            self.assertFalse(g.observe(frame,1.24)[2])
+
+    def test_second_gap_focus_loss_and_missing_binding_cancel_the_original_dodge(self):
+        for case in ('twice','late','focus','binding'):
+            g=Guard()
+            frame=hud()
+            hidden=np.zeros_like(frame)
+            with self.subTest(case=case),patch.object(g,'cue',return_value=('dodge',(603,184))):
+                g.observe(frame,1.)
+                g.observe(frame,1.08)
+                self.assertIsNone(g.observe(hidden,1.1))
+                if case=='twice':self.assertIsNone(g.observe(hidden,1.14))
+                if case=='focus':g.switch_focus()
+                keys={} if case=='binding' else defense_keys(frame)
+                with patch('combat.defense_keys',return_value=keys),patch.object(g,'cue',return_value=('',())):
+                    self.assertFalse(g.observe(frame,1.27 if case=='late' else 1.21)[2])
+                self.assertIsNone(g.pending)
+
+    def test_parry_does_not_cancel_new_red_warning_and_same_ray_does_not_repeat(self):
+        g=Guard()
+        frame=hud()
+        with patch.object(g,'cue',return_value=('guard',(634,180))):
+            self.assertEqual(g.observe(frame,1.)[2],'guard')
+            self.assertFalse(g.observe(frame,1.09)[2])
+            self.assertEqual(g.visible_ray,'guard')
+        with patch.object(g,'cue',return_value=('dodge',(634,180))):
+            self.assertEqual(g.observe(frame,1.18,0)[2],'dodge')
+            self.assertFalse(g.observe(frame,1.25,0)[2])
+        with patch.object(g,'cue',return_value=('guard',(634,180))):
+            self.assertFalse(g.observe(frame,1.35)[2])
+
+    def test_nearby_spark_requires_a_long_vertical_arm_in_either_direction(self):
+        frame=hud()
+        g=Guard()
+        signals=np.array([.7,.9,.73,.1,.1,.02,.05,.6])
+        with patch('combat.star',return_value=(signals,(480,423))),patch.object(g,'is_gold',return_value=True):
+            cv2.line(frame,(80,423),(940,423),(220,240,255),3)
+            cv2.line(frame,(480,340),(480,510),(225,240,255),3)
+            self.assertEqual(g.cue(frame),('',()))
+            for end in (100,660):
+                sample=frame.copy()
+                cv2.line(sample,(480,423),(480,end),(225,240,255),3)
+                self.assertEqual(g.cue(sample),('guard',(480,423)))
+
+    def test_priority_capture_is_consumed_once_in_same_window_and_retains_time(self):
+        from combat import PriorityFrame
+        from unittest.mock import Mock
+        now=[10.]
+        pq=PriorityFrame(lambda:now[0])
+        frame=hud('guard','guard')
+        cam=Mock()
+        cam.grab.return_value=frame
+        layout=Viewport.detect(frame)
+        g=Guard()
+        self.assertTrue(pq.check(cam,9,(9,1,False),layout,g,{'guard':True}))
+        self.assertFalse(g.prompt)
+        now[0]+=.04
+        raw,stamp,started=pq.take((9,1,False))
+        self.assertIs(raw,frame)
+        self.assertEqual((stamp,started),(10.,10.))
+        self.assertIsNone(pq.take((9,1,False)))
+        self.assertEqual(g.observe(raw,stamp)[2],'guard')
+        for age,scope in ((.18,(9,1,False)),(.01,(9,1,True)),(.01,(9,2,False)),(.01,(7,1,False))):
+            g.reset()
+            self.assertTrue(pq.check(cam,9,(9,1,False),layout,g,{'guard':True}))
+            now[0]+=age
+            self.assertIsNone(pq.take(scope))
+            self.assertIsNone(pq.take((9,1,False)))
+
+    def test_peek_obeys_disabled_assists_and_never_arms_red_timer(self):
+        g=Guard()
+        with patch.object(Guard,'cue',return_value=('dodge',(614,233))):
+            self.assertFalse(g.needs_priority(hud(),None,1.,{'guard':True,'dodge':False}))
+            self.assertTrue(g.needs_priority(hud(),None,1.,{'dodge':True}))
+        self.assertFalse(g.ray_ready)
+        self.assertIsNone(g.pending)
+        self.assertFalse(g.latched)
+
     def test_red_cross_not_cinderella_fire(self):
         guard = Guard()
         guard.audio_hint = 'dodge'

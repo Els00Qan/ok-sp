@@ -88,6 +88,18 @@ class ChildGameTests(unittest.TestCase):
         self.assertIn('绑定窗口',self.run_job())
         self.login.assert_not_called()
 
+    def test_running_only_uses_child_desktop_and_never_boots_another_client(self):
+        self.panel.running_game_only=Mock()
+        self.panel.running_game_only.isChecked.return_value=True
+        self.job=game._GameEntry(self.panel,self.ready,self.failed)
+        self.screen.locate.return_value=0
+        self.assertEqual(self.run_job(),entry.RUNNING_REQUIRED)
+        self.listing.assert_not_called()
+        self.login.assert_not_called()
+        self.screen.locate.return_value=123
+        self.assertEqual(self.run_job(),entry.READY)
+        self.login.assert_not_called()
+
     def test_cold_start_uses_entry_without_rewards_and_rechecks_window(self):
         self.listing.return_value=[(1,211,entry.STUB,None),(2,213,entry.LAUNCHER,None)]
         self.screen.locate.side_effect=[0,123]

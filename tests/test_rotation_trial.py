@@ -297,6 +297,20 @@ class RotationTests(unittest.TestCase):
                 team.return_value=hidden
                 self.assertIsNone(active_slot(self.bright_ground(1)))
 
+    def test_pale_floor_can_outrank_the_active_rim_at_low_threshold(self):
+        with patch('rotation_trial.read_team',return_value=LONGWIND):
+            for slot in (2,4):
+                frame=self.bright_ground(slot)
+                x,y=CENTERS[slot-1]
+                # A dark sector removes enough of the bright rim for a
+                # neighboring inactive portrait to win the first comparison.
+                cv2.ellipse(frame,(x,y),(25,25),0,200,280,(50,55,60),5)
+                self.assertEqual(active_slot(frame),slot)
+                for i,(cx,cy) in enumerate(CENTERS,1):
+                    if i!=slot:
+                        cv2.ellipse(frame,(cx,cy),(25,25),0,195,345,(186,192,195),4)
+                self.assertEqual(active_slot(frame),slot)
+
     def test_bright_ground_does_not_use_badge_absence_alone(self):
         with patch('rotation_trial.read_team',return_value=LONGWIND):
             image=self.bright_ground(1)

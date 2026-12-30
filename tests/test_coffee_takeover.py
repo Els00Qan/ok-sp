@@ -6,11 +6,12 @@ from unittest.mock import Mock,call,patch
 import cv2
 import numpy as np
 
-from affairs import Affairs,Bill,LeisureLedgerError,Plan,CafeBot,T,core,coffee_skip_prompt,order_progressed
+from affairs import Affairs,Bill,CafePageTimeout,LeisureLedgerError,Plan,CafeBot,T,core,coffee_skip_prompt,order_progressed
 from coffee import CONFIG
+from queue_ledger import BY_BALANCE
 from screen import StaleFrame
 from tests.test_coffee_entry import scene,counter
-from tests.test_vine_entry import canvas,paste
+from tests.test_vine_entry import canvas,paste,world_frame
 
 
 def reward():
@@ -65,6 +66,31 @@ class Takeover(TestCase):
             self.assertNotEqual(service_screen(scene(*(k for k in labels if k!=missing))),'score')
         self.assertNotEqual(service_screen(scene(*labels)//2),'score')
         self.assertEqual(service_screen(scene(*labels,'claim','chest')),'claim')
+
+    def test_payment_controls_over_receipt_are_not_a_second_bill(self):
+        from affairs import service_screen
+        mixed=scene('complete','exit','obtained','claim','chest')
+        self.assertEqual(service_screen(mixed),'settling')
+        self.assertEqual(service_screen(self.paid),'receipt')
+        self.assertEqual(service_screen(reward()),'claim')
+
+    def test_hidden_counter_after_fast_travel_does_not_restart_travel(self):
+        from resilience import should_retry
+        self.route(scene('map','travel'),world_frame())
+        with patch('affairs.time.monotonic',side_effect=count(0,2)):
+            with self.assertRaisesRegex(core.AbortRequested,'请靠近柜台') as stopped:
+                self.task.enter()
+        self.assertFalse(should_retry(stopped.exception))
+        self.b.click.assert_called_once()
+        self.b.interact.assert_not_called()
+
+    def test_loading_timeout_is_not_a_missing_counter(self):
+        self.route(scene('map','travel'),canvas())
+        with patch('affairs.time.monotonic',side_effect=count(0,2)):
+            with self.assertRaises(CafePageTimeout):
+                self.task.enter()
+        self.b.click.assert_called_once()
+        self.b.interact.assert_not_called()
 
     def test_peak_four_rounds_verified_misses_and_no_last_replay(self):
         self.task.plan=Plan('peak',4,0,retry_cursor=True)
@@ -312,6 +338,79 @@ class Takeover(TestCase):
         self.assertEqual((self.task.done,self.task.spent),(1,20))
         self.bot._run_session.assert_not_called()
 
+    def test_pending_daily_bill_is_paid_once_before_starting_selected_peak(self):
+        self.task.plan=Plan('peak',None,BY_BALANCE)
+        claim=scene('complete','claim','chest','fee','ticket')
+        self.route(claim,self.paid,self.daily,self.peak,canvas())
+        self.task.finish_session=Mock(return_value=('receipt',self.paid))
+        self.task.rescan_after_pause=Mock(side_effect=AssertionError('unexpected retry'))
+        def words(img,x,y,*_):
+            value={610:'20',388:'1/1',481:'20000',384:'20000',
+                   26:'122/300' if not self.b.click.called else '102/300',23:'102/300'}.get(y)
+            return [(value,x,y)] if value else []
+        self.v.words.side_effect=words
+        self.task.run()
+        self.assertEqual(self.clicks(),[(864,660),(469,660),(278,82),self.start])
+        self.assertEqual((self.task.done,self.task.coins,self.task.spent),(1,20000,20))
+        self.assertEqual(self.task.plan.mode,'peak')
+        self.assertFalse(self.task._takeover_bill)
+        self.task.finish_session.assert_called_once()
+
+    def test_peak_bill_from_mid_order_respects_reserve_before_daily_run(self):
+        self.task.plan=Plan('daily',None,BY_BALANCE,reserve=30,quick_finish=True)
+        self.task.start_menu('playing',canvas())
+        self.assertFalse(self.task.quick_verified)
+        self.assertTrue(self.task._takeover_bill)
+        self.task.read_bill=Mock(side_effect=[Bill(50,11,11,22,22000,True),
+                                              Bill(50,10,11,20,20000,True)])
+        self.task.pay_and_verify=Mock(return_value=30)
+        self.assertEqual(self.task.collect(),30)
+        self.assertEqual(self.clicks(),[(530,350),(469,660)])
+        self.task.pay_and_verify.assert_called_once_with(Bill(50,10,11,20,20000,True))
+        self.assertEqual(self.task.spent,20)
+
+    def test_unverified_or_unaffordable_takeover_preserves_reward(self):
+        self.task.plan=Plan('peak',None,BY_BALANCE,reserve=103)
+        self.route(reward())
+        with patch('affairs.bill',return_value=Bill(122,1,1,20,20000,False)):
+            with self.assertRaisesRegex(LeisureLedgerError,'保留体力'):
+                self.task.run()
+        self.assertEqual(self.clicks(),[])
+        with patch('affairs.bill',return_value=None),patch('affairs.time.monotonic',side_effect=count(0,1)):
+            with self.assertRaisesRegex(LeisureLedgerError,'保留结算页'):
+                self.task.run()
+        self.assertEqual(self.clicks(),[])
+        self.assertEqual((self.task.spent,self.task.done),(0,0))
+
+    def test_paid_takeover_cancels_verified_skip_then_returns_to_bill(self):
+        self.task.plan=Plan('daily',1,20)
+        self.v.words.return_value=[('确定要放弃本次奖励吗',630,298),('取消',511,478),('确认',762,478)]
+        self.route(dialog(),reward())
+        self.assertEqual(self.task.enter(),'claim')
+        self.assertEqual(self.clicks(),[(511,478)])
+        self.assertFalse(self.b.click.call_args.kwargs['entry_check']())
+        self.assertEqual(self.task.spent,0)
+
+    def test_detached_or_duplicate_cancel_cannot_discard_a_reward(self):
+        self.task.plan=Plan('daily',1,20)
+        self.route(dialog())
+        for extra in ([('取消',511,524)],[('取消',511,478),('取消',530,478)]):
+            self.v.words.return_value=[('确定要放弃本次奖励吗',630,298),*extra,('确认',762,478)]
+            with self.assertRaisesRegex(core.AbortRequested,'冲突'):
+                self.task.enter()
+        self.b.click.assert_not_called()
+
+    def test_paid_menu_timeout_stops_without_new_payment(self):
+        self.task.plan=Plan('daily',None,BY_BALANCE)
+        self.task.enter=Mock(return_value='claim')
+        self.task.collect=Mock(return_value=102)
+        self.task.wait=Mock(side_effect=CafePageTimeout('等待菜单'))
+        with self.assertRaisesRegex(LeisureLedgerError,'未重复领取'):
+            self.task.run()
+        self.assertEqual(self.task.wait.call_count,4)
+        self.task.collect.assert_called_once()
+        self.b.click.assert_not_called()
+
     def test_no_old_reward_actions_in_daily_task(self):
         self.task.plan=Plan('peak',1,10,daily_activity=True)
         for page in (reward(),self.paid,dialog()):
@@ -358,6 +457,27 @@ class Takeover(TestCase):
         self.task.ledger.reserve.assert_called_once_with('leisure',20)
         self.task.ledger.commit.assert_called_once_with('leisure',20)
         self.assertEqual((self.task.spent,self.task.done,self.task.coins),(20,1,20000))
+
+    def test_missing_receipt_stops_without_replaying_or_starting_a_new_round(self):
+        self.pending_payment()
+        self.task.plan=Plan('daily',None,BY_BALANCE)
+        self.task.enter=Mock(return_value='claim')
+        self.task.ledger=None
+        self.task._takeover_bill=True
+        delays=[]
+        def wait(delay):
+            if delay>=3:delays.append(delay)
+            return len(delays)>3
+        self.b.stop.wait.side_effect=wait
+        with self.assertRaisesRegex(LeisureLedgerError,'核对余额和奖励') as stopped:
+            self.task.run()
+        self.assertTrue(stopped.exception.final)
+        self.assertEqual(delays,[3,5,8])
+        self.assertEqual(self.clicks(),[(864,660)])
+        self.assertIsNone(self.b.payment_check)
+        self.assertEqual((self.task.spent,self.task.done,self.task.coins),(0,0,0))
+        self.task.enter.assert_called_once()
+        self.bot._run_session.assert_not_called()
 
     def test_changed_payment_context_or_f8_keeps_pending_and_never_replays(self):
         for reason in ('account','window','order','receipt','menu','F8'):

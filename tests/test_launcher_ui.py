@@ -59,6 +59,37 @@ class LauncherPreferences(unittest.TestCase):
         p.timer.stop()
         self.assertFalse(p.running or p.brewing or p.entering)
 
+    def test_running_game_only_round_trip_preserves_existing_launch_choices(self):
+        p=self.panel()
+        self.assertFalse(p.running_game_only.isChecked())
+        p.launch_on_open.setChecked(True)
+        p.auto_start_game.setChecked(False)
+        p.running_game_only.setChecked(True)
+        self.assertTrue(self.data()['running_game_only'])
+        self.assertTrue(self.data()['launch_on_open'])
+        self.assertFalse(self.data()['auto_start_game'])
+        fresh=self.panel()
+        fresh.timer.stop()
+        self.assertTrue(fresh.running_game_only.isChecked())
+        with patch.object(ui,'LauncherDialog') as dialog:
+            ui.choose_launcher(fresh,first=True)
+            dialog.assert_not_called()
+        fresh.start_daily()
+        self.assertTrue(self.daily.call_args.args[0].running_game_only)
+        self.assertFalse(fresh.running_game_only.isEnabled())
+        fresh.entry_done('模拟完成')
+        for w in (fresh.entry_browse,fresh.launch_on_open,fresh.auto_start_game):
+            self.assertFalse(w.isEnabled())
+        self.assertTrue(fresh.running_game_only.isEnabled())
+        self.assertFalse(fresh.auto_start_game.isVisibleTo(fresh.pages['settings']))
+        self.assertTrue(fresh.auto_resize_game.isVisibleTo(fresh.pages['settings']))
+        fresh.running_game_only.setChecked(False)
+        self.assertTrue(fresh.auto_start_game.isVisibleTo(fresh.pages['settings']))
+        self.assertTrue(fresh.entry_browse.isEnabled() and fresh.launch_on_open.isEnabled())
+        self.assertTrue(fresh.launch_on_open.isChecked())
+        self.assertFalse(fresh.auto_start_game.isChecked())
+        self.assertFalse(self.data()['running_game_only'])
+
     def test_new_user_confirms_detected_path_once(self):
         self.discover.return_value=str(self.exe)
         p=self.panel()

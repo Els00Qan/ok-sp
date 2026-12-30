@@ -58,6 +58,33 @@ class ReadOnlyPause(TestCase):
         self.assertEqual(r.stable.call_count,2)
         self.assertEqual(fixture.journal.accounts.pending,('daily','energy',60))
 
+    def test_hotel_arrival_behind_weekly_rewards_is_not_an_exposed_desk(self):
+        import hotel_entry
+        reader=Mock()
+        rows=[('每周报酬',452,231)]+[(str(500*i),295+i*100,275) for i in range(1,7)]
+        scores=[('功绩进度',1070,505)]
+        title=[]
+        reader.words.side_effect=lambda img,x,*args: {25:title,345:rows,994:scores}[x]
+        frame=object()
+        with patch.object(hotel_entry.dv,'navigation',return_value='') as nav:
+            self.assertTrue(hotel_entry.at_desk(frame,reader))
+            self.assertFalse(hotel_entry.at_desk(frame,reader,uncovered=True))
+            title.append(('希尔伯特旅馆',91,42))
+            self.assertFalse(hotel_entry.at_desk(frame,reader,uncovered=True))
+            title.clear()
+            scores.clear()
+            self.assertFalse(hotel_entry.at_desk(frame,reader))
+            scores.append(('功绩进度',1070,505))
+            rows.pop()
+            self.assertFalse(hotel_entry.at_desk(frame,reader))
+            rows.append(('3000',895,275))
+            nav.return_value='world'
+            self.assertFalse(hotel_entry.at_desk(frame,reader))
+            nav.return_value=''
+            rows.clear()
+            title.append(('希尔伯特旅馆',91,42))
+            self.assertTrue(hotel_entry.at_desk(frame,reader,uncovered=True))
+
     def test_hotel_travel_never_resends_f_during_delayed_arrival(self):
         import hotel_entry
         r=self.route()

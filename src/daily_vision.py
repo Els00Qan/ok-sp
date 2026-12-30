@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from training_batch import TrainingBatch
+from queue_ledger import BY_BALANCE
 from project_paths import ASSETS
 import re
 import unicodedata
@@ -9,6 +10,7 @@ import cv2
 import numpy as np
 import game_text
 import gauntlet_text
+import training_english
 from affairs import visible,visible_point
 from simple_combat import page
 from vision import named_target,interaction_badge,interaction_label
@@ -31,6 +33,10 @@ DEFAULT_NAME=GROUPS[DEFAULT_GROUP][0]
 ENERGY_TARGET=150
 MAX_BUDGET=210
 DEFAULT_BUDGET=MAX_BUDGET
+# The HUD accepts three digits before the slash, including overflow stamina.
+# This bounds the initial goal planner only. The actual limit comes from a
+# verified balance before travel and is checked again on every reward screen.
+MAX_STAMINA=999
 
 def training_unit(group):
     return 60 if group=='重案回顾' else 30
@@ -38,6 +44,10 @@ def training_unit(group):
 def budget_limit(group):
     unit=training_unit(group)
     return MAX_BUDGET//unit*unit
+
+def planning_budget(group,reserve=0):
+    unit=training_unit(group)
+    return max(0,MAX_STAMINA-reserve)//unit*unit
 
 def target_label(name):
     return f'{PREP_TARGETS[name]} · {name}' if name in PREP_TARGETS else name
@@ -49,7 +59,7 @@ class Plan:
     group:str=DEFAULT_GROUP
     name:str=DEFAULT_NAME
     tier:int=0
-    budget:int=0
+    budget:int|str=0
     double:bool=True
     guard:bool=True
     dodge:bool=True
@@ -67,6 +77,16 @@ class Plan:
     mouse_guard:bool=True
     assume_combat:bool=False
     budget_source:str=''
+    reserve:int=0
+    running_game_only:bool=False
+
+    @property
+    def by_balance(self):
+        return self.budget==BY_BALANCE
+
+    def target_budget(self,amount):
+        # A new dungeon changes the unit and allowance, never the spending mode.
+        return BY_BALANCE if self.by_balance and amount else amount
 
     @property
     def verify_combat(self):
@@ -74,7 +94,8 @@ class Plan:
 
     @property
     def total_budget(self):
-        return self.training.limit if self.training else self.budget
+        if self.training:return self.training.limit
+        return planning_budget(self.group,self.reserve) if self.by_balance else self.budget
 
     @property
     def launch_only(self):
@@ -87,7 +108,9 @@ class Plan:
     def __post_init__(self):
         if self.name not in GROUPS.get(self.group,()) or self.tier not in range(7):
             raise ValueError('请重新选择历练分类、副本和难度')
-        if type(self.budget)!=int or not 0<=self.budget<=MAX_BUDGET or self.budget%self.unit:
+        if type(self.reserve)!=int or not 0<=self.reserve<=MAX_STAMINA or (self.reserve and not self.by_balance):
+            raise ValueError('历练保留体力设置无效')
+        if not self.by_balance and (type(self.budget)!=int or not 0<=self.budget<=MAX_BUDGET or self.budget%self.unit):
             raise ValueError(f'预算需为 {self.unit} 的倍数，最多 {budget_limit(self.group)} 点')
         if not any((self.launch,self.rewards,self.estate,self.budget)):
             raise ValueError('请至少开启一项日常内容')
@@ -128,6 +151,37 @@ def locate(g,key,box,q=.73):
     if roi.shape[0]<h or roi.shape[1]<w:return None
     _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,t,cv2.TM_CCOEFF_NORMED))
     if score>=q and roi[v:v+h,u:u+w].std()>=max(4,.43*t.std()):
+        return x+u+w//2,y+v+h//2
+
+
+_EDGE_CACHE={}
+
+def _edge_map(g):
+    g=cv2.GaussianBlur(g,(3,3),0)
+    gx=cv2.Sobel(g,cv2.CV_32F,1,0,ksize=3)
+    gy=cv2.Sobel(g,cv2.CV_32F,0,1,ksize=3)
+    return cv2.magnitude(gx,gy)
+
+
+def _locate_edge(g,key,box,q=.66):
+    """Match the badge outline when glare bleaches its interior contrast.
+
+    Only the marker fallback uses this path. Gate silhouettes, flat light
+    columns and flames have a different outline and are rejected by the
+    independent local confirmation below.
+    """
+    x,y,r,b=box
+    roi=g[y:b,x:r]
+    if roi.shape[0]<8 or roi.shape[1]<8:return None
+    t=_EDGE_CACHE.get(key)
+    if t is None:
+        t=_edge_map(T[key].astype(np.float32))
+        _EDGE_CACHE[key]=t
+    h,w=t.shape
+    if roi.shape[0]<h or roi.shape[1]<w:return None
+    edge=_edge_map(roi.astype(np.float32))
+    _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(edge,t,cv2.TM_CCOEFF_NORMED))
+    if score>=q and edge[v:v+h,u:u+w].std()>=max(8,.35*t.std()):
         return x+u+w//2,y+v+h//2
 
 def gray(img):
@@ -174,7 +228,8 @@ _REPEAT={'一键派遣','再次派遣','重新派遣','一键再次派遣','一�
 _COLLECT={'收取','领取','一键收取','一键领取','全部领取','领取奖励','收取奖励','领取协助奖励','完成协助'}
 _COST=re.compile(r'购买|支付|花费|加速|扣除|消耗|补充|兑换|付费|解锁|召回|刷新|提前结束|'
                  r'确认|取消|recall|confirm|endearly')
-_TRAINING_CONFLICT=re.compile(r'购买|支付|充值|扣除|兑换|付费|领取|确认|取消')
+_TRAINING_CONFLICT=re.compile(r'购买|支付|充值|扣除|兑换|付费|领取|确认|取消|confirm|areyousure|'
+                              r'forfeit|abandon|claim(?:all|rewards?)|collect(?:all|rewards?)')
 
 
 def estate_choice(rows,can_collect=True,receipt=False):
@@ -261,11 +316,18 @@ def _estate_income_state(img,g,reader):
             return 'cooldown'
     if reader is None:return None
     try:
-        rows=list(reader.words(img,160,50,330,102,.80,2))
+        # The English timer starts further left. Keep the whole caption and
+        # the colon intact even after the frame has been downsampled.
+        english_timer=bool(timer and has(g,'en_property',.81))
+        rows=(list(reader.words(img,151,55,305,93,.80,2.5)) if english_timer
+              else list(reader.words(img,160,50,330,102,.80,2)))
     except Exception:return None
     if not rows or not all(160<=x<=310 and 65<=y<=88 for _,x,y in rows):return None
     if max(y for _,_,y in rows)-min(y for _,_,y in rows)>6:return None
     text=''.join(game_text.token(s) for s,_,_ in sorted(rows,key=lambda row:row[1]))
+    if english_timer:
+        if re.fullmatch(r'claimrevenuein(?:\d{1,2}:)?\d{1,2}:[0-5]\d',text):return 'cooldown'
+        return None
     if not timer and text in ('当前可领取','當前可領取','available'):return 'ready'
     if re.fullmatch(r'(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?:后可领取收益|後可領取收益)',text):
         return 'cooldown'
@@ -371,7 +433,16 @@ MAP_REWARD_BOX=(904,489,1049,537)
 MAP_TRAVEL_BOX=(1027,636,1148,679)
 
 
-def scene(img):
+def english_result_cost(reader,img):
+    """An old receipt must show both localized buttons and its printed fee."""
+    if reader is None or not isinstance(img,np.ndarray):return None
+    try:
+        rows=reader.words(img,286,551,940,698,.75,2.5)
+        return training_english.result_receipt(rows)
+    except Exception:
+        return None
+
+def scene(img,reader=None):
     g=gray(img)
     if has(g,'got') and has(g,'dismiss',.68):return 'got'
     estate=estate_page(g)
@@ -379,6 +450,9 @@ def scene(img):
     if has(g,'pass_tasks') and has(g,'task_tab',.70):return 'pass_tasks'
     if has(g,'pass_track') and has(g,'track_tab',.70):return 'pass_track'
     if has(g,'pass_up',.79):return 'pass_up'
+    if has(g,'en_warrant',.81) and has(g,'home'):
+        if has(g,'en_records',.82) and has(g,'task_tab',.70):return 'pass_tasks'
+        if has(g,'en_journal',.82) and has(g,'track_tab',.70):return 'pass_track'
     if has(g,'reward') and has(g,'collect'):return 'claim'
     if has(g,'success') and has(g,'retry') and has(g,'exit'):return 'result'
     # The reward label and rapid-travel button may shift together by more
@@ -404,16 +478,37 @@ def scene(img):
                 return 'training'
         return 'todo'
     if has(g,'plan') and has(g,'plan_bar'):return 'plan'
+    if has(g,'en_plan',.82) and has(g,'en_completed',.80) and has(g,'home'):return 'plan'
+    if has(g,'en_city_events',.84) and has(g,'home'):return 'events'
     if has(g,'start',.78) or has(g,'en_detail',.81) and has(g,'en_cost',.79):return 'detail'
+    if english_result_cost(reader,img):return 'result'
     return page(g)
 
 def compact(img):
-    # Right-hand shortcuts fold away after a battle. Require all three exploration cues.
-    g=gray(img)
-    return all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h'))
+    return compact_hud(gray(img))
 
-def navigation(img):
-    state=scene(img)
+
+def compact_hud(g):
+    # Right-hand shortcuts fold away after a battle.
+    if not world_key(g,'mini_alt') or not world_key(g,'mini_h'):return False
+    if world_key(g,'mini_tab'):return True
+    # Resampling the English Tab key blurs its outline. Require the native
+    # Tab and Jump keycaps together and both full upper HUD labels.
+    if not (has(g,'mini_alt',.74) and has(g,'mini_h',.86)):return False
+    for key in ('en_wheel_key','en_jump_key'):
+        if key not in T or 'xy_'+key not in T:return False
+        point=visible_point(g,key,.92,bank=T)
+        if point is None:return False
+        # Scaling softens the outlines but preserves the mean brightness.
+        # Reject a dim overlay even when both key shapes still correlate.
+        t=T[key]
+        h,w=t.shape
+        x,y=point[0]-w//2,point[1]-h//2
+        if g[y:y+h,x:x+w].mean()<t.mean()*.95:return False
+    return True
+
+def navigation(img,reader=None):
+    state=scene(img) if reader is None else scene(img,reader)
     if not state and compact(img):return 'world'
     return state
 
@@ -445,21 +540,71 @@ def pass_weekly_cap(img,reader):
     rows=reader.words(img,926,158,1107,188,.83,2)
     progress=''.join(t for t,_,_ in rows)
     match=re.fullmatch(r'(?:本周经验上限|weeklyexplimit):?([0-9]+)/([0-9]+)',game_text.token(progress))
-    return bool(match and int(match[1])==int(match[2])>0)
+    if match:
+        current,limit=map(int,match.groups())
+        if limit<=0 or current>limit:return None
+        return current==limit
+    # Animated skyline often breaks the caption. Require the actual Records
+    # label and the limit caption before reading two crops of its numeric part.
+    if isinstance(img,np.ndarray) and has(gray(img),'en_records',.82):
+        g=gray(img)
+        if (not has(g,'en_warrant',.81) or not has(g,'task_tab',.70)
+                or game_text.risk(rows)):return None
+        label=visible_point(g,'en_week_cap',.77,(904,162,1044,190),T)
+        counts=[]
+        if label:
+            left=label[0]+46
+        else:
+            # A moving background can obscure the caption template. Require
+            # an exact caption in its own box, plus the same ratio in the
+            # original line and both independent number crops.
+            suffix=re.search(r'(?<![0-9])([0-9]{1,6})/([1-9][0-9]{0,5})$',game_text.token(progress))
+            if not suffix or not has(g,'home'):return None
+            caption=reader.words(img,916,156,1030,190,.83,1.75)
+            if len(caption)!=1:return None
+            text,x,y=caption[0]
+            if (game_text.token(text) not in ('weeklyexplimit','weeklyexplimit:')
+                    or abs(x-983)>8 or abs(y-177)>5):return None
+            counts.append(tuple(map(int,suffix.groups())))
+            left=1030
+        for pad,scale in ((0,2),(2,3)):
+            values=reader.words(img,left,163-pad,1102+pad,190,.81,scale)
+            if len(values)!=1:return None
+            text,x,y=values[0]
+            parsed=re.fullmatch(r':?([0-9]{1,6})/([1-9][0-9]{0,5})',game_text.token(text))
+            if not parsed or not left<x<1100 or abs(y-177)>6:return None
+            counts.append(tuple(map(int,parsed.groups())))
+        if len(set(counts))!=1 or counts[0][0]>counts[0][1]:return None
+        return counts[0][0]==counts[0][1]
+    return False
 
 def pass_reward(img,tab,reader=None):
     # Ignore the nearby gold 解锁 and 等级购买 buttons and all individual items.
     if tab not in ('pass_tasks','pass_track') or scene(img)!=tab:return None
-    if tab=='pass_tasks' and reader is not None and pass_weekly_cap(img,reader):return PASS_CAPPED
+    if tab=='pass_tasks' and reader is not None:
+        capped=pass_weekly_cap(img,reader)
+        if capped:return PASS_CAPPED
+        if capped is None:return None
     dot=red(img,615 if tab=='pass_tasks' else 555,18,9)
     if not dot:return ()
     g=gray(img)
     point=locate(g,'pass_all',(814,630,1266,688),.84)
     if point or reader is None:return point
     rows=reader.words(img,818,629,1258,693,.85,2.)
-    if game_text.risk(rows) or len(rows)!=1:return None
+    if game_text.risk(rows):return None
+    # The gold neighbour opens the premium track. Only its exact caption in
+    # its own slot may be ignored, never a generic second button.
+    if len(rows)==2 and has(g,'en_warrant',.81):
+        rows=sorted(rows,key=lambda r:r[1])
+        other,u,v=rows[1]
+        if game_text.token(other)!='viewvisionoftruth' or abs(u-1150)>15 or abs(v-659)>8:return None
+        rows=rows[:1]
+    if len(rows)!=1:return None
     text,x,y=rows[0]
-    if game_text.token(text)!='claimall' or abs(x-936)>18 or abs(y-659)>9:return None
+    if game_text.token(text) not in ('claimall','collectall') or abs(x-936)>18 or abs(y-659)>9:return None
+    if game_text.token(text)=='collectall':
+        if has(g,'en_warrant',.81) and has(g,'en_collect_all',.84):return x,y
+        return None
     target=g[y-9:y+10,x-24:x+25]
     if target.std()>.45*T['pass_all'].std() and target.max()>=.74*T['pass_all'].max():return x,y
 
@@ -472,6 +617,97 @@ _PASS_RISK=re.compile(
     r'charge|billing|redeem|renew|placeorder|discard|destroy|areyousure|consumption|doyouwant|'
     r'use(?:an?|the|your)?(?:item|stamina|energy|ticket|currency|crystal|coin|gem|[体體]力|精力)|'
     r'(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd)\d|\d(?:usd|eur|gbp|cny|rmb|jpy|hkd|twd|元|円)|[¥￥$€£]')
+
+def _pass_controls(rows):
+    """Join fragments only on the same line inside the known button strip."""
+    left=[r for r in rows if 450<=r[1]<=585 and 626<=r[2]<=677]
+    banner=None
+    if left and max(r[2] for r in left)-min(r[2] for r in left)<=7:
+        text=''.join(game_text.token(r[0]) for r in sorted(left,key=lambda r:r[1]))
+        if text in ('解锁「真理的信标','解锁「真理的信标」','解鎖「真理的信標','解鎖「真理的信標」'):
+            weights=[max(1,len(game_text.token(r[0]))) for r in left]
+            total=sum(weights)
+            banner=(round(sum(w*r[1] for w,r in zip(weights,left))/total),
+                    round(sum(w*r[2] for w,r in zip(weights,left))/total))
+    remaining=[r for r in rows if not banner or r not in left]
+    strip=sorted((r for r in remaining if 356<=r[1]<=931 and 626<=r[2]<=677),key=lambda r:r[1])
+    if len(strip)==2:
+        (a,x,y),(b,u,v)=strip
+        label=game_text.token(a+b)
+        if (label in ('确认','确定','確認','確定') and 0<u-x<=40 and abs(y-v)<=6
+                and len(game_text.token(a))==len(game_text.token(b))==1):
+            remaining=[r for r in remaining if r not in strip]+[(label,(x+u)//2,(y+v)//2)]
+    return remaining,banner
+
+
+_PASS_BONUS_NOTE='解锁「真相的通途」可额外获取'
+# The quantities change with the unlocked levels. Verify the two rows of
+# item counters, never require a specific reward or use a quantity as a price.
+_PASS_BONUS_COUNTERS=((640,357),(736,357),(363,510),(746,510),(843,510),(939,510))
+# The extra four cells have single-digit quantities that OCR can miss at
+# different scales. Recognize each cell at most once, never as a button.
+_PASS_BONUS_EXTRA=((544,357),(459,510),(555,510),(651,510))
+
+
+def _pass_counter(row,anchor):
+    value,x,y=row
+    return (re.fullmatch(r'[1-9][0-9]{0,6}',value.strip()) is not None
+            and abs(x-anchor[0])<=14 and abs(y-anchor[1])<=8)
+
+
+_PASS_CONFIRM_LABELS=('确认','确定','確認','確定')
+
+
+def _pass_near(row,expected,dx=12,dy=8):
+    text,x,y=row
+    label,u,v=expected
+    return game_text.token(text)==game_text.token(label) and abs(x-u)<=dx and abs(y-v)<=dy
+
+
+def _pass_bonus_layout(header,body,buttons,body_banner,button_banner):
+    """Verify the complete free receipt before ignoring its one bonus note.
+
+    This is a negative-evidence exemption only. It never authorizes a click by
+    itself and returns the caller to all generic receipt and risk checks.
+    """
+    if not header or any(not (580<=x<=700 and 146<=y<=166) for _,x,y in header):
+        return False
+    if max(y for _,_,y in header)-min(y for _,_,y in header)>6:
+        return False
+    weights=[max(1,len(game_text.token(s))) for s,_,_ in header]
+    total=sum(weights)
+    cx=sum(w*x for w,(_,x,_) in zip(weights,header))/total
+    cy=sum(w*y for w,(_,_,y) in zip(weights,header))/total
+    if abs(cx-641)>15 or abs(cy-156)>8:return False
+    if not body_banner or not button_banner:return False
+    for point in (body_banner,button_banner):
+        if abs(point[0]-523)>15 or abs(point[1]-650)>8:return False
+    if (abs(body_banner[0]-button_banner[0])>10
+            or abs(body_banner[1]-button_banner[1])>8):return False
+    remaining=list(body)
+    for expected in _PASS_BONUS_COUNTERS:
+        hits=[r for r in remaining if _pass_counter(r,expected)]
+        if len(hits)!=1:return False
+        remaining.remove(hits[0])
+    for expected in _PASS_BONUS_EXTRA:
+        hits=[r for r in remaining if _pass_counter(r,expected)]
+        if len(hits)>1:return False
+        if hits:remaining.remove(hits[0])
+    notes=[r for r in remaining if _pass_near(r,(_PASS_BONUS_NOTE,638,398))]
+    if len(notes)!=1:return False
+    remaining.remove(notes[0])
+    if len(buttons)!=1:return False
+    button=buttons[0]
+    if (game_text.token(button[0]) not in _PASS_CONFIRM_LABELS
+            or not 680<=button[1]<=820 or not 626<=button[2]<=677
+            or abs(button[1]-753)>15 or abs(button[2]-650)>8):return False
+    if len(remaining)!=1:return False
+    confirm=remaining[0]
+    if (game_text.token(confirm[0]) not in _PASS_CONFIRM_LABELS
+            or game_text.token(confirm[0])!=game_text.token(button[0])
+            or abs(confirm[1]-button[1])>10 or abs(confirm[2]-button[2])>8):return False
+    return True
+
 
 def pass_reward_dialog(img,reader):
     """None = no receipt, () = unsafe/unclear overlay, point = one free receipt."""
@@ -495,22 +731,30 @@ def pass_reward_dialog(img,reader):
         if unsafe(header,header=True):return ()
         normalized=game_text.token(title)
         english=normalized=='itemsobtained'
-        if '获得道具' not in title and 'itemsobtained' not in normalized:return None
-        if (not english and title!='获得道具' or not all(580<=x<=700 and 130<=y<=180 for _,x,y in header)
+        if not any(t in normalized for t in ('获得道具','獲得道具','itemsobtained')):return None
+        if (not english and title not in ('获得道具','獲得道具') or not all(580<=x<=700 and 130<=y<=180 for _,x,y in header)
                 or max(y for _,x,y in header)-min(y for _,x,y in header)>7):return ()
         # Scan the full panel for spend/choice prompts, including the other
         # button. A cropped confirm label by itself is never authoritative.
         body=reader.words(img,240,182,1040,701,.69,1.25)
         buttons=reader.words(img,356,592,931,701,.82,1.75)
-        labels=('confirm',) if english else ('确认','确定')
+        labels=('confirm',) if english else ('确认','确定','確認','確定')
         confirmations=('confirm','确认','确定','確認','確定')
         if english and len(buttons)!=1:return ()
-        # The only known companion is the separate pass banner at the left.
-        def banner(text,x,y):
-            return (not english and game_text.token(text) in ('解锁「真理的信标','解锁「真理的信标」')
-                    and 450<=x<=585 and 626<=y<=677)
-        body=[row for row in body if not banner(*row)]
-        buttons=[row for row in buttons if not banner(*row)]
+        companion=False
+        if not english:
+            body,body_banner=_pass_controls(body)
+            buttons,button_banner=_pass_controls(buttons)
+            companion=body_banner or button_banner
+            note_token=game_text.token(_PASS_BONUS_NOTE)
+            note_present=any(game_text.token(s)==note_token for s,_,_ in body)
+            number_hits=sum(any(_pass_counter(row,expected) for row in body)
+                            for expected in _PASS_BONUS_COUNTERS)
+            if note_present or number_hits>=4:
+                if not _pass_bonus_layout(header,body,buttons,body_banner,button_banner):
+                    return ()
+                body=[r for r in body
+                      if not _pass_near(r,(_PASS_BONUS_NOTE,638,398))]
         if unsafe(body) or unsafe(buttons):return ()
         if any(game_text.token(s) not in labels for s,_,_ in buttons):return ()
         # Lower-confidence panel OCR can reveal another button that the
@@ -522,8 +766,18 @@ def pass_reward_dialog(img,reader):
         choices=[(x,y) for s,x,y in buttons if game_text.token(s) in labels]
         if len(choices)!=1:return ()
         x,y=choices[0]
-        if not (680<=x<=820 and 626<=y<=677):return ()
-        if any(abs(x-u)>10 or abs(y-t)>8 for s,u,t in body if game_text.token(s) in labels):return ()
+        if not 626<=y<=677:return ()
+        matches=[(game_text.token(s),u,v) for s,u,v in body if game_text.token(s) in labels]
+        if len(matches)>1 or any(abs(x-u)>10 or abs(y-v)>8 for _,u,v in matches):return ()
+        if not 680<=x<=820:
+            # A single free button can lie to the left. Never assume its
+            # position. Require independent full-panel OCR of both the same
+            # label and an actual positive reward, with no unlock companion.
+            if (english or companion or not 356<=x<680 or len(matches)!=1
+                    or matches[0][0]!=game_text.token(buttons[0][0])
+                    or not any(240<=u<=1040 and 195<=v<592 and
+                               re.search(r'[×x+][1-9][0-9]{0,6}$',game_text.token(s))
+                               for s,u,v in body)):return ()
         return x,y
     except Exception:return ()
 
@@ -610,6 +864,14 @@ def _occluded_gate_f(img):
         if score>=.68 and gold[y:y+h,x:x+w].std()>=6:
             return 611+x+w//2,357+y+h//2
 
+def _prompt_key(img,reader):
+    if reader is None:return
+    rows=reader.words(img,590,352,671,399,.82,4)
+    if interaction_badge(img,None,rows):
+        # Use the measured centre when comparing the caption's baseline.
+        return next(((x,y) for _,x,y in rows if abs(x-632)<10 and abs(y-375)<9),None)
+
+
 def open_prompt(img,reader=None):
     """Distinguish an unreadable key at the gate from a missing action."""
     g=gray(img)
@@ -619,8 +881,7 @@ def open_prompt(img,reader=None):
         key=_keycap(g)
         if not word and not key:return None
         if word and not key:key=_occluded_gate_f(img)
-    if not key and reader is not None and interaction_badge(img,reader):
-        key=(632,375)
+    if not key:key=_prompt_key(img,reader)
     if key and not word:
         # A tracked quest diamond can hide the lower strokes. Require both
         # the full action and its unobscured top at the same location.
@@ -648,7 +909,10 @@ def prompt(img,kind,reader=None):
     word=_prompt_word(g,kind)
     f=interaction_label()=='F'
     key=_keycap(g) if f else None
-    if not word and f and key is not None:
+    # The template only represents F. Verify a remapped key (or a
+    # washed-out F) before falling back to either localized caption.
+    if not key:key=_prompt_key(img,reader)
+    if not word and key is not None:
         # The template score for 领取奖励 is highly sensitive to a 1-3 px
         # capture alignment change. Once the F keycap is confirmed, OCR is a
         # reliable second opinion for this short, fixed caption.
@@ -656,9 +920,10 @@ def prompt(img,kind,reader=None):
         except Exception:rows=()
         hits=[(x,y) for text,x,y in rows
               if re.sub(r'\s+','',text) in ('领取奖励','领取奖励。','领取奖励!','领取奖励！')]
-        if len(hits)==1:word=hits[0]
+        if len(hits)==len(rows)==1:word=hits[0]
+        elif not hits:
+            word=training_english.take_prompt(rows,key)
     if not word:return False
-    if not f:return interaction_badge(img,reader)
     return bool(key and abs(key[1]-word[1])<=10)
 
 def weekly_complete(img):
@@ -689,7 +954,50 @@ def weekly_marker(img):
             if roi[cy-2:cy+3,cx-2:cx+3].max()<200:continue
             best=(cx*scale,cy*scale)
             score=value
-    return best or _weekly_blob(g)
+    found=best or _weekly_blob(g)
+    if found or not weekly_complete(img):return found
+    return _distant_weekly_loop(g)
+
+
+def _distant_weekly_loop(g):
+    """Small, far-side weekly loop. Require both wings around a bright crossing."""
+    roi=cv2.resize(g,None,fx=.5,fy=.5,interpolation=cv2.INTER_AREA)
+    detail=_trails(roi)
+    best=None
+    score=.55
+    for template in _WEEKLY_FAR:
+        h,w=template.shape
+        _,value,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(detail,template,cv2.TM_CCOEFF_NORMED))
+        if value<=score:continue
+        x,y=2*(u+w//2),2*(v+h//2)
+        if y<70 or roi[y//2-2:y//2+3,x//2-2:x//2+3].max()<215:continue
+        # Nearby fire, text and solid lights lack the gap between the two trails.
+        for wing in (g[y-h:y+h,x-3*w//4:x-w//2],g[y-h:y+h,x+w//2:x+3*w//4]):
+            profile=wing.mean(axis=1)
+            upper=profile[:h-1].max()
+            lower=profile[h+1:].max()
+            if min(upper,lower)<max(145,profile[h-1:h+2].min()+9):break
+        else:
+            best=(x,y)
+            score=value
+    return best
+
+
+def weekly_loop_width(img,point):
+    """Width of a verified light trail, for choosing a stride only."""
+    if not isinstance(img,np.ndarray) or img.ndim!=3:return
+    x,y=point
+    if x<96 or x+96>=img.shape[1] or y<22 or y+22>=img.shape[0]:return
+    strip=img[y-21:y+22,x-96:x+97,:3].min(axis=2)
+    if strip[17:26,92:101].max()<200:return
+    bright=np.flatnonzero(strip.max(axis=0)>=150)
+    # Measure only the crossing's contiguous band. A separate light at the
+    # side of the arena must not turn a distant marker into a close one.
+    gaps=np.flatnonzero(np.diff(bright)>8)
+    if gaps.size:
+        bright=min(np.split(bright,gaps+1),key=lambda run:np.min(abs(run-96)))
+    if bright[0]>86 or bright[-1]<106:return
+    return int(bright[-1]-bright[0]+1)
 
 
 def _weekly_blob(g):
@@ -725,6 +1033,7 @@ def _loop_sizes(key,widths):
     h,w=T[key].shape
     return tuple(_trails(cv2.resize(T[key],(n,round(n*h/w)),interpolation=cv2.INTER_AREA)) for n in widths)
 
+_WEEKLY_FAR=_loop_sizes('weekly_light',(16,18,20,22,24,26))
 _WEEKLY_LOOPS=_loop_sizes('weekly_light',(28,33,37,41,46,52))
 _WEEKLY_CLOSE=_loop_sizes('weekly_close',(42,48,56,64,72,82,90))
 
@@ -732,19 +1041,42 @@ def marker(img):
     # Only used immediately after a verified dungeon fight. Exclude the minimap.
     g=gray(img)
     box=(200,64,1130,409)
-    point=(locate(g,'loot',box,.73) or locate(g,'loot_lit',box,.76)
-           or locate(g,'loot_near',box,.72))
+    def find(area):
+        point=(locate(g,'loot',area,.73) or locate(g,'loot_lit',area,.76)
+               or locate(g,'loot_near',area,.72))
+        if point:return point
+        # A bright column behind the chest can bleach out its border. Both
+        # references must then agree on the same small patch.
+        point=locate(g,'loot',area,.64)
+        if point:
+            x,y=point
+            if locate(g,'loot_lit',(x-15,y-12,x+16,y+12),.55):return point
+        # Last resort for heavy glare: match the outline and require the
+        # local badge templates to agree on the same small patch. A flat
+        # saturated light column has no badge outline and cannot pass.
+        x1,y1,x2,y2=area
+        roi=g[y1:y2,x1:x2]
+        if roi.mean()<100 and (roi>=245).mean()<.08:return None
+        hits=[]
+        for key,q in (('loot',.64),('loot_lit',.62),('loot_near',.62)):
+            edge=_locate_edge(g,key,area,q)
+            if not edge:continue
+            x,y=edge
+            local=(x-18,y-16,x+19,y+17)
+            if (locate(g,'loot',local,.45) or locate(g,'loot_lit',local,.46)
+                    or locate(g,'loot_near',local,.45)):
+                hits.append(edge)
+        if not hits:return None
+        if any(abs(a[0]-b[0])>14 or abs(a[1]-b[1])>14 for a in hits for b in hits):
+            return None
+        return (int(round(sum(p[0] for p in hits)/len(hits))),
+                int(round(sum(p[1] for p in hits)/len(hits))))
+    point=find(box)
     if point:return point
-    # A bright column behind the chest can bleach out its border. Both
-    # references must then agree on the same small patch.
-    point=locate(g,'loot',box,.64)
-    if point:
-        x,y=point
-        if locate(g,'loot_lit',(x-15,y-12,x+16,y+12),.55):return point
     # The off-camera arrow runs around an ellipse, including the left
     # margin (x≈170) and the lower half when the reward is behind us.
     for edge in ((135,166,235,430),(1095,166,1155,430),(157,389,1123,634)):
-        point=locate(g,'loot',edge,.73) or locate(g,'loot_lit',edge,.76) or locate(g,'loot_near',edge,.72)
+        point=find(edge)
         if point:
             x,y=point
             # The lower arc is flatter than the top one (bottom y≈548).
@@ -764,10 +1096,17 @@ def claim_balance(img):
 
 _STAMINA=re.compile(r'(0|[1-9][0-9]{0,2})/([1-9][0-9]{0,2})\+?')
 
+_HUD_DIGITS=str.maketrans('０１２３４５６７８９／＋','0123456789/+')
+
+def _stamina_token(text):
+    # A gap within one OCR word is as ambiguous as two separate digit boxes.
+    if not isinstance(text,str) or re.search(r'\d\s+\d',text):return ''
+    return number(text.translate(_HUD_DIGITS))
+
+
 def _stamina(text):
     # Current stamina can exceed the level cap after using a potion.
-    token=number(text).replace('／','/').replace('＋','+')
-    match=_STAMINA.fullmatch(token)
+    match=_STAMINA.fullmatch(_stamina_token(text))
     if match and int(match[2])<=240:return int(match[1])
 
 
@@ -776,7 +1115,7 @@ def _stamina_row(rows,box):
     if len(rows)==1:return _stamina(rows[0][0])
     if not 2<=len(rows)<=4:return None
     x1,y1,x2,y2=box
-    parts=sorted((x,y,number(s).replace('／','/').replace('＋','+')) for s,x,y in rows)
+    parts=sorted((x,y,_stamina_token(s)) for s,x,y in rows)
     if any(not (x1<=x<=x2 and y1<=y<=y2) or not s for x,y,s in parts):return None
     if max(y for _,y,_ in parts)-min(y for _,y,_ in parts)>6:return None
     for (x,y,left),(u,v,right) in zip(parts,parts[1:]):
@@ -912,10 +1251,12 @@ def cost(v,img,result=False):
         # During the success animation OCR may split the fee across two
         # boxes. A wider crop preserves the whole line over the Retry button.
         rows=v.words(img,286,551,940,698,.75,2.5)
-        if not any(s=='再来一次' and 776<=x<=845 and 648<=y<=670 for s,x,y in rows):return None
-        amounts=[m[1] for s,x,y in rows if 777<=x<=844 and 614<=y<=635
-                 and (m:=re.fullmatch(r'消耗:?(30|60)',number(s)))]
-        if len(amounts)==1:return int(amounts[0])
+        if any(s=='再来一次' and 776<=x<=845 and 648<=y<=670 for s,x,y in rows):
+            amounts=[m[1] for s,x,y in rows if 777<=x<=844 and 614<=y<=635
+                     and (m:=re.fullmatch(r'消耗:?(30|60)',number(s)))]
+            if len(amounts)==1:return int(amounts[0])
+            return None
+        return training_english.result_charge(rows)
 
 _TIER_VALUE={'一':1,'—':1,'–':1,'二':2,'仁':2,'三':3,'四':4,'五':5,'六':6}
 
@@ -1165,48 +1506,85 @@ def strip_titles(rows):
     return [s for s,x,y in rows if s in ALL_NAMES]+[s for s,x,y in gauntlet_text.card_titles(rows)]
 
 
+def _bottom_go(v,img,g,rows,x,y):
+    """The last row fades into the viewport edge. Verify its fee and Go together."""
+    if not 420<=y<=468:return
+    def cost(line):
+        values=[(game_text.token(s),u,t) for s,u,t in line
+                if 15<=x-u<=65 and 75<=t-y<=102]
+        if len(values)==1 and values[0][0]=='30':return values[0][1:]
+    original=cost(rows)
+    if not original:return
+    # Keep the whole bottom strip. OCR may drop the short caption when
+    # cropped to a single button. Never take a control from the next column.
+    band=v.words(img,359,502,1119,578,.80,1.5)
+    if game_text.risk(band) or _TRAINING_CONFLICT.search(game_text.warning_text(band)):return
+    fee=cost(band)
+    if not fee or any(abs(a-b)>5 for a,b in zip(original,fee)):return
+    controls=[(game_text.token(s),u,t) for s,u,t in band
+              if 8<=u-x<=75 and 75<=t-y<=102]
+    if len(controls)!=1:return
+    text,u,t=controls[0]
+    if (text=='go' and abs(t-fee[1])<=5 and 60<=u-fee[0]<=92
+            and np.median(g[t-6:t+6,u-12:u+12])>165):
+        return u,t
+
+
 def _english_destination(v,img,name,rows):
     # Small cards have a bottom-right Go. In wide cards it is centred at
     # the foot. Never borrow a Go on the same line from the next card.
-    g=gray(img)
     wide=name in GROUPS['行装整顿']+GROUPS['重案回顾']
-    for scale in (None,1.5):
-        if scale:
-            rows=v.words(img,354,188,1119,583,.73,scale)
-            if game_text.risk(rows) or _TRAINING_CONFLICT.search(game_text.warning_text(rows)):return None
-        matches=[(x,y) for s,x,y in gauntlet_text.card_titles(rows) if s==name]
-        if len(matches)>1:return None
-        if not matches:continue
-        x,y=matches[0]
-        def paired(u,t):
-            if wide:return 199<=y<=225 and abs(t-559)<=9 and abs(u-x)<=66
-            return 8<=u-x<=75 and 75<=t-y<=102
-        points=[(u,t) for s,u,t in rows if game_text.token(s)=='go' and paired(u,t)]
-        if len(points)>1:return None
-        if points:return points[0]
-        # Narrow 'Go' can be read as G0. Only the full button glyph on the
-        # bright footer within this card can stand in for missing OCR.
-        if not wide and y+101<=580 and x<1090:
-            pt=locate(g,'en_go',(max(355,x-4),y+73,min(x+90,1118),y+102),.84)
-            if pt and paired(*pt) and np.median(g[pt[1]-6:pt[1]+6,pt[0]-12:pt[0]+12])>165:
-                return pt
-            # During the footer fade the grid can read G0 and the stencil
-            # loses contrast. Re-read only this card and still require Go.
-            if any(game_text.token(s)=='g0' and paired(u,t) for s,u,t in rows):
-                footer=v.words(img,x+21,y+71,min(x+81,1119),y+106,.79,2.5)
-                if len(footer)==1:
-                    s,u,t=footer[0]
-                    if (game_text.token(s)=='go' and paired(u,t)
-                            and np.median(g[t-6:t+6,u-12:u+12])>165):return u,t
+    titles=list(gauntlet_text.card_titles(rows))
+    matches=[(x,y) for s,x,y in titles if s==name]
+    # The menu stays live while the list scrolls. After a complete conflict
+    # check, re-read only a missed title strip or the individual footer.
+    if wide and not matches:
+        header=v.words(img,354,188,1119,246,.73,2.5)
+        if game_text.risk(header) or _TRAINING_CONFLICT.search(game_text.warning_text(header)):return
+        matches=[(x,y) for s,x,y in gauntlet_text.card_titles(header) if s==name]
+        if any(abs(u-x)<66 for x,_ in matches for _,u,_ in titles):return
+    if len(matches)!=1:return
+    x,y=matches[0]
+    def paired(u,t):
+        if wide:return 199<=y<=225 and abs(t-559)<=9 and abs(u-x)<=66
+        return 8<=u-x<=75 and 75<=t-y<=102
+    points=[(u,t) for s,u,t in rows if game_text.token(s)=='go' and paired(u,t)]
+    if len(points)>1:return
+    if points:return points[0]
+    if wide:
+        if not 199<=y<=225:return
+        footer=v.words(img,max(354,x-88),525,min(x+88,1119),579,.75,1.5)
+        if game_text.risk(footer) or _TRAINING_CONFLICT.search(game_text.warning_text(footer)):return
+        row=[(s,u,t) for s,u,t in footer if paired(u,t)]
+        if len(row)==1 and game_text.token(row[0][0])=='go':return row[0][1:]
+        return
+    # Narrow 'Go' can be read as G0. Only the full button glyph on the
+    # bright footer within this card can stand in for missing OCR.
+    if y+101<=580 and x<1090:
+        g=gray(img)
+        nearby=[game_text.token(s) for s,u,t in rows if paired(u,t)]
+        if nearby and nearby!=['g0']:return
+        pt=locate(g,'en_go',(max(355,x-4),y+73,min(x+90,1118),y+102),.84)
+        if pt and paired(*pt) and np.median(g[pt[1]-6:pt[1]+6,pt[0]-12:pt[0]+12])>165:
+            return pt
+        # During the footer fade the grid can miss the label or read G0.
+        # Re-read only this card; refuse any other label at this position.
+        footer=v.words(img,x+21,y+71,min(x+81,1119),y+106,.79,2.5)
+        if not footer:return _bottom_go(v,img,g,rows,x,y)
+        if len(footer)==1:
+            s,u,t=footer[0]
+            if (game_text.token(s)=='go' and paired(u,t)
+                    and np.median(g[t-6:t+6,u-12:u+12])>165):return u,t
 
 
 def destination(v,img,name):
     if scene(img)!='training':return None
     # Cards show the name above and 前往 at their base. Some tabs instead list rows.
     # 日常筹备 / 潜质探索 use a compact grid of cards (3 across).
-    grid=v.words(img,354,188,1119,583,.73,2)
+    english=isinstance(img,np.ndarray) and has(gray(img),'en_gauntlets',.80)
+    grid=v.words(img,354,188,1119,583,.73,1.5 if english else 2)
     if game_text.risk(grid) or _TRAINING_CONFLICT.search(game_text.warning_text(grid)):return None
-    if isinstance(img,np.ndarray) and has(gray(img),'en_gauntlets',.80):
+    if english:
         return _english_destination(v,img,name,grid)
     grid=[(game_text.label('training',s),x,y) for s,x,y in grid]
     def card_link(x,y):
@@ -1288,9 +1666,11 @@ def weekly_decline(v,img):
     b=bill(v,img)
     if not b or b.unit!=60 or b.maximum!=1:return None
     labels=v.words(img,350,455,939,552,.70,3)
-    if [s for s,x,y in labels]!=['放弃奖励','领取奖励']:return None
-    if all(abs(x-u)<=10 and abs(y-509)<=9 for (_,x,y),u in zip(labels,(525,755))):
-        return (525,509)
+    if [s for s,x,y in labels]==['放弃奖励','领取奖励']:
+        if all(abs(x-u)<=10 and abs(y-509)<=9 for (_,x,y),u in zip(labels,(525,755))):
+            return (525,509)
+        return None
+    return training_english.weekly_choice(labels)
 
 
 def weekly_decline_confirm(v,img):
@@ -1310,6 +1690,27 @@ def map_line(rows,label):
     return max(ys)-min(ys)<=7 and all(8<=b[1]-a[1]<=90 for a,b in zip(rows,rows[1:]))
 
 
+def _map_energy_icon(img):
+    """Only split a Chinese fee row at a matching, isolated blue energy icon."""
+    if (not isinstance(img,np.ndarray) or img.ndim!=3 or img.shape[2]!=3
+            or img.shape[0]<636 or img.shape[1]<1197):
+        return None
+    band=gray(img[599:629,1097:1121])
+    hits=[]
+    for size in (17,18,19):
+        icon=cv2.resize(T['energy'],(size,size),interpolation=cv2.INTER_AREA)
+        _,score,_,(dx,dy)=cv2.minMaxLoc(cv2.matchTemplate(band,icon,cv2.TM_CCOEFF_NORMED))
+        hits.append((score,1097+dx+size//2,599+dy+size//2))
+    score,x,y=max(hits)
+    if score<.77 or abs(x-1109)>2 or abs(y-614)>3:return None
+    box=img[y-8:y+9,x-8:x+10]
+    b,g,r=cv2.split(box.astype(np.int16))
+    if np.count_nonzero((b-r>24)&(b>90))<20:return None
+    # Clear gutters on both sides keep a neighbouring symbol/digit intact.
+    if gray(box)[:,[0,-1]].max()>110:return None
+    return x,y
+
+
 def map_cost(v,img,evidence=None):
     """Confirm one fee on this frame. Never resolve a contradiction by voting."""
     def conflict():
@@ -1320,6 +1721,30 @@ def map_cost(v,img,evidence=None):
             detail=' '.join(f'{text[:14]}@{x},{y}' for text,x,y in rows[:4]) or '空'
             evidence.setdefault('cost_ocr',[]).append(f'{label} {detail}')
         return sorted((x,y,number(s)) for s,x,y in rows if abs(y-614)<=12)
+
+    # At some scales the blue icon joins the digits and OCR invents e.g.
+    # 430. Segment BEFORE recognition, never trim digits from a conflicting
+    # reading. Without a verified separator keep the ordinary full-line veto.
+    icon=_map_energy_icon(img)
+    if icon is not None:
+        if evidence is not None:evidence['fee_split']=True
+        x,y=icon
+        label=read('图标左侧',(973,588,x-7,636),3,.82)
+        wide=read('图标右侧',(x+9,598,1197,631),3,.85)
+        tight=read('金额',(x+9,598,1153,631),5,.85)
+        if label and (len(label)!=1 or not re.fullmatch(r'消耗[精体]力:?',label[0][2])):
+            return conflict()
+        amounts=set()
+        for rows in (wide,tight):
+            if not rows:continue
+            if len(rows)!=1 or rows[0][2] not in ('30','60'):return conflict()
+            amounts.add(rows[0][2])
+        if len(amounts)>1:return conflict()
+        if not label or not wide or not tight:return None
+        if abs(label[0][0]-1060)>12 or abs(label[0][1]-y)>5:return None
+        if any(abs(u-x-20)>4 or abs(t-y)>5 or abs(t-label[0][1])>5
+               for u,t,s in wide+tight):return None
+        return int(wide[0][2])
 
     anchored=False
     seen=None
@@ -1390,6 +1815,8 @@ def travel(v,img,plan,evidence=None):
         evidence.pop('wait',None)
         evidence.pop('cost_ocr',None)
         evidence.pop('conflict',None)
+        evidence.pop('fee_split',None)
+        evidence.pop('fee_mismatch',None)
     if scene(img)!='map':return wait('未识别到副本地图')
     titles=sorted(v.words(img,922,20,1209,66,.76,3),key=lambda p:p[1])
     if not titles:
@@ -1407,10 +1834,15 @@ def travel(v,img,plan,evidence=None):
         return wait(f'地图副本名称未匹配「{plan.name}」，识别为「{actual}」')
     fee=map_cost(v,img,evidence)
     if fee!=plan.unit:
-        if fee is not None and evidence is not None:evidence['conflict']=True
+        if fee is not None and evidence is not None:
+            evidence.update(conflict=True,fee_mismatch=True)
         actual=f'{fee} 点' if fee is not None else '未读到完整费用'
+        if fee is None and evidence is not None and evidence.get('conflict'):
+            actual='费用读数冲突'
         return wait(f'地图费用未匹配每份 {plan.unit} 点，{actual}')
-    if evidence is not None:evidence.pop('cost_ocr',None)
+    if evidence is not None:
+        evidence.pop('cost_ocr',None)
+        evidence.pop('fee_split',None)
     g=gray(img)
     if not english and has(g,'travel',box=MAP_TRAVEL_BOX):return (1087,658)
     # Keep the one-button map distinct from the pair that leads to a nearby pin.
@@ -1591,7 +2023,8 @@ def gate_glow(img):
     if not all(lit[i:i+60].mean()>.055 for i in range(0,210,60)):return False
     return 430<np.nonzero(lit)[1].mean()+330<835
 
-_GATE_CONFLICT=re.compile(r'购买|支付|充值|扣除|兑换|付费|领取|确认|取消|结算|放弃|交易|花费|消耗|出售|售价|金额')
+_GATE_CONFLICT=re.compile(r'购买|支付|充值|扣除|兑换|付费|领取|确认|取消|结算|放弃|交易|花费|消耗|出售|售价|金额|'
+                          r'claim|collect|confirm|abandon|retry|sell|trade')
 
 
 def gate(v,img,plan):
@@ -1602,6 +2035,16 @@ def gate(v,img,plan):
     # A purchase, settlement or choice dialog sharing the crop is a conflict.
     # Never let an exact title fragment override it.
     if game_text.risk(words) or _GATE_CONFLICT.search(game_text.warning_text(words)):return None
+    # Only a named English dungeon and its own English category, in the same
+    # layout as the localized gate. A title on the map is not sufficient.
+    titles=[(x,y) for s,x,y in words if gauntlet_text.title(s)==plan.name]
+    if titles:
+        if len(titles)!=1:return
+        x,y=titles[0]
+        groups=[t for t,u,b in words if abs(u-x)<30 and 10<b-y<45
+                and t!=plan.group and game_text.label('training',t)==plan.group]
+        if len(groups)==1:return x,y
+        return
     for s,x,y in words:
         if s!=plan.name:continue
         if any(t==plan.group and abs(u-x)<30 and 10<b-y<45 for t,u,b in words):return x,y
@@ -1609,14 +2052,20 @@ def gate(v,img,plan):
 
 def reward_amounts(v,img,items):
     """Only explicit name × count lines on an independently verified receipt."""
-    from silver_match import ITEMS,clean
+    from silver_match import ITEMS,EN_ITEMS,clean
     # Icon-only rewards and ambiguous duplicates use the user's configured
     # minimum instead. Never interpret the fee, multiplier or bag total.
-    names={clean(ITEMS[k]):k for k in items}
+    names={clean(n):k for k in items for n in (ITEMS[k],EN_ITEMS.get(k)) if n}
     values={}
     rows=[(clean(t),x,y) for t,x,y in v.words(img,126,156,1154,545,.90,1.35)
           if 126<=x<=1154 and 156<=y<=545]
     for text,x,y in rows:
+        # A nearby Owned or Cost line is not an award. Reject ambiguous rows
+        # even if OCR returned the label and quantity in separate boxes.
+        band=[row for row in rows if abs(row[2]-y)<=7 and abs(row[1]-x)<=180]
+        if (game_text.risk(band) or
+                re.search(r'拥有|持有|库存|已持|剩余|余额|owned|inventory|remaining|balance|stock',
+                          game_text.warning_text(band))):continue
         if text in names:
             # Some OCR passes split the count from the name on one line.
             nearby=[t for t,u,b in rows if 25<=u-x<=135 and abs(y-b)<=7]
@@ -1632,10 +2081,18 @@ def reward_amounts(v,img,items):
 
 
 def receipt(v,img):
-    if scene(img)!='result':return None
-    count=2 if has(gray(img),'x2',.72,(300,256,972,504)) else 1
-    charge=cost(v,img,True)
-    if charge:return charge,count
+    try:
+        result=scene(img)=='result'
+    except Exception:
+        result=False
+    if result:
+        count=2 if isinstance(img,np.ndarray) and has(gray(img),'x2',.72,(300,256,972,504)) else 1
+        charge=cost(v,img,True)
+        return (charge,count) if charge else None
+    charge=english_result_cost(v,img)
+    if not charge:return None
+    count=2 if isinstance(img,np.ndarray) and has(gray(img),'x2',.72,(300,256,972,504)) else 1
+    return charge,count
 
 
 def weekly_receipt(v,img):
@@ -1645,7 +2102,10 @@ def weekly_receipt(v,img):
     centred Confirm button under the obtained rewards. OCR just that button;
     callers only use this after their own weekly claim.
     """
-    if scene(img)=='result':return None
+    try:
+        if scene(img)=='result':return None
+    except Exception:
+        pass
     for box,scale in (((440,560,840,710),2.5),((400,540,880,715),1.8)):
         try: words=v.words(img,*box,.68,scale)
         except Exception: words=[]
@@ -1653,3 +2113,5 @@ def weekly_receipt(v,img):
               if t in ('确认','确定','完成','确认领取','确认奖励','确认完成','继续')
               or ('确认' in t and len(t)<=6)]
         if len(hits)==1:return hits[0]
+        point=training_english.confirm_button(words)
+        if point:return point

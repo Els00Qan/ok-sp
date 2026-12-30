@@ -100,6 +100,28 @@ class CurrentShop(unittest.TestCase):
         img=np.zeros((720,1280,3),np.uint8)
         self.assertEqual(store_offers(reader,img),[('加冕',10,585,318)])
 
+    def test_descriptions_cannot_replace_titles_or_block_the_shop(self):
+        import vine
+        reader=Mock()
+        reader.words.return_value=[('秘密线索',440,232),('5购买',585,318),
+                                   ('同盟',784,206),('加冕',780,236),('7购买',945,318)]
+        img=np.zeros((720,1280,3),np.uint8)
+        self.assertEqual(store_offers(reader,img),[('同盟',7,945,318)])
+        # The currency name may persist across a reward-to-shop transition.
+        with patch('vine.match',side_effect=lambda g,key,*a,**kw:key in {'shop','next','round','prize'}):
+            self.assertEqual(vine.stage(img[:,:,0],reader),'shop')
+
+    def test_overlapping_names_or_contradictory_prices_cannot_trigger_a_purchase(self):
+        img=np.zeros((720,1280,3),np.uint8)
+        reader=Mock()
+        for extra in ([('同盟',450,206),('10购买',580,318)],
+                      [('1',551,318),('2购买',580,318)],
+                      [('19购买',580,318)], [('7出售',580,318)]):
+            with self.subTest(extra=extra):
+                reader.words.side_effect=[[('加冕',420,206),*extra],
+                                          [('加冕',420,206),('7购买',580,318)]]
+                self.assertEqual(store_offers(reader,img),[])
+
     def test_shop_uses_actual_displayed_price_when_it_differs_from_card_database(self):
         reader=Mock(); reader.words.return_value=[('知情者0/6',0,0)]
         with patch('vine.store_offers',return_value=[('最后一战',12,1,1)]), \

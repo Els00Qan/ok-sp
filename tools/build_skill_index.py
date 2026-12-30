@@ -1,13 +1,16 @@
 """Build matching references from a SilverWiki snapshot, without network access.
 
 Pass the folder containing swiki-home.html, the linked wiki-*.json files
-and the original icons/ tree. Writes the index and mask archive in assets/.
+and the original icons/ tree. For a missing Wiki image, place the indicated
+SilverPalace.life WebP under icons/ followed by its original URL path.
+Writes the index and mask archive in assets/.
 The full descriptions and standalone 技能图鉴.html stay in the snapshot.
 """
 import argparse
 from base64 import b64encode
 from collections import defaultdict
 from html import escape
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -18,6 +21,13 @@ import numpy as np
 
 SITE = 'https://silverwiki.pages.dev/'
 LABELS = {1: '普攻', 2: '技能', 3: '绝技', 4: '奇袭技', 6: '被动手法'}
+# Supplement only missing artwork. Verify the file locally before deriving a
+# mask, and let a newer snapshot supply its own icon when available.
+SUPPLEMENTS = {
+    '10103': ('https://silverpalace.life/zh-hant/characters/skink/skills/#skill-10103',
+              'game-art/Character/CharacterAbility/Skink/icon_Skill_Skink_Ultimate01.webp',
+              '525540bb43066f0a54ba3c7c761fdbc64b5b1e75155f16b42be62feb83aa0fb7'),
+}
 
 
 def load_rows(folder):
@@ -30,7 +40,7 @@ def load_rows(folder):
 
 
 def silhouette(folder, path):
-    if not re.fullmatch(r'icons/(?:[\w-]+/)*[\w-]+\.png', path):
+    if not re.fullmatch(r'icons/(?:[\w-]+/)*[\w-]+\.(?:png|webp)', path):
         raise ValueError(f'Invalid skill icon path: {path}')
     image = cv2.imdecode(np.frombuffer((folder / path).read_bytes(), np.uint8), cv2.IMREAD_UNCHANGED)
     if image is None or image.ndim != 3 or image.shape[2] != 4 or image.dtype != np.uint8:
@@ -53,7 +63,8 @@ def render_catalog(folder, index, roster, notes):
             icon = '<span class="absent">暂无图标</span>'
             if skill['icon']:
                 data = b64encode((folder / skill['icon']).read_bytes()).decode('ascii')
-                icon = f'<img alt="" width="56" height="56" src="data:image/png;base64,{data}">'
+                fmt = Path(skill['icon']).suffix[1:]
+                icon = f'<img alt="" width="56" height="56" src="data:image/{fmt};base64,{data}">'
             flag = '共享轮廓' if skill['mask'] in index['shared_masks'] else ''
             slot = escape(skill['slot'])
             cards.append(
@@ -86,7 +97,7 @@ def build(folder, dest):
             by_owner[owner][kind] = row
 
     roles, masks, images, groups = {}, {}, {}, defaultdict(list)
-    descriptions = {}
+    descriptions, supplements = {}, {}
     for hero in rows:
         if hero['c'] != '角色':
             continue
@@ -102,6 +113,13 @@ def build(folder, dest):
                 raise ValueError(f'Missing description: {sid}')
             descriptions[sid] = dict(name=row['t'], brief=row['brief'], description=row['b'])
             path = row.get('ic') or None
+            if not path and sid in SUPPLEMENTS:
+                page, relative, digest = SUPPLEMENTS[sid]
+                path = 'icons/' + relative
+                source = 'https://silverpalace.life/' + relative
+                if not (folder / path).is_file() or sha256((folder / path).read_bytes()).hexdigest() != digest:
+                    raise ValueError(f'Check supplemental icon {sid} at {path} from {source}')
+                supplements[sid] = dict(page=page, url=source, sha256=digest)
             key = None
             if path:
                 mask = silhouette(folder, path)
@@ -118,6 +136,8 @@ def build(folder, dest):
         raise ValueError('Snapshot does not cover the local roster')
     shared = {key: ids for key, ids in groups.items() if len(ids) > 1}
     index = dict(source=SITE, parts=parts, roles=roles, shared_masks=shared)
+    if supplements:
+        index['supplements'] = supplements
     notes = json.loads((dest / 'silver_skill_notes.json').read_bytes())
     if notes.keys() != descriptions.keys():
         raise ValueError(f'Check skill notes: {notes.keys() ^ descriptions.keys()}')

@@ -10,16 +10,16 @@ Axes are stored as one JSON per name under ``runtime/automation/axes/``, with
 ``role_policy.json`` is migrated to ``默认轴.json`` on first load.
 """
 import json
+import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
-import numpy as np
-
-from combo_engine import MAX_SCRIPT, compile_combo
+from combo_engine import compile_combo
 from config_store import atomic_write_text
-from project_paths import ASSETS
-from silver_match import ROLES
+from silver_match import ROLES, valid_party
+from skill_icons import skill_icons
 
 FILE='role_policy.json'
 AXES='axes'
@@ -47,15 +47,6 @@ EXAMPLES=(
 )
 
 
-def _icon_names():
-    """Role ids that actually have a skill icon in the shipped bank."""
-    try:
-        with np.load(ASSETS / 'silver_skill_icons.npz',allow_pickle=False) as bank:
-            return frozenset(bank.files)
-    except (OSError,ValueError,EOFError):
-        return frozenset()
-
-
 def _skills(rid,names):
     # lit_skill reads the E icon as rid+'2' and the Q icon as rid+'3'.
     return ('E' if rid+'2' in names else '')+('Q' if rid+'3' in names else '')
@@ -63,7 +54,7 @@ def _skills(rid,names):
 
 def default_roles():
     """One row per catalogued role: its name, its role tag, its skill icons."""
-    names=_icon_names()
+    names=skill_icons()
     return {rid:dict(name=role['name'],role=role['role'],skills=_skills(rid,names))
             for rid,role in ROLES.items()}
 
@@ -75,8 +66,6 @@ def clean_script(text,*,rid=None):
     if not isinstance(text,str):
         return '', '出招表必须是文本'
     text=text.strip()
-    if len(text)>MAX_SCRIPT:
-        return '', f'出招表不能超过 {MAX_SCRIPT} 个字符'
     if not text:
         return '',None
     return text, compile_combo(text,rid=rid)[1]
@@ -114,34 +103,122 @@ def _clean_opener(value):
 
 
 def clean_script_lenient(text):
-    # Never execute the first 400 characters of a damaged or oversized script.
+    # Preserve the full text for editing. Never execute a prefix of a damaged script.
     return text.strip() if isinstance(text,str) else ''
 
 
-def _read_axis(path):
+def validated_timeline(value,entry,opener):
+    """Bind display ticks to exactly one flat, reviewed sequence of steps."""
+    error='时间轴与编队或入场脚本不匹配'
+    if (not isinstance(value,dict) or type(opener) is not int or not 1<=opener<=4
+            or not isinstance(entry,str)):raise ValueError(error)
+    team,ticks,repeat=value.get('team'),value.get('ticks'),value.get('repeat')
+    if not valid_party(team) or not isinstance(ticks,(tuple,list)) or type(repeat) is not bool:
+        raise ValueError(error)
+    steps,issue=compile_combo(entry)
+    if (issue or not steps or len(ticks)!=1+len(steps)
+            or not all(type(n) is int and 0<=n<=6000 for n in ticks)
+            or ticks[0]!=0 or list(ticks)!=sorted(ticks)
+            or not all(s[0] in ('key','hold','tap') or s in (('execute',),('press','dodge'))
+                       or (s[0]=='switch' and len(s)==2 and s[1] in (1,2,3,4))
+                       for s in steps)
+            or not any(s[0]!='switch' for s in steps)):
+        raise ValueError(error)
+    return dict(team=list(team),ticks=list(ticks),repeat=repeat)
+
+
+class AxisFormatError(ValueError):
+    """Readable JSON that cannot be interpreted as one unambiguous axis."""
+
+
+def axis_object(pairs):
+    data={}
+    for key,value in pairs:
+        if key in data:
+            raise AxisFormatError('排轴文件含有重复字段')
+        data[key]=value
+    return data
+
+
+def _supported_axis(data):
+    # Older local files may omit the version. Never reinterpret or downgrade
+    # an explicitly versioned file we do not know how to write.
+    if not isinstance(data,dict):return False
+    version=data.get('version',3)
+    if type(version) is not int or version!=3:
+        raise AxisFormatError('排轴版本不受支持，请使用版本 3 或无版本号的旧文件')
+    return True
+
+
+def validated_import(data):
+    """Use the same script and metadata checks at preview and write time."""
+    if not _supported_axis(data):raise ValueError('无法读取排轴 JSON')
+    opener=data.get('opener',0)
+    rows=data.get('roles')
+    if (not isinstance(rows,dict)
+            or type(opener) is not int or not 0<=opener<=4
+            or not isinstance(data.get('entry',''),str)):
+        raise ValueError('无法读取排轴 JSON')
+    entry,error=clean_script(data.get('entry',''))
+    if error:raise ValueError(error)
+    has_fallback='fallback' in data
+    fallback=''
+    if has_fallback:
+        if not isinstance(data['fallback'],str):
+            raise ValueError('兜底脚本必须是文本')
+        fallback,error=clean_script(data['fallback'])
+        if error:raise ValueError(error)
+    roles={}
+    for rid,row in rows.items():
+        if rid not in ROLES or not isinstance(row,dict) or not isinstance(row.get('script'),str):
+            raise ValueError('轴文件中的角色或出招表无效')
+        script,error=clean_script(row['script'],rid=rid)
+        if error:raise ValueError(error)
+        if script:roles[rid]={'script':script}
+    if not roles and not entry and not opener and not fallback:
+        raise ValueError('这份排轴没有可执行的动作')
+    axis=dict(version=3,opener=opener,entry=entry,roles=roles)
+    if has_fallback:axis['fallback']=fallback
+    if 'timeline' in data:
+        if roles:raise ValueError('时间轴不能同时包含独立角色脚本')
+        if fallback:raise ValueError('时间轴不能同时包含兜底脚本')
+        axis['timeline']=validated_timeline(data['timeline'],entry,opener)
+    return axis
+
+
+def _read_axis(path,*,explain=False):
     """Return None for corrupt or unsupported files, never manufacture an empty axis."""
     try:
         if path.is_symlink():return None
-        data=json.loads(path.read_text(encoding='utf-8-sig'))
+        data=json.loads(path.read_text(encoding='utf-8-sig'),object_pairs_hook=axis_object)
+        if not _supported_axis(data) or not isinstance(data.get('roles'),dict):return None
+    except AxisFormatError:
+        if explain:raise
+        return None
     except (OSError,ValueError,RecursionError):
         return None
-    if not isinstance(data,dict) or not isinstance(data.get('roles'),dict):return None
     if not isinstance(data.get('entry',''),str):return None
+    if 'fallback' in data and not isinstance(data['fallback'],str):return None
     opener=data.get('opener',0)
     if type(opener) not in (int,str) or str(opener) not in ('0','1','2','3','4'):return None
     if any(not isinstance(item,dict) or not isinstance(item.get('script'),str)
            for item in data['roles'].values()):return None
+    if 'timeline' in data:
+        if data.get('fallback','').strip() or any(row['script'].strip() for row in data['roles'].values()):return None
+        try:data['timeline']=validated_timeline(data['timeline'],data.get('entry',''),int(opener))
+        except ValueError:return None
     return data
 
 
-def _dump(roles,entry,opener,name,original=None):
+def _dump(roles,entry,opener,name,original=None,*,fallback=''):
     # Preserve unknown roles and metadata when the catalogue changes.
     data=dict(original or {})
     saved=dict(data.get('roles',{}))
     for rid,row in roles.items():
         if row['script'] or rid in saved:
             saved[rid]=dict(saved.get(rid,{}),script=row['script'])
-    return dict(data,version=3,name=name,entry=entry,opener=opener,roles=saved)
+    return dict(data,version=3,name=name,entry=entry,opener=opener,
+                fallback=fallback,roles=saved)
 
 
 def _atomic_json(path,data):
@@ -151,6 +228,21 @@ def _atomic_json(path,data):
         return True
     except (OSError,TypeError,ValueError,RecursionError):
         return False
+
+
+def _new_axis(path,data):
+    """Publish a complete file without replacing a concurrently created axis."""
+    path.parent.mkdir(parents=True,exist_ok=True)
+    f=tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=path.parent,
+                                  suffix='.tmp',delete=False)
+    tmp=Path(f.name)
+    try:
+        with f:json.dump(data,f,ensure_ascii=False,indent=2)
+        # Windows rename refuses to overwrite. POSIX rename would replace.
+        if os.name=='nt':tmp.rename(path)
+        else:os.link(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 class Policies:
@@ -168,6 +260,8 @@ class Policies:
         self.roles=default_roles()
         self.entry=''
         self.opener=0
+        self.fallback=''
+        self.timeline=None
         self.name=DEFAULT_AXIS
         # ``None`` means the file has not been read yet, so the first reload
         # always happens.
@@ -205,7 +299,10 @@ class Policies:
         target=self.axes_dir/(DEFAULT_AXIS+'.json')
         if not legacy.is_file() or target.exists():
             return
-        data=_read_axis(legacy)
+        try:data=_read_axis(legacy,explain=True)
+        except AxisFormatError as exc:
+            self.issue=str(exc)
+            return
         if data is None:
             self.issue='旧轴文件损坏，已保留原文件，请修复后重启'
             return
@@ -245,7 +342,15 @@ class Policies:
             if match:return match
         return names[0] if names else DEFAULT_AXIS
 
-    def select(self,name):
+    def saved_axis(self,name):
+        """Read one local rotation for preview without changing the active file."""
+        if self.axes_dir is None or clean_axis_name(name)!=(name,None):
+            raise ValueError('轴不存在')
+        data=_read_axis(self.axes_dir/(name+'.json'),explain=True)
+        if data is None:raise ValueError('轴文件已损坏，无法切换')
+        return dict(data,name=name,opener=_clean_opener(data.get('opener')))
+
+    def select(self,name,*,expected=None):
         """Choose which saved axis the fight uses. Returns an error or None."""
         name,error=clean_axis_name(name)
         if error:return error
@@ -253,8 +358,13 @@ class Policies:
             return '轴不存在'
         if self.folder is None:
             return '未配置文件目录'
-        if _read_axis(self.axes_dir/(name+'.json')) is None:
-            return '轴文件已损坏，无法切换'
+        try:
+            data=self.saved_axis(name)
+            if expected is not None:
+                if self._dirty:return '请先保存或重新读取当前出招表'
+                if validated_import(data)!=validated_import(expected):
+                    return '当前轴已变化，请重新预览'
+        except ValueError as exc:return str(exc)
         if not _atomic_json(self.active_path,dict(active=name)):
             return '写入使用中轴失败'
         # Loading the target also clears any unsaved edits from the previous
@@ -273,7 +383,13 @@ class Policies:
         path=self.axes_dir/(name+'.json') if self.axes_dir is not None else None
         data=None
         if path is not None and (path.exists() or path.is_symlink()):
-            data=_read_axis(path)
+            try:data=_read_axis(path,explain=True)
+            except AxisFormatError as exc:
+                self.issue=str(exc)
+                if self._stamp is None:
+                    self.name=name
+                    self._stamp=self._file_stamp(path)
+                return False
             if data is None:self.issue='轴文件损坏，已停用出招表，请修复后重读'
         if data is None and (self.issue or name!=DEFAULT_AXIS) and self._stamp is not None:
             self.issue='轴文件损坏或丢失，已停用出招表，请修复后重读'
@@ -285,10 +401,15 @@ class Policies:
             row['script']=clean_script_lenient(data.get('roles',{}).get(rid,{}).get('script'))
         entry=clean_script_lenient(data.get('entry'))
         opener=_clean_opener(data.get('opener'))
+        # Missing field means an old axis (or an imported old axis): keep the
+        # old "hold the attack" behaviour instead of enabling a fallback.
+        fallback=clean_script_lenient(data.get('fallback',''))
         with self._lock:
             self.roles=roles
             self.entry=entry
             self.opener=opener
+            self.fallback=fallback
+            self.timeline=data.get('timeline')
             self.name=name
             self._stamp=self._file_stamp(path)
             self._dirty=False
@@ -299,7 +420,8 @@ class Policies:
         selected=self.active_name()
         stamp=self._file_stamp()
         with self._lock:
-            if not self._dirty and selected!=self.name and self.name in self.axis_names():
+            empty_default=self.name==DEFAULT_AXIS and self._stamp is None and not self.issue
+            if not self._dirty and selected!=self.name and (empty_default or self.name in self.axis_names()):
                 return self.load(selected)
             if stamp==self._stamp or self._dirty:
                 return False
@@ -314,7 +436,10 @@ class Policies:
             original=_read_axis(path) if path.exists() else None
             if (path.exists() and original is None) or path.is_symlink():return False
             if self.issue and name==self.name:return False
-            data=_dump(self.roles,self.entry,self.opener,name,original)
+            data=_dump(self.roles,self.entry,self.opener,name,original,
+                       fallback=self.fallback)
+            if self.timeline:data['timeline']=self.timeline
+            else:data.pop('timeline',None)
             if not _atomic_json(path,data):return False
             if name!=self.name or not self.active_path.exists():
                 if not _atomic_json(self.active_path,dict(active=name)):return False
@@ -327,6 +452,23 @@ class Policies:
         return (self.axes_dir is not None and
                 ((self.axes_dir/(name+'.json')).exists() or
                  any(n.casefold()==name.casefold() for n in self.axis_names())))
+
+    def import_axis(self,name,axis):
+        """Save an already previewed axis under a new name, then select it."""
+        name,error=clean_axis_name(name)
+        if error:return error
+        if self.axes_dir is None:return '未配置文件目录'
+        with self._lock:
+            if self._dirty:return '请先保存或重新读取当前出招表'
+            if self._exists(name):return '轴名已存在'
+            path=self.axes_dir/(name+'.json')
+            try:
+                _new_axis(path,dict(validated_import(axis),name=name))
+            except FileExistsError:return '轴名已存在'
+            except (ValueError,OSError,TypeError):return '导入轴失败'
+            # A failed selection leaves a complete, inactive file. Never unlink
+            # a path another editor may already have replaced.
+            return self.select(name)
 
     def create(self,name):
         """Create a new empty axis, save it, and make it active."""
@@ -349,7 +491,10 @@ class Policies:
         if data is None and (self.issue or old!=self.name or self.path.exists()):return '来源轴不可用'
         if old==self.name:
             with self._lock:
-                data=_dump(self.roles,self.entry,self.opener,name,data)
+                data=_dump(self.roles,self.entry,self.opener,name,data,
+                           fallback=self.fallback)
+                if self.timeline:data['timeline']=self.timeline
+                else:data.pop('timeline',None)
         if not _atomic_json(self.axes_dir/(name+'.json'),dict(data,name=name)):return '另存轴失败'
         return self.select(name)
 
@@ -420,6 +565,7 @@ class Policies:
             if row is None:
                 return '未知角色'
             row['script']=script
+            if script:self.timeline=None
             # Unsaved editor state must not be replaced by a file reload.
             self._dirty=True
         return None
@@ -430,6 +576,7 @@ class Policies:
         if error:
             return error
         with self._lock:
+            if self.entry!=script:self.timeline=None
             self.entry=script
             self._dirty=True
         return None
@@ -438,19 +585,34 @@ class Policies:
         """Store the starting slot. Returns an error or None."""
         slot=_clean_opener(slot)
         with self._lock:
+            if self.opener!=slot:self.timeline=None
             self.opener=slot
             self._dirty=True
         return None
 
+    def set_fallback(self,text):
+        """Validate and store the shared no-branch script. Error or None."""
+        if not isinstance(text,str):return '兜底脚本必须是文本'
+        script,error=clean_script(text)
+        if error:
+            return error
+        with self._lock:
+            if script and self.timeline:return '时间轴不能同时包含兜底脚本'
+            self.fallback=script
+            self._dirty=True
+        return None
+
     def clear(self):
+        """Clear role scripts and entry; the shared fallback is kept."""
         with self._lock:
             for row in self.roles.values():
                 row['script']=''
             self.entry=''
+            self.timeline=None
             self._dirty=True
         return self.save()
 
-    def plan(self,*,instances=False,sound=False):
+    def plan(self,*,instances=False,sound=False,auto_execute=False):
         """The driver plan. Never enables input on its own.
 
         A hand edit to the active JSON is picked up here, so the next start uses
@@ -461,6 +623,8 @@ class Policies:
             roles={rid:dict(row) for rid,row in self.roles.items()}
             entry=self.entry
             opener=self.opener
+            fallback=self.fallback
+            timeline=self.timeline
             # Editing a draft (or a failed save) must not arm a partially
             # typed combo. In-memory plans without a folder are intentional.
             if self.issue or self._dirty and self.folder is not None:
@@ -470,10 +634,13 @@ class Policies:
                     row['script']=clean_script_lenient(saved.get(rid,{}).get('script'))
                 entry=clean_script_lenient((data or {}).get('entry'))
                 opener=_clean_opener((data or {}).get('opener'))
+                fallback=clean_script_lenient((data or {}).get('fallback'))
+                timeline=(data or {}).get('timeline')
             name=self.name
-        return dict(version=1,team='roster',roster=True,policies=roles,entry=entry,
-                    opener=opener,axis=name,
-                    instances=bool(instances),sound=bool(sound))
+        return dict(version=1,team='roster',roster=True,policies=roles,entry=entry,timeline=timeline,
+                    opener=opener,fallback=fallback,axis=name,
+                    instances=bool(instances),sound=bool(sound),
+                    auto_execute=auto_execute is True)
 
 
 def parse_plan(data):
@@ -492,9 +659,18 @@ def parse_plan(data):
             script=clean_script_lenient(entry.get('script'))
         base=dict(base,script=script)
         policies[rid]=base
-    return dict(version=1,team='roster',roster=True,policies=policies,
+    timeline=data.get('timeline')
+    fallback=clean_script_lenient(data.get('fallback'))
+    if timeline is not None:
+        if fallback:raise ValueError('时间轴不能同时包含兜底脚本')
+        if any(row['script'] for row in policies.values()):
+            raise ValueError('时间轴不能同时包含独立角色脚本')
+        timeline=validated_timeline(timeline,data.get('entry'),_clean_opener(data.get('opener')))
+    return dict(version=1,team='roster',roster=True,policies=policies,timeline=timeline,
                 entry=clean_script_lenient(data.get('entry')),
                 opener=_clean_opener(data.get('opener')),
+                fallback=fallback,
                 axis=data.get('axis') or '',
                 instances=data.get('instances') is True,
-                sound=data.get('sound') is True)
+                sound=data.get('sound') is True,
+                auto_execute=data.get('auto_execute') is True)

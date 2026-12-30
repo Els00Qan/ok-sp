@@ -135,12 +135,21 @@ class PackageSettings(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         from pyappify import package_update
+        from panel_kit import Wrapped, dialog_body
         info = package_update.get_update_sources()
-        self.setWindowTitle(i18n.t("OK-SP 更新设置"))
+        self.setWindowTitle(i18n.t("发条雀更新设置"))
         self.setMinimumWidth(395)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(12)
+        footer = layout = QVBoxLayout(self)
+        # The manual proxy field and a bad-settings warning can appear together.
+        room = self.screen().availableGeometry()
+        if room.height() < 550:
+            footer.setContentsMargins(18, 10, 18, 10)
+            footer.setSpacing(6)
+            self.resize(min(570, room.width()-32), min(390, room.height()-64))
+            layout = dialog_body(self, footer, 486)
+        else:
+            layout.setContentsMargins(22, 20, 22, 20)
+            layout.setSpacing(12)
         layout.addWidget(QLabel(i18n.t("更新来源")))
         self.source = QComboBox()
         self.source.addItem(i18n.t("自动（允许切换下载源）"), "")
@@ -180,14 +189,19 @@ class PackageSettings(QDialog):
         else:
             self.key.hide()
             self.clear_key.hide()
-        layout.addWidget(QLabel(i18n.t("指定 Mirror 酱后，下载失败时会先询问是否改用 GitHub。")))
-        layout.addWidget(QLabel(i18n.t("在「关于」页查看版本、检查更新和安装。")))
+        layout.addWidget(Wrapped(i18n.t("指定 Mirror 酱后，下载失败时会先询问是否改用 GitHub。")))
+        layout.addWidget(Wrapped(i18n.t("在「关于」页查看版本、检查更新和安装。")))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText(i18n.t("保存"))
         buttons.button(QDialogButtonBox.Cancel).setText(i18n.t("取消"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        # The glass buttons are taller than Qt's unpolished button box.
+        buttons.setMinimumHeight(max(36,buttons.sizeHint().height()))
+        footer.addWidget(buttons)
+        for hint in self.findChildren(QLabel):
+            if hint.parentWidget() is layout.parentWidget():
+                hint.setWordWrap(True)
 
     def _show_proxy(self,*_):
         self.proxy_address.setVisible(self.proxy_mode.currentData()=='manual')
@@ -250,7 +264,7 @@ class Updates(QObject):
         self.watch.timeout.connect(self.check_timeout)
 
         self.dialog = QDialog(panel)
-        i18n.bind_attr(self.dialog, 'setWindowTitle', "更新 OK-SP")
+        i18n.bind_attr(self.dialog, 'setWindowTitle', "更新发条雀")
         self.dialog.setMinimumWidth(420)
         layout = QVBoxLayout(self.dialog)
         layout.setContentsMargins(20, 18, 20, 16)
@@ -280,7 +294,8 @@ class Updates(QObject):
         row(self.label, self.percent)
         layout.addWidget(self.bar)
         row(self.amount, self.speed)
-        dl_hint = QLabel()
+        from panel_kit import Wrapped
+        dl_hint = Wrapped()
         dl_hint.setWordWrap(True)
         i18n.bind_attr(dl_hint, 'setText', "下载时可继续使用助手，取消不会影响当前版本。")
         layout.addWidget(dl_hint)
@@ -339,7 +354,7 @@ class Updates(QObject):
             self.prompt_timer.stop()
             self.once_source=None
             box=QMessageBox(self.panel)
-            box.setWindowTitle(i18n.t('确认回退 OK-SP'))
+            box.setWindowTitle(i18n.t('确认回退发条雀'))
             box.setText(f'{pyappify.app_version} → {tag}')
             box.setInformativeText(i18n.t('将从 GitHub 下载并校验完整包，备份各会话设置后安装并重启。旧版可能不支持部分新设置。'))
             pause=QCheckBox(i18n.t('暂停当前会话的启动检查（可在设置中恢复）'),box)
@@ -489,7 +504,7 @@ class Updates(QObject):
         entry = self.offered
         notes = notes_text(entry)
         box = QMessageBox(p)
-        box.setWindowTitle(i18n.t("发现 OK-SP 新版本"))
+        box.setWindowTitle(i18n.t("发现发条雀新版本"))
         box.setTextFormat(Qt.PlainText)
         box.setText(f"{VERSION}  →  {entry['version']}")
         box.setInformativeText((i18n.t('测试版本，功能可能不稳定。\n') if not newest([entry]) else '')+(notes or i18n.t('发现新版本。')))

@@ -25,7 +25,7 @@ class CoffeeQuick(TestCase):
         self.v.words.side_effect=words
         self.orders.observe('step2',self.frame)
         if other is not None:
-            self.v.words.side_effect=[words(None,1184),[(str(other),1219,40)]]
+            self.v.words.side_effect=[words(None,1184),[(str(other),1219,40)]]*3
         self.orders.observe('step1',self.frame)
 
     def test_failed_order_and_duplicate_frames_cannot_advance_count(self):
@@ -37,7 +37,7 @@ class CoffeeQuick(TestCase):
         self.delivery(378)
         self.assertEqual(self.orders.delivered,3)
         self.delivery(618)
-        with self.assertRaises(_QuickFinishReady):self.delivery(738)
+        with self.assertRaises(_QuickFinishReady):self.delivery(1038)
         self.assertEqual(self.orders.delivered,5)
         self.b.interact.assert_not_called()
 
@@ -46,6 +46,25 @@ class CoffeeQuick(TestCase):
         self.orders.observe('step3',self.frame)
         self.orders.observe('step1',self.frame)
         self.assertEqual(self.orders.delivered,1)
+
+    def test_credit_can_lag_for_two_reads_before_stabilizing(self):
+        self.delivery(60)
+        self.v.words.side_effect=[[('60',1219,40)],[],[('170',1219,40)],
+                                  [('180',1219,40)],[('180',1219,40)]]
+        self.orders.observe('step3',self.frame)
+        self.orders.observe('step1',self.frame)
+        self.orders.observe('step1',self.frame)
+        self.assertEqual((self.orders.delivered,self.orders.revenue),(2,180))
+        self.b.interact.assert_not_called()
+
+    def test_panel_change_ends_read_only_credit_checks(self):
+        self.b.grab.side_effect=[self.frame,scene('claim','complete')]
+        self.v.words.side_effect=[[],[('180',1219,40)]]
+        self.orders.observe('step2',self.frame)
+        self.orders.observe('step1',self.frame)
+        self.assertEqual((self.orders.delivered,self.orders.revenue),(0,0))
+        self.assertEqual(self.b.grab.call_count,2)
+        self.b.interact.assert_not_called()
 
     def test_unstable_score_and_wrong_ui_are_not_counted(self):
         self.delivery(60)
@@ -67,6 +86,22 @@ class CoffeeQuick(TestCase):
                 self.assertEqual(self.task.quick_verified,mode=='daily')
         self.task.start_menu('playing',self.frame)
         self.assertFalse(self.task.quick_verified)
+
+    def test_five_order_start_skips_the_score_goal_probe(self):
+        with patch('vine_entry.activate_entry'),patch.object(self.task,'wait'):
+            self.task.start_menu('daily',scene('cafe','daily','start','lesson'))
+        self.assertTrue(self.task.quick_verified)
+        self.assertEqual(CoffeeOrders(self.task).target,5)
+        self.assertFalse(any(c.args[1:5]==(370,289,725,326) for c in self.v.words.call_args_list))
+
+    def test_high_score_does_not_replace_five_confirmed_deliveries(self):
+        for score in (250,520,800,1100):
+            self.delivery(score)
+        self.delivery(1200,other=1201)
+        self.assertEqual(self.orders.delivered,4)
+        with self.assertRaises(_QuickFinishReady):
+            self.delivery(1250)
+        self.assertEqual(self.orders.delivered,5)
 
     def test_stop_aborts_before_esc(self):
         self.b.stop.wait.return_value=True

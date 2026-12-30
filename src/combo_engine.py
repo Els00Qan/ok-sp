@@ -9,12 +9,14 @@ branch only when that fall was observed.
 Only whitelisted commands are accepted. Nothing here sends input.
 """
 import ast
+import re
+from functools import lru_cache
 from typing import NamedTuple
 
+from resource_slots import SLOT_NAMES, slot_names
+
 DEFAULT_DROP = 15.
-MAX_STEPS = 256
 MAX_DEPTH = 4
-MAX_SCRIPT = 400
 
 
 class Cmd(NamedTuple):
@@ -31,8 +33,9 @@ COMMANDS = (
     Cmd('until','条件、指令','反复执行指令直到条件成立','until(empty, E), until(spend, E)',False),
     Cmd('holdE','持续时间(s)，必填','长按 E','holdE(1.5)',False),
     Cmd('attack','持续时间(s)，选填','长按普攻','attack, attack(2)',False),
+    Cmd('execute','—','确认红圈处决提示后按一次交互键','execute',False),
     Cmd('wait','等待时间(s)，必填','停顿','wait(0.5)',False),
-    Cmd('switch','槽位 1-4，必填','切到指定槽位','switch(1)',False),
+    Cmd('switch','槽位 1-4、循环键 5/6 或四位角色 ID，可加一个备选目标','切到指定槽位或角色','switch(1), switch(3, 4), switch(1502)',False),
     Cmd('spend','等待窗口(s)、下降百分点、资源槽名，选填','资源条下降','spend, spend(2), spend(2, 10), spend(2, 10, charge)',True),
     Cmd('full','—','反应釜已满','if_(full, switch(1))',True),
     Cmd('empty','—','反应釜为空','if_(empty, switch(1))',True),
@@ -52,8 +55,9 @@ COMMANDS = (
     Cmd('r_hold','持续秒数，选填','右键长按','r_hold(1.0)',False),
     # Movement and the other bound actions.
     Cmd('jump','—','跳跃','jump',False),
+    Cmd('dodge','—','闪避','dodge',False),
     Cmd('walk','方向、持续秒数，必填','移动','walk(W, 0.5)',False),
-    Cmd('arc','—','释放弧盘技能','arc',False),
+    Cmd('F','可选槽位 1-4 或四位角色 ID。核对处决提示与主控后使用交互键','处决','F, F(2), F(1502)',False),
 )
 BY_NAME={c.name:c for c in COMMANDS}
 # One argument at most, and only these commands take a bare value.
@@ -64,10 +68,6 @@ REQUIRED={'holdE','wait','switch','keydown','keyup','walk'}
 WALK_KEYS={'W':'walk','S':'back','A':'left','D':'right'}
 # Keys a script may name in keydown / keyup.
 SCRIPT_KEYS=('W','A','S','D','E','Q','F','SHIFT','SPACE','1','2','3','4')
-# Bars a script may name, for the characters that carry more than one. 雾宁 has
-# ammo marks above and a charge bar below, so a script says which it means.
-# Kept as a literal here so the parser stays free of cv2 and numpy.
-SLOT_NAMES=('ammo','charge','gauge','lance')
 
 
 class _Fail(Exception):
@@ -98,11 +98,20 @@ def _script_key(node):
     return key
 
 
-def _slot(node):
-    value=_num(node,'switch')
-    if not value.is_integer() or not 1<=value<=4:
-        raise _Fail('switch 只接受 1 到 4 的槽位')
-    return int(value)
+def _switch_arg(node,*,for_exec=False):
+    """Keep the slot representation used by recorded timelines. Resolve IDs at runtime."""
+    name='F' if for_exec else 'switch'
+    value=_num(node,name)
+    if not value.is_integer():
+        raise _Fail(f'{name} 的参数必须是整数')
+    value=int(value)
+    if 1<=value<=4 or (not for_exec and value in (5,6)) or 1000<=value<=9999:
+        return value
+    if for_exec:
+        if value in (5,6):
+            raise _Fail('F 不支持 5 或 6 的循环键')
+        raise _Fail('F 只接受 1 到 4 的槽位或四位角色编号')
+    raise _Fail('switch 只接受 1 到 4 的槽位、轮换键 5 或 6 或四位角色编号')
 
 
 def _seconds(node,name,default=None):
@@ -138,9 +147,13 @@ def _call(node,depth):
         if node.keywords:raise _Fail(f'{name} 不接受关键字参数')
     else:
         raise _Fail('只允许指令表达式')
-    cmd=BY_NAME.get(name)
-    if cmd is None:raise _Fail(f'未知指令 {name}')
     if depth>=MAX_DEPTH:raise _Fail('if_ 嵌套过深')
+    # Old local scripts used this spelling for a fixed E press, even with
+    # a dark skill icon. Keep it out of the editor's command list.
+    if name=='arc':
+        if args:raise _Fail('arc 不接受参数')
+        return ('press','E')
+    if name not in BY_NAME:raise _Fail(f'未知指令 {name}')
     if name in MAX_ARG and name not in ('spend','until','walk','slot') and len(args)>1:
         raise _Fail(f'{name} 最多接受一个秒数参数')
     if name in ('if_','until'):
@@ -165,6 +178,9 @@ def _call(node,depth):
         return ('if',condition,branch)
     if name in ('E','Q'):
         return ('key',name,_seconds(args[0] if args else None,name,0.))
+    if name=='execute':
+        if args:raise _Fail('execute 不接受参数')
+        return ('execute',)
     if name=='holdE':
         return ('hold','holdE',_seconds(args[0] if args else None,name))
     if name=='attack':
@@ -172,8 +188,8 @@ def _call(node,depth):
     if name=='wait':
         return ('wait',_seconds(args[0] if args else None,name))
     if name=='switch':
-        if len(args)!=1:raise _Fail('switch 需要一个槽位')
-        return ('switch',_slot(args[0]))
+        if not 1<=len(args)<=2:raise _Fail('switch 需要 1 个或 2 个目标')
+        return ('switch',)+tuple(_switch_arg(a) for a in args)
     if name=='spend':
         window=_seconds(args[0] if args else None,name,2.)
         if not window:raise _Fail('spend 的窗口必须大于 0')
@@ -208,18 +224,19 @@ def _call(node,depth):
     if name in ('l_click','r_click','l_hold','r_hold'):
         default=.01 if name.endswith('click') else 1.5
         return ('tap',name,_seconds(args[0] if args else None,name,default))
-    if name=='jump':
-        if args:raise _Fail('jump 不接受参数')
-        return ('press','jump')
-    if name=='arc':
-        if args:raise _Fail('arc 不接受参数')
-        return ('press','arc')
+    if name in ('jump','dodge'):
+        if args:raise _Fail(f'{name} 不接受参数')
+        return ('press',name)
     if name=='walk':
         if len(args)!=2:raise _Fail('walk 需要方向和秒数，例如 walk(W, 0.5)')
         direction=_name(args[0],'walk')
         if direction not in WALK_KEYS:
             raise _Fail('walk 的方向只能是 W、A、S 或 D')
         return ('walk',WALK_KEYS[direction],_seconds(args[1],'walk'))
+    if name=='F':
+        if len(args)>1:raise _Fail('F 最多接受一个目标')
+        if not args:return ('execute',)
+        return ('execute',_switch_arg(args[0],for_exec=True))
     raise _Fail(f'未知指令 {name}')
 
 
@@ -229,29 +246,59 @@ def _syntax(error):
     return f'第 {line} 行：{text}'
 
 
+# The editor and the two converters produce comma-separated command lines.
+# Bound the temporary AST for those lines, without limiting the whole script.
+# Let Python handle quoted arguments, comments and multiline input as before.
+_BATCH_CHARS = 8192
+
+
+def _batches(text):
+    if len(text)<=_BATCH_CHARS or not re.fullmatch(r'[A-Za-z0-9_.,() \t]+',text):
+        yield text
+        return
+    start=depth=0
+    for mark in re.finditer(r'[()]|,(?=[ \t]*[A-Za-z_])',text):
+        if mark[0]=='(':depth+=1
+        elif mark[0]==')':depth-=1
+        elif depth==0 and mark.end()-start>=_BATCH_CHARS:
+            # Keep the comma on the left. Never split an argument list.
+            yield text[start:mark.end()].lstrip()
+            start=mark.end()
+    yield text[start:].lstrip()
+
+
+def _parse_batch(text):
+    try:tree=ast.parse(text)
+    except (ValueError,OverflowError,RecursionError,MemoryError):
+        # Python can report a deeply malformed expression as parser exhaustion.
+        raise _Fail('出招表无法解析') from None
+    steps=[]
+    for stmt in tree.body:
+        if not isinstance(stmt,ast.Expr):
+            raise _Fail('只允许指令表达式，不能赋值或定义函数')
+        value=stmt.value
+        nodes=value.elts if isinstance(value,ast.Tuple) else [value]
+        for node in nodes:
+            steps.append(_call(node,0))
+    return tuple(steps)
+
+
+# Immutable commands are shared between repeated editor checks. Keep large
+# unsplittable inputs out of the cache and validate role slots on every call.
+_cached_batch=lru_cache(maxsize=16)(_parse_batch)
+
+
 def compile_combo(text,*,rid=None):
     """Return ``(steps, error)``. Never raises and never sends input."""
     if not isinstance(text,str):return [],'出招表必须是文本'
     text=text.strip()
     if not text:return [],None
-    if len(text)>MAX_SCRIPT:return [],f'出招表不能超过 {MAX_SCRIPT} 个字符'
-    try:tree=ast.parse(text)
-    except SyntaxError as error:return [],_syntax(error)
-    except (ValueError,OverflowError,RecursionError):return [],'出招表无法解析'
-    if sum(isinstance(n,(ast.Name,ast.Constant)) for n in ast.walk(tree))>MAX_STEPS:
-        return [],'指令过多'
     steps=[]
     try:
-        for stmt in tree.body:
-            if not isinstance(stmt,ast.Expr):
-                raise _Fail('只允许指令表达式，不能赋值或定义函数')
-            value=stmt.value
-            nodes=value.elts if isinstance(value,ast.Tuple) else [value]
-            for node in nodes:
-                steps.append(_call(node,0))
-                if len(steps)>MAX_STEPS:raise _Fail('指令过多')
+        for batch in _batches(text):
+            parse=_cached_batch if len(batch)<=2*_BATCH_CHARS else _parse_batch
+            steps.extend(parse(batch))
         if rid is not None:
-            from combat_resources import slot_names
             available=slot_names(rid)
             def check(block):
                 for step in block:
@@ -264,6 +311,7 @@ def compile_combo(text,*,rid=None):
                             raise _Fail('该角色可用资源槽为 '+'、'.join(available))
                     check(step[2])
             check(steps)
+    except SyntaxError as error:return [],_syntax(error)
     except _Fail as error:return [],str(error)
     except (OverflowError,ValueError):return [],'数字参数超出范围'
     except RecursionError:return [],'if_ 嵌套过深'

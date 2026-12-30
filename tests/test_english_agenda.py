@@ -100,7 +100,9 @@ class EnglishAgenda(unittest.TestCase):
         for rows,want in [([name,go],(588,309)),([name,go,name],None),
                           ([name,go,('Go',590,310)],None),([name,('Go',840,308)],None),
                           ([name,('Go',1094,218)],None),([name,('G0',588,309)],None),
-                          ([name,go,('Pay',590,309)],None),([('Combat',540,218),go],None)]:
+                          ([name,go,('Pay',590,309)],None),([('Combat',540,218),go],None),
+                          ([name,go,('Con',700,421),('firm',718,421)],None),
+                          ([name,go,('Claim Rewards',713,473)],None)]:
             v.words.return_value=rows
             self.assertEqual(dv.destination(v,img,'实战锻炼'),want,rows)
 
@@ -112,6 +114,43 @@ class EnglishAgenda(unittest.TestCase):
             v=Mock()
             v.words.side_effect=lambda a,x,*args:rows if x==354 else [(word,588,309)]
             self.assertEqual(dv.destination(v,img,'实战锻炼'),want)
+
+    def test_bottom_card_needs_matching_fee_and_unique_go_in_its_own_column(self):
+        img=agenda()
+        title=[('Experimentum',551,454),('Ferruginis',536,473)]
+        fee=('30',508,542)
+        go=('Go',585,542)
+        for original,band,light,want in (
+                ([fee],[fee,go],238,(585,542)),
+                ([fee],[fee,go,('Go',839,542)],238,(585,542)),
+                ([fee],[fee,go,('Go',587,541)],238,None),
+                ([fee],[fee,('Go',839,542)],238,None),
+                ([fee],[fee,('Go',585,552)],238,None),
+                ([fee],[fee,('G0',585,542)],238,None),
+                ([fee],[fee,go,('Confirm',402,531)],238,None),
+                ([fee],[fee,go,('Pay',431,542)],238,None),
+                ([fee],[fee,go],60,None),
+                ([fee],[('60',508,542),go],238,None),
+                ([fee],[('30',527,542),go],238,None),
+                ([fee],[fee,('30',507,542),go],238,None),
+                ([fee],[go],238,None),
+                ([],[fee,go],238,None),
+                ([fee,('No',585,542)],[fee,go],238,None),
+                ([('60',508,542)],[fee,go],238,None)):
+            with self.subTest(original=original,band=band,light=light):
+                img[534:550,570:606]=light
+                reader=Mock()
+                reader.words.side_effect=[title+original,[],band]
+                self.assertEqual(dv.destination(reader,img,'腐化实验'),want)
+
+    def test_bottom_go_cannot_overrule_an_unexpected_label(self):
+        img=agenda()
+        img[534:550,570:606]=238
+        reader=Mock()
+        grid=[('ExperimentumFerruginis',550,455),('30',508,542)]
+        reader.words.side_effect=[grid,[('Buy',585,542)]]
+        self.assertIsNone(dv.destination(reader,img,'腐化实验'))
+        self.assertEqual(reader.words.call_count,2)
 
     def test_wide_cards_and_title_wrapping(self):
         img=agenda()

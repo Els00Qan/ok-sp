@@ -7,16 +7,19 @@ ALLOWED={'daily':set(RESOURCES),'hotel':{'energy'},'coffee':{'leisure'},'vine':{
 STAGES={'training':'历练','estate':'派遣','gifts':'活跃奖励','pass':'侦探行令',
         'stages':'阶段计划','coffee':'峰值营业','item':'消耗品'}
 ROUND=re.compile(r'完成第([1-9][0-9]*)局')
+COFFEE_ROUND=re.compile(r'第([1-9][0-9]*)局营业(完成|失败)')
+COFFEE_FAILURE_REVIEW='上局营业失败，未重复开局。请手动处理结算，再到「计划任务 → 运行与恢复」核对后跳过当前项。'
+COFFEE_LEGACY_REVIEW='旧咖啡记录只有局数，无法确认末局结果。请手动核对后跳过当前项，未重复开局。'
 VINE_LOSS_STEP='红藤失败结算待核对'
 VINE_LOSS_REVIEW='红藤失败奖励已保留。请手动处理结算，再到「计划任务 → 运行与恢复」核对后跳过当前项。'
-BY_BALANCE='balance'  # Explicitly authorized coffee/vine caps only, never an amount.
+BY_BALANCE='balance'  # A cap policy, never a debit or a receipt.
 
 
 def amounts(values,task,*,caps=False):
     if not isinstance(values,dict) or not values.keys()<=ALLOWED[task]:raise ValueError
     for resource,n in values.items():
         leisure=resource=='leisure' and task in ('coffee','vine')
-        if caps and leisure and n==BY_BALANCE:continue
+        if caps and (leisure or (task=='daily' and resource=='energy')) and n==BY_BALANCE:continue
         if type(n)!=int or n<0 or (not leisure and n>10000):raise ValueError
     return dict(values)
 
@@ -39,8 +42,24 @@ def options(values,task):
     return dict(rounds=rounds,mode=mode)
 
 
+def coffee_step(number,failed=False):
+    return f'第{number}局营业'+('失败' if failed else '完成')
+
+
 def completed_rounds(row):
-    return max((int(m[1]) for s in row['steps'] if (m:=ROUND.fullmatch(s))),default=0)
+    # The cap counts attempts. Old coffee checkpoints included failed games.
+    return max((int(m[1]) for s in row['steps']
+                if (m:=ROUND.fullmatch(s) or COFFEE_ROUND.fullmatch(s))),default=0)
+
+
+def coffee_review(row):
+    if not row:return ''
+    n=completed_rounds(row)
+    if not n:return ''
+    if coffee_step(n,True) in row['steps']:return COFFEE_FAILURE_REVIEW
+    if n==row.get('options',{}).get('rounds') and coffee_step(n) not in row['steps']:
+        return COFFEE_LEGACY_REVIEW
+    return ''
 
 
 class Accounts:
@@ -67,6 +86,7 @@ class Accounts:
             if any(exceeds(n,caps.get(k,0)) for k,n in spent.items()):raise ValueError
             if (not isinstance(steps,list) or len(steps)>300 or
                     any(not isinstance(s,str) or not 0<len(s)<=80 for s in steps)):raise ValueError
+            if key!='coffee' and any(COFFEE_ROUND.fullmatch(s) for s in steps):raise ValueError
             self.rows[key]=dict(spent=spent,caps=caps,steps=steps,options=options(row.get('options',{}),key))
         entry=data.get('pending')
         if entry is not None:
@@ -93,6 +113,11 @@ class Accounts:
             return (self.journal.active=='vine'
                     and VINE_LOSS_STEP in self.rows.get('vine',{}).get('steps',()))
 
+    @property
+    def coffee_review(self):
+        with self.lock:
+            return coffee_review(self.rows.get('coffee')) if self.journal.active=='coffee' else ''
+
     def open(self,key,caps,settings=None):
         with self.lock:
             if self.journal.active!=key or self.pending:raise ValueError('请先核对上次消费')
@@ -118,7 +143,8 @@ class Accounts:
                 if key in ('coffee','vine'):
                     number=completed_rounds(row)+1
                     # Bound journal size, not the number of verified purchases.
-                    row['steps']=previous_steps[-299:]+[f'完成第{number}局']
+                    step=coffee_step(number) if key=='coffee' else f'完成第{number}局'
+                    row['steps']=previous_steps[-299:]+[step]
                 row['spent'][resource]=old.get(resource,0)+n
             entry,self.pending=self.pending,None
             try:self.journal.save()
@@ -145,7 +171,9 @@ class Accounts:
                 step_label=STAGES.get(step,step)
                 rows.append(' · '.join(filter(None,[titles[key],*costs,tr(step_label) if step_label else ''])))
             if not rows:return ''
-            rows.insert(0,tr('本轮已核实')+'   '+'   '.join(f'{tr(RESOURCES[k])} {n}' for k,n in totals.items()))
+            j=self.journal
+            title='本轮已核实' if self.pending or j.pending or j.active or j.blocked else '上轮已核实（无待执行项）'
+            rows.insert(0,tr(title)+'   '+'   '.join(f'{tr(RESOURCES[k])} {n}' for k,n in totals.items()))
             if self.pending:
                 k,res,n=self.pending
                 if translate:
@@ -186,6 +214,16 @@ class TaskLedger:
             return completed_rounds(self.row)
 
     @property
+    def coffee_review(self):
+        with self.book.lock:
+            return coffee_review(self.row) if self.key=='coffee' else ''
+
+    @property
+    def coffee_failures(self):
+        with self.book.lock:
+            return sum(1 for s in self.row['steps'] if (m:=COFFEE_ROUND.fullmatch(s)) and m[2]=='失败')
+
+    @property
     def settings(self):
         with self.book.lock:return self.row['options'].copy()
 
@@ -223,6 +261,8 @@ class TaskLedger:
                 raise RuntimeError('无效的进度记录')
             if vine_loss and (self.key!='vine' or not ROUND.fullmatch(step)):
                 raise RuntimeError('无效的进度记录')
+            coffee=COFFEE_ROUND.fullmatch(step)
+            if coffee and self.key!='coffee':raise RuntimeError('无效的进度记录')
             steps=self.row['steps']
             if step in steps:
                 if not vine_loss or VINE_LOSS_STEP in steps:return
@@ -234,7 +274,7 @@ class TaskLedger:
             additions=[step]
             if vine_loss and VINE_LOSS_STEP not in steps:additions.append(VINE_LOSS_STEP)
             if len(self.row['steps'])+len(additions)>300:
-                if self.key not in ('coffee','vine') or not ROUND.fullmatch(step):
+                if self.key not in ('coffee','vine') or not (ROUND.fullmatch(step) or coffee):
                     raise RuntimeError('无效的进度记录')
                 self.row['steps']=self.row['steps'][-(300-len(additions)):]
             self.row['steps'].extend(additions)

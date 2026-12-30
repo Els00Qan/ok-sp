@@ -42,6 +42,22 @@ class AxisPageTests(TestCase):
         widget.setText(text)
         widget.textEdited.emit(text)
 
+    def test_role_meter_hints_follow_language_without_replacing_a_script(self):
+        self.addCleanup(i18n.set_language,i18n.get_language())
+        page,_=self._page()
+        for lang in ('zh_CN','en_US'):
+            i18n.set_language(lang)
+            for rid,words in [('1001',('ammo','charge')),('1509',('lance','heavy')),
+                              ('1505',('fluff','sugar')),('1006',('experience','instinct'))]:
+                widget=page.policy_rows[rid][0]
+                for word in words:
+                    self.assertIn(word,widget.placeholderText())
+                    self.assertIn(word,widget.toolTip())
+                if lang=='en_US':
+                    self.assertNotRegex(widget.toolTip()+widget.placeholderText(),r'[一-龥]')
+            self.assertEqual(page.policy_rows['1509'][0].text(),'E')
+            self.assertIn('spend',page.policy_rows['1003'][0].toolTip())
+
     def test_save_as_rejects_invalid_entry_or_role_instead_of_activating_prefix(self):
         for entry in (True,False):
             with self.subTest(entry=entry):

@@ -1,4 +1,5 @@
 """Bounded physical mouse suppression for a single Windows game gesture."""
+from key_catalog import hotkey_vk
 import ctypes as c
 from ctypes import wintypes as wt
 from contextlib import contextmanager, nullcontext
@@ -77,7 +78,7 @@ class _Guard:
             self.end=time.monotonic()+_limit
             self.ready.set()
             while self.active() and not win32gui.PumpWaitingMessages():
-                if _user.GetAsyncKeyState(wc.VK_F8)&0x8000:break
+                if _user.GetAsyncKeyState(hotkey_vk())&0x8000:break
                 self.stop.wait(.002)
         except Exception:
             log.warning('鼠标保护不可用，保留原有输入检查',exc_info=True)

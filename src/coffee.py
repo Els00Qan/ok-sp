@@ -1,7 +1,9 @@
 """Silver Palace window backend for Qian0318/sp-auto-coffee (MIT, spcoffee/LICENSE)."""
+from key_catalog import hotkey_name, hotkey_vk
 import logging,threading,time
 import numpy as np
 import resilience
+import cafe_progress
 from project_paths import ROOT
 from entry import PERMISSION
 from screen import Capture,CaptureUnavailable,StaleFrame,w,locate,read_only,is_game,cv2,win32api,win32process,win32con,redact_preview_uid
@@ -30,11 +32,11 @@ class CoffeeLog(logging.Handler):
         super().__init__(logging.INFO)
         self.notify=notify
     def emit(self,record):
-        self.notify(record.getMessage().replace('Esc','F8')[:95])
+        self.notify(record.getMessage().replace('Esc',hotkey_name())[:95])
 
 def stop_requested(stop):
-    # Remember a short F8 press even if it ends before the UI gets the result.
-    if down(0x77):stop.set()
+    # Remember a brief stop-key press even if it ends before the UI gets the result.
+    if down(hotkey_vk()):stop.set()
     return stop.is_set()
 
 
@@ -67,6 +69,9 @@ class Bridge:
         self.bg_clicked=False
         self.coffee_click=False
         self.coffee_panel=False
+        self.coffee_first_clear=False
+        self.centered_result=False
+        self.centered_tutorial=False
         self.card_retry=None  # Optional predicate for a late card toggle.
         self.vine_press_check=None  # A final visual check after moving onto a card.
 
@@ -89,7 +94,7 @@ class Bridge:
         bg=self.window_background()
         if bg and not self.background:
             if self.vine_report is None:raise core.AbortRequested('游戏已切出，事务停止',final=False)
-            self.vine_report('仅前台交互 · 等待切回游戏，F8 可停止')
+            self.vine_report(f'仅前台交互 · 等待切回游戏，{hotkey_name()} 可停止')
             self.last_background=True
             while bg:
                 if self.stop.wait(.12):raise core.AbortRequested('事务已停止')
@@ -98,7 +103,7 @@ class Bridge:
             raise core.AbortRequested('长按期间窗口焦点变化，已松开空格',final=False)
         return bg
 
-    def raw(self):
+    def raw(self,*,lesson=False):
         bg=self.check()
         img=self.cam.grab(self.h)
         layout=Viewport.detect(img)
@@ -122,16 +127,27 @@ class Bridge:
         # general HUD mapping otherwise samples the 雪顶 label as its marker.
         # Keep the unmodified HUD frame for delayed_click_check and previews.
         self.coffee_panel=False
-        if self.coffee_click and layout.tall_hud:
+        self.centered_result=False
+        self.centered_tutorial=False
+        if self.coffee_first_clear and len(layout.logical)==6:
+            overlay=cafe_progress.tutorial_view(layout,native,img)
+            if overlay is not img:
+                self.centered_tutorial=True
+                return (task_frame(overlay),None) if lesson else overlay
+        if self.coffee_click and (layout.tall_hud or self.coffee_first_clear and len(layout.logical)==6):
             g=gray720(img)
             h,w=img.shape[:2]
-            if selection_page(g):
+            if layout.tall_hud and selection_page(g):
                 self.coffee_panel=True
                 left,bottom=round(w*CARD_LEFT/2560),round(h*CARD_BOTTOM/1440)
                 img=img.copy()
                 img[:bottom,left:]=native[:bottom,left:]
             else:
-                img=coffee_result_frame(layout,native,img,g)
+                result=coffee_result_frame(layout,native,img,g,first_clear=self.coffee_first_clear)
+                self.centered_result=self.coffee_first_clear and result is not img
+                img=result
+        if lesson:
+            return cafe_progress.menu_view(task_frame(img),native,layout)
         return img
 
     def grab(self):
@@ -154,6 +170,15 @@ class Bridge:
             height=self.dims.logical[-1]
             logical_y=np.interp(pixel[1]*height/1440,self.dims.physical,self.dims.logical)
             pixel=(pixel[0],round(logical_y*1440/height))
+        elif (self.centered_result or self.centered_tutorial) and not self.dims.vertical:
+            # Undo the wide HUD correction once for the centred button row.
+            width=self.dims.logical[-1]
+            x=pixel[0]*width/2560+(self.dims.width-width)//2
+            logical_x=np.interp(x,self.dims.physical,self.dims.logical)
+            pixel=(round(logical_x*2560/width),pixel[1])
+        elif self.centered_tutorial or self.centered_result and 2*188<=pixel[1]<2*554:
+            # A confirmation is centred. The footer always stays at the bottom.
+            pixel=(pixel[0],2*self.dims.centered_y(pixel[1]/2))
         result=self._input('click',pixel,retry_check=retry_check,entry_check=entry_check,settlement=settlement)
         self.stop.wait(.100 if self.coffee_click else .05)
         return result
@@ -194,7 +219,7 @@ class Bridge:
                         continue
                 if now>=notice_at:
                     notice_at=now+5
-                    core.log.info('点击复核 · 等待鼠标空闲或窗口恢复，仍在识别画面，F8 可停止')
+                    core.log.info(f'点击复核 · 等待鼠标空闲或窗口恢复，仍在识别画面，{hotkey_name()} 可停止')
                 continue
             try:
                 if not entry_check():return None
@@ -259,7 +284,16 @@ class Bridge:
         def refreshed(switched=False):
             nonlocal issue,skip_retry,recovering
             if coffee_payment or entry and not switched and bg and (self.cursor_sync or vine):
-                return verify_entry()
+                # A guarded card click briefly releases the mouse for another
+                # frame after hovering. If the user is already moving during
+                # the first read, wait here, before moving or lifting a card.
+                watch=vine_press is not None and self.mouse_guard and self.cursor_sync
+                old=w.GetCursorPos() if watch else None
+                if not verify_entry():return False
+                if watch and old!=w.GetCursorPos():
+                    attempt.cursor_busy='鼠标移动'
+                    return False
+                return True
             if coffee_retry:
                 # User activity may have delayed us while the first click took effect.
                 try:skip_retry=not retry_check()
@@ -401,7 +435,7 @@ class Bridge:
                         break
                     recoveries+=1
                 bg=self._entry_ready(pixel,entry_check,recovery_end,sample=sample,
-                                     protected=opts['mouse_guard'])
+                                     protected=opts['mouse_guard'] and vine_press is None)
                 if bg is None:return False
                 continue
             if vine and not bg and not current and not attempt.switched and not attempt.pressed:
@@ -463,7 +497,9 @@ class Bridge:
     def press(self,key):
         self.key_down(key)
         try:
-            for _ in range(4):
+            # About 60 ms: short enough for the three-cup heating tap while
+            # still letting the game register a normal Space advance.
+            for _ in range(5):
                 self.stop.wait(.012)
                 self.check()
         finally:self.key_up(key)
@@ -483,6 +519,7 @@ class Bridge:
 class Coffee(QObject):
     finished=Signal(str)
     event=Signal(str)
+    progress=Signal(str)
     preview=Signal(object)
     def __init__(self):
         super().__init__()
@@ -490,6 +527,11 @@ class Coffee(QObject):
         self.stop=threading.Event()
         self.thread=None
         self.ledger=None
+
+    def report(self,text):
+        # Capture retries and reconnect countdowns are logged via event only.
+        self.event.emit(text)
+        self.progress.emit(text)
 
     def start(self,background,plan=None,cursor_sync=True,*,mouse_guard=True):
         self.stop.clear()
@@ -507,7 +549,7 @@ class Coffee(QObject):
             self.ledger=None
             self.finished.emit('事务停止 · 无法初始化采集线程 · '+str(exc))
             return
-        handler=CoffeeLog(self.event.emit)
+        handler=CoffeeLog(self.report)
         old=core.log.level
         # Only the embedded coffee engine uses this callback. Standalone
         # spcoffee keeps its own hotkey when run without OK-SP.
@@ -550,7 +592,7 @@ class Coffee(QObject):
                         raise core.AbortRequested('有待核对的空闲行程账单，未重复操作')
                     if vine_task:
                         bridge.vine_reader=Vision()
-                        v=Vine(bridge,self.event.emit,plan,bridge.vine_reader)
+                        v=Vine(bridge,self.report,plan,bridge.vine_reader)
                         v.ledger=ledger
                         if vine_state:
                             for key,value in vine_state.items():setattr(v,key,value)
@@ -560,9 +602,14 @@ class Coffee(QObject):
                         return v.run()
                     # Only the coffee paths use the slower click cadence.
                     bridge.coffee_click=True
+                    bridge.coffee_first_clear=getattr(plan,'first_clear',False) is True
+                    # Only arm the short heat tap after verifying a fresh stage 5 run.
                     bot=CafeBot(cfg,retry_cursor=plan.retry_cursor if plan and not plan.daily_activity else None)
                     bot.screen=bot.input=bridge
-                    task=Affairs(bridge,bot,self.event.emit,plan,Vision(),capture_hud=bridge.raw)
+                    capture_options={'capture_hud':bridge.raw}
+                    if bridge.coffee_first_clear:
+                        capture_options['capture_menu']=lambda:bridge.raw(lesson=True)
+                    task=Affairs(bridge,bot,self.report,plan,Vision(),**capture_options)
                     task.ledger=ledger
                     for name,value in cafe_state.items():setattr(task,name,value)
                     return task.run()
@@ -570,7 +617,7 @@ class Coffee(QObject):
                     if task is not None:
                         # Without a queue ledger these counters still belong to
                         # the current request, even if the capture is reopened.
-                        for name in ('done','spent','coins','failures','consecutive_failures'):
+                        for name in ('done','spent','coins','failures','consecutive_failures','expected_lesson'):
                             value=getattr(task,name,None)
                             if type(value)==int:cafe_state[name]=value
                         # An observed account must still match on the next
@@ -580,9 +627,9 @@ class Coffee(QObject):
                     if v is not None:
                         try:
                             vine_state.clear()
-                            for key in ('current_level','difficulty','owned','upgrades','played',
+                            for key in ('current_level','difficulty','owned','cunning','upgrades','played',
                                         'rhythm_runs','round','seen','used_cards','pending_draw',
-                                        'marks','levels','pending_levels','last_play',
+                                        'marks','levels','pending_levels','last_play','pick_cancellations',
                                         'skipped_seals','unscored','pending_growth','read_levels',
                                         '_paired_ranks','_moon_openers',
                                         'started','done','spent','shop_entered','deal_stage','completed_result'):
@@ -602,7 +649,7 @@ class Coffee(QObject):
                     break
                 except Exception as exc:
                     if isinstance(exc,core.BotError):
-                        message=str(exc).replace('Esc','F8')
+                        message=str(exc).replace('Esc',hotkey_name())
                     else:
                         message='事务停止 · '+str(exc)
                     if not resilience.should_retry(exc,self.stop):break

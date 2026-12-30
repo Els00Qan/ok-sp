@@ -124,9 +124,9 @@ class QuickStrategy(TestCase):
         rules=Rules(informants=effects,discards=discards)
         return plan(hand.split(),rules,need,plays,discards,strategy=strategy,seen=seen)[1]
 
-    def test_default_strategy_is_flush(self):
+    def test_default_strategy_is_precision(self):
         from vine import VinePlan
-        self.assertEqual(VinePlan().strategy,'flush')
+        self.assertEqual(VinePlan().strategy,'precision')
 
     def test_blue_opening_then_full_house(self):
         # BV1yvmSzEEsk, 00:59 and 01:12. Indices refer to screen order.
@@ -162,6 +162,25 @@ class QuickStrategy(TestCase):
         repeated='AB AG QB JG TB 2R 5R 7Y'
         self.assertEqual(self.decide(repeated,effects=('alliance',)).name,'同族')
         self.assertEqual(self.decide('AY KR QY JR TY 2B 5G 7G',effects=('alliance',)).name,'族中秘闻')
+
+    def test_verified_score_deltas_across_three_rounds(self):
+        # Compare the exact scored cards with the change in remaining points.
+        effects=('blood','coronation','heir')
+        levels={'同族':(110,18),'三二互证':(60,6)}
+        r=Rules(levels,effects,cunning=1)
+        self.assertEqual(r.score('三二互证','TY TY TG 4Y 4G'.split()),6000-3062)
+        hand='AG KG 9G 4G 3G'.split()
+        self.assertEqual(r.score('同族',hand),15000-2568)
+        self.assertEqual(r.score('同族',hand[::-1]),15000-2568)
+        effects+=('elite','pair_mult')
+        hand='AG KG QG JG 6G'.split()
+        self.assertEqual(Rules(levels,effects,cunning=2).score('同族',hand),37500-4656)
+        self.assertEqual(Rules(levels,effects,cunning=1).score('同族',hand),29624)
+        self.assertEqual(Rules(levels,effects).score('同族',hand),26404)
+
+    def test_normal_informants_have_no_unverified_extra_bonus(self):
+        r=Rules({'三二互证':(85,9)},('blood','gold_moon'))
+        self.assertEqual(r.score('三二互证','9G 9G 3Y 3Y 3G'.split()),1680)
 
     def test_heir_bonus_counts_each_unmarked_card_once_on_even_retrigger(self):
         rules=Rules(informants=('heir','even','even_mult'))

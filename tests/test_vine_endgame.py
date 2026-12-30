@@ -98,7 +98,8 @@ class MoonFeatherDeck(TestCase):
             ('AY JY JG 8G 7Y 7G 4G 2G',19783,1,1,19),
         ]
         table=screen('table','wax','hand8','empty')
-        b=Run(table)
+        # Replay the exact strategy that produced these hands and deck counts.
+        b=Run(table,strategy='flush')
         b.owned={'同乐之冠','上流阶层','长风之冠','血蔷之冠','金月之冠'}
         b.levels={'族中秘闻':(220,25),'双发':(100,8)}
         with (patch('vine.read_hand') as hand,patch('vine.counters') as counters,

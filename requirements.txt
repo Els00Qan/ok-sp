@@ -8,7 +8,6 @@ ok-script==3.0.27
 comtypes==1.4.13
 onnxocr-ppocrv5==0.0.22
 opencv-python==5.0.0.93
-openvino-telemetry==2025.2.0
 openvino==2026.3.0
 packaging==26.2
 pillow==13.0.0
@@ -20,3 +19,9 @@ shapely==2.1.2
 shiboken6==6.11.2
 six==1.17.0
 typing_extensions==4.16.0
+# ok-script notification providers (including requests' runtime dependencies)
+certifi==2026.10.23
+charset-normalizer==3.4.9
+idna==3.18
+requests==2.34.2
+urllib3==2.8.0

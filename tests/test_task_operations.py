@@ -315,6 +315,8 @@ class TaskOperations(unittest.TestCase):
         r.plan=SimpleNamespace(background=True,cursor_sync=True,mouse_guard=True,group='')
         r.last_background=True
         r.stamp=9.7
+        r.epoch=0
+        r.book=SimpleNamespace(weekly_trial=False,pending=0,rematch_pending=False)
         r.note,r.wait,r.stable=Mock(),Mock(),Mock(side_effect=reads)
         r.frame,r.reader,r.valid=Mock(),Mock(),Mock(return_value=True)
         r.stop=Mock()
@@ -340,6 +342,37 @@ class TaskOperations(unittest.TestCase):
         self.check('hotel_tile','sent','prompt_verified')
         self.assertEqual(self.check('enter_desk','sent','desk_verified')['rechecks'],1)
         self.assertFalse(any('point' in row or 'label' in row for row in ui_operations()))
+
+    def test_idle_mouse_rechecks_original_hotel_tab_without_reopening_the_menu(self):
+        tab,tile=(660,161),(375,455)
+        r,post=self.handoff(['world',tab,(),tile,True,True])
+        r.job=SimpleNamespace(handoff_check=Mock(),paused=False)
+        def busy(h,move,seen,cfg,*_):
+            if post.call_count==2:
+                cfg['attempt'].cursor_wait_timeout=True
+                return False
+            return True
+        post.side_effect=busy
+        with (patch('hotel_entry.hotel_tile',return_value=None),
+              patch('hotel_entry.hotel_tab',side_effect=[None,(664,162),tab]) as verify):
+            hotel_entry.travel(r)
+        self.assertEqual(verify.call_count,3)
+        self.assertTrue(r.job.paused)
+        self.assertEqual([c.args[1] for c in post.call_args_list],['todo','click','click','click','F'])
+        self.assertEqual(self.check('hotel_tab','sent','tile_visible')['rechecks'],1)
+        self.check('enter_desk','sent','desk_verified')
+
+    def test_partial_hotel_tab_does_not_retry_even_when_cursor_is_busy(self):
+        r,post=self.handoff(['world',(660,161)])
+        def partial(h,move,seen,cfg,*_):
+            if move=='todo':return True
+            cfg['attempt'].pressed=True
+            cfg['attempt'].cursor_wait_timeout=True
+            return False
+        post.side_effect=partial
+        with self.assertRaises(RuntimeError):hotel_entry.travel(r)
+        self.check('hotel_tab','unknown','unconfirmed')
+        self.assertEqual(post.call_count,2)
 
     def test_hotel_handoff_partial_press_does_not_claim_a_receipt(self):
         r,post=self.handoff(['world'])

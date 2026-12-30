@@ -113,6 +113,21 @@ class I18nCoreTest(unittest.TestCase):
         for bad in (None, '', 'fr_FR', 123, []):
             self.assertEqual(i18n.normalize_language(bad), 'zh_CN')
 
+    def test_coffee_hint_and_recovery_messages(self):
+        i18n.set_language('en_US')
+        self.assertIn('Start Brewing', i18n.t('尚未启动，核对领奖和保留体力后点右上角「开始制作」'))
+        for text in ('已暂停 · 培养目标需核对 · 无法保存本次账单，请手动核对',
+                     '首通推进 · 第 2/7 关「小杯、中杯、大杯？」',
+                     '首通推进 · 第 3 关未通过，重试 1/2',
+                     '首通推进 · 第 6 关连续失败 3 次，已保留结算页',
+                     '首通推进 · 余额或预算不足，已停在第 5 关 · 消耗 6 点空闲行程',
+                     '日常营业 7 关已全部通关 · 本次首通 7 关 · 消耗 0 点空闲行程',
+                     '日常营业 · 自动推进首通 · 保留 15 点空闲行程',
+                     '已核对 1 局 · 此前有 1 局未成功，末局已核对 · 消耗 20 · 共 20,000 银币',
+                     '已结束 3 局，其中营业失败 2 局 · 末局未完成 · 消耗 20 · 共 20,000 银币',
+                     '咖啡日常营业领奖预算至少 20 点，未开局','本轮无可执行指令，留场普攻'):
+            self.assertNotRegex(i18n.translate_event(text), CJK_RE)
+
     def test_format_mismatch_never_raises(self):
         i18n.set_language('en_US')
         # Unknown key with extra/missing kwargs must not raise.
@@ -232,6 +247,9 @@ class I18nCoreTest(unittest.TestCase):
         import onboarding
         walking='后台运行 · WGC · FollowAlice · 9 米 · 前进 / 1920 × 1080'
         samples=[entry.CHARACTER,entry.TITLE_WAIT,entry.WAIT,*entry.LOGIN_HINTS.values(),
+                 entry.TITLE_WAIT_CN,entry.TITLE_CHECK,entry.TITLE_PROBE,entry.TITLE_PENDING,
+                 entry.TITLE_TIMEOUT,entry.ENTRY_TIMEOUT,
+                 '标题页超时 · 8 秒后复核大世界（5/5） · 可手动进入，助手不再点击或重启游戏',
                  '开局引导 · 等待松开 F8','国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示',
                  'Global · EU · 请手动确认游戏区服 · 选服完成后自动继续',
                  '后台运行 · WGC · 剧情梗概 · 跳过剧情 / 1920 × 1080',
@@ -347,6 +365,52 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         self.assertEqual(i18n.get_language(), 'en_US')
         self.assertEqual(p2.language_selector.currentData(), 'en_US')
 
+    def test_only_liquid_glass_controls_the_backdrop_even_with_old_preview_settings(self):
+        cfg = self.root / 'settings-standard.json'
+        cfg.write_text(json.dumps({'frosted_background': False, 'liquid_glass': True}), 'utf8')
+        p = self.make_panel()
+        self.assertFalse(hasattr(p, 'frost_toggle'))
+        p.setAttribute(Qt.WA_DontShowOnScreen)
+        with patch('panel_kit.frosted_backdrop.configure',
+                   side_effect=lambda window, enabled, dark, was_active: enabled) as apply:
+            p.show()
+            self.qt.processEvents()
+            self.assertTrue(p._glass.frosted)
+            dark = p._glass.dark
+            p.glass_toggle.setChecked(False)
+            self.assertIsNone(p._glass)
+            apply.assert_called_with(p, False, dark, True)
+            p.glass_toggle.setChecked(True)
+            self.assertTrue(p._glass.frosted)
+            apply.assert_called_with(p, True, dark, False)
+            p.hide()
+        saved = json.loads(cfg.read_bytes())
+        self.assertTrue(saved['liquid_glass'])
+        self.assertNotIn('frosted_background', saved)
+
+    def test_glass_preference_survives_language_and_restart_without_changing_tasks(self):
+        p = self.make_panel()
+        self.assertTrue(p.glass_toggle.isChecked())
+        self.assertIsNotNone(p._glass)
+        self.assertIn('发条雀', p.windowTitle())
+        before = json.loads(p.cfgpath.read_bytes())
+        with patch.object(p.worker, 'configure') as configure:
+            p.glass_toggle.setChecked(False)
+            self.assertIsNone(p._glass)
+            self.assertEqual(json.loads(p.cfgpath.read_bytes()), dict(before, liquid_glass=False))
+            _select_language(p, 'en_US')
+            self.assertEqual(p.glass_toggle.accessibleName(), 'Liquid Glass')
+            self.assertIn('SilverPinion', p.windowTitle())
+            self.assertNotIn('发条雀', p.windowTitle())
+            configure.assert_not_called()
+        p.close()
+        p = self.make_panel()
+        self.assertFalse(p.glass_toggle.isChecked())
+        self.assertIsNone(p._glass)
+        p.glass_toggle.setChecked(True)
+        self.assertIsNotNone(p._glass)
+        self.assertTrue(json.loads(p.cfgpath.read_bytes())['liquid_glass'])
+
     def test_live_hot_switch_without_worker_configure_and_button_identity(self):
         p = self.make_panel()
         btn_ids = {k: id(v) for k, v in p.buttons.items()}
@@ -430,6 +494,17 @@ class I18nPanelIntegrationTest(unittest.TestCase):
         for i in range(suite.order.count()):
             data = suite.order.itemData(i)
             self.assertEqual(suite.order.itemText(i), automation_ui.TASKS[data])
+
+    def test_precision_strategy_survives_language_change(self):
+        p = self.make_panel()
+        combo = p.vine_strategy
+        combo.setCurrentIndex(combo.findData('precision'))
+        _select_language(p, 'en_US')
+        self.assertEqual(combo.currentText(), 'Smart Solver')
+        self.assertEqual(combo.currentData(), 'precision')
+        _select_language(p, 'zh_CN')
+        self.assertEqual(combo.currentText(), '智能精算')
+        self.assertEqual(combo.currentData(), 'precision')
 
     def test_vine_quick_launch_notice_hot_switch(self):
         p = self.make_panel()
@@ -543,10 +618,186 @@ class I18nPanelIntegrationTest(unittest.TestCase):
                     if choice.fontMetrics().inFont(choice.text()[0]):
                         self.assertGreaterEqual(choice.width(), choice.sizeHint().width(), choice.text())
 
+    def test_dropdown_labels_do_not_overlap_mid_drag(self):
+        from dashboard import _ChoiceRow
+        p = self.make_panel()
+        p.setAttribute(Qt.WA_DontShowOnScreen)
+        p.setMinimumSize(900, 620)
+        p.show()
+        for key in ('daily', 'hotel', 'coffee'):
+            p.open_task(key)
+            for _ in range(4):
+                self.qt.processEvents()
+            rows = [row for row in p.tasks.findChildren(_ChoiceRow) if row.isVisible()]
+            self.assertTrue(rows)
+            for width in (1220, 1150, 1090, 1089, 1007, 953, 900, 1220):
+                with self.subTest(task=key, width=width):
+                    p.resize(width, 650)
+                    # Check the transition itself, before the next resize.
+                    self.qt.processEvents()
+                    self.qt.processEvents()
+                    for row in rows:
+                        labels = row.layout().itemAt(0).layout()
+                        rects = [labels.itemAt(i).geometry() for i in range(labels.count())
+                                 if not labels.itemAt(i).isEmpty()]
+                        for first, second in zip(rects, rects[1:]):
+                            self.assertLess(first.bottom(), second.top(), (first, second))
+
+    def test_page_reflow_keeps_log_counts_visible_across_sidebar_threshold(self):
+        from PySide6.QtWidgets import QScrollArea
+        from qfluentwidgets import SpinBox
+        p = self.make_panel()
+        p.setAttribute(Qt.WA_DontShowOnScreen)
+        p.setMinimumSize(640, 312)
+        p.show()
+        p.open_task('daily')
+        self.assertFalse(p.content.hasHeightForWidth())
+        counts = p.pages['logs'].findChildren(SpinBox)
+        self.assertEqual(len(counts), 2)
+        for count in counts:
+            count.setValue(100)
+        for lang in ('zh_CN', 'en_US'):
+            _select_language(p, lang)
+            for key in ('logs', 'schedule', 'templates', 'sessions', 'profiles', 'patrol', 'about'):
+                view = p.pages[key]
+                p.switchTo(view)
+                for width in (1220, 1090, 1089, 900, 640, 1220):
+                    with self.subTest(language=lang, page=key, width=width):
+                        p.resize(width, 620)
+                        for _ in range(4):
+                            self.qt.processEvents()
+                        for area in view.findChildren(QScrollArea):
+                            if area.isVisible() and area.window() is p:
+                                self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                        if key == 'logs':
+                            for count in counts:
+                                edit = count.lineEdit()
+                                self.assertGreaterEqual(edit.width(), edit.fontMetrics().horizontalAdvance('100'))
+                                self.assertEqual(count.value(), 100)
+
+    def test_short_desktop_keeps_task_action_and_settings_reachable_on_resize(self):
+        from PySide6.QtWidgets import QScrollArea
+        p = self.make_panel()
+        p.setAttribute(Qt.WA_DontShowOnScreen)
+        p.setMinimumSize(640, 312)
+        p.show()
+        for lang in ('zh_CN', 'en_US'):
+            _select_language(p, lang)
+            for width, height, short in ((640, 312, True), (853, 432, True), (1220, 800, False)):
+                p.resize(width, height)
+                for key in ('daily', 'hotel', 'talk'):
+                    with self.subTest(language=lang, width=width, task=key):
+                        p.open_task(key)
+                        for _ in range(4):
+                            self.qt.processEvents()
+                        self.assertTrue(p.tasks.rect().contains(p.tasks.detail.geometry()))
+                        action = p.tasks.actions[key]
+                        self.assertTrue(action.isVisible())
+                        self.assertTrue(p.rect().contains(action.mapTo(p, action.rect().bottomRight())))
+                        info, content = p.tasks.sections[key]
+                        self.assertEqual(info.parentWidget() is content.parentWidget(), short)
+                        self.assertTrue(info.isVisible())
+                        self.assertGreaterEqual(info.height(), info.minimumSizeHint().height())
+                        self.assertGreater(p.tasks.groups['manual'].area.viewport().height(), 28)
+                p.switchTo(p.pages['settings'])
+                self.qt.processEvents()
+                area = next(view for view in p.pages['settings'].findChildren(QScrollArea)
+                            if view.isAncestorOf(p.theme_selector))
+                area.ensureWidgetVisible(p.theme_selector, 2, 2)
+                self.qt.processEvents()
+                for button in p.theme_selector.group.buttons():
+                    center = button.mapTo(area.viewport(), button.rect().center())
+                    self.assertTrue(area.viewport().rect().contains(center),
+                                    (lang, width, button.text(), center, area.viewport().rect()))
+
+    def test_scaled_desktop_keeps_task_filters_and_capture_controls_reachable(self):
+        from PySide6.QtCore import QPoint
+
+        p = self.make_panel()
+        p.setAttribute(Qt.WA_DontShowOnScreen, True)
+        p.setMinimumWidth(768)  # Simulate a monitor with a smaller logical work area.
+        p.show()
+        for lang in ('zh_CN', 'en_US'):
+            _select_language(p, lang)
+            for theme in ('dark', 'light'):
+                p.theme_selector.setCurrentIndex(p.theme_selector.keys.index(theme))
+                for width in (800, 768, 900, 1090):
+                    with self.subTest(language=lang, theme=theme, width=width):
+                        p.resize(width, 620)
+                        p.open_task('daily')
+                        for _ in range(3):
+                            self.qt.processEvents()
+                        self.assertEqual(p.width(), width)
+                        self.assertTrue(p.tasks.rect().contains(p.tasks.detail.geometry()))
+                        previous = -1
+                        for button in p.tasks.filters.values():
+                            self.assertGreater(button.geometry().left(), previous)
+                            self.assertTrue(p.tasks.segments.rect().contains(button.geometry()))
+                            previous = button.geometry().right()
+                        p.switchTo(p.pages['capture'])
+                        for _ in range(3):
+                            self.qt.processEvents()
+                        for widget in (p.probe_button, p.buttons['background'].indicator):
+                            right = widget.mapTo(p.content, QPoint(widget.width(), 0)).x()
+                            self.assertLessEqual(right, p.content.width())
+                        self.assertEqual(p.pic.width() * 9, p.pic.height() * 16)
+                        if width >= 900:
+                            self.assertEqual(p.pic.width(), 480)
+
+    def test_narrow_english_background_controls_survive_first_show_and_resize(self):
+        p = self.make_panel()
+        p.setAttribute(Qt.WA_DontShowOnScreen, True)
+        p.setMinimumWidth(768)
+        p.resize(900, 620)
+        p.show()
+        p.open_task('daily')
+        _select_language(p, 'en_US')
+        for _ in range(3):
+            self.qt.processEvents()
+        p.switchTo(p.pages['capture'])
+        for _ in range(4):
+            self.qt.processEvents()
+        area = p.pages['capture']
+        self.assertLessEqual(area.widget().width(), area.viewport().width())
+        p.connection.setText('Background')
+        p.method.setText('WGC')
+        p.input_mode.setText('Foreground · SendInput')
+        p.elapsed_label.setText('01:23:45')
+        p.elapsed_label.show()
+        p.enable_background.show()
+        for width in (900, 768, 1440, 900):
+            p.resize(width, 620)
+            for _ in range(4):
+                self.qt.processEvents()
+            for button in (p.capture_link, p.enable_background, p.start):
+                self.assertTrue(button.isVisible())
+                self.assertLess(button.geometry().right(), p.run_strip.parentWidget().width())
+                for child in button.findChildren(QLabel):
+                    if child.isVisible() and child.text():
+                        self.assertGreaterEqual(child.width(), child.sizeHint().width() - 1)
+            self.assertIn('SendInput', p.capture_link.accessibleDescription())
+            if width == 1440:
+                self.assertTrue(p.input_mode.isVisible())
+
     def test_update_ui_notes_text_falls_back_to_zh_cn(self):
         entry = {'notes': {'zh_CN': ['修复问题']}}
         with patch.object(update_ui.pyappify, 'entry_notes', side_effect=lambda e, lang: e['notes'].get(lang, [])):
             self.assertEqual(update_ui.notes_text(entry), '修复问题')
+
+    def test_pending_notes_work_in_both_about_and_update_formats(self):
+        path = Path(__file__).resolve().parents[1] / 'CHANGELOG.md'
+        pending = False
+        i18n.set_language('en_US')
+        for line in path.read_text('utf-8-sig').splitlines():
+            if line.startswith('## '):
+                pending = line.strip() == '## 待发布'
+            elif pending and line.startswith('- '):
+                with self.subTest(line=line):
+                    plain = line[2:].replace('**', '').replace('`', '')
+                    self.assertNotRegex(i18n.t(plain), CJK_RE)
+                    remote = update_ui.notes_text({'update_note': [line]})
+                    self.assertTrue(remote)
+                    self.assertNotRegex(remote, CJK_RE)
 
     def test_manifest_and_bundled_changelogs_use_the_same_catalog(self):
         from about_ui import notes_by_version

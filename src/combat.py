@@ -1,5 +1,9 @@
 """Combat HUD cues, normalized to 720p. No game input is sent here."""
+import inspect
 import json
+from copy import copy
+from dataclasses import dataclass
+from itertools import count
 import cv2
 import numpy as np
 from project_paths import ASSETS
@@ -128,7 +132,20 @@ def defense_prompt(img,*,strip_override=None,stats=None):
     return matches[0] if len(matches)==1 else ('',())
 
 
-def active(img,*,allow_hotel=False,confirmed_prompt=False):
+def _run_hold_check(check,img,now=None):
+    if not callable(check):return False
+    try:
+        params=list(inspect.signature(check).parameters.values())
+        accepts_now=(any(p.kind==inspect.Parameter.VAR_POSITIONAL for p in params)
+                     or sum(p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                       inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                            for p in params)>=2)
+    except (TypeError,ValueError):
+        accepts_now=False
+    return bool(check(img,now) if accepts_now else check(img))
+
+
+def active(img,*,allow_hotel=False,confirmed_prompt=False,hold_check=None,now=None):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
     guard,dash,e,q,hp,task=hud_scores(gray)
     # Slow-motion effects can wash out both right-hand labels. Only the
@@ -146,12 +163,29 @@ def active(img,*,allow_hotel=False,confirmed_prompt=False):
         # themselves. Require the hotel timer, exit icon and enemy objective.
         from hotel import timed_battle
         if timed_battle(gray):return True
+    legends=(guard>.60 and dash>.55) or (guard>.46 and dash>.72 and task>.64)
+    if legends and sum([e>.58,q>.56,hp>.70,task>.62])>=2:return True
     if hp>.62 and _timed_boss_hud(gray):return True
-    if not ((guard>.60 and dash>.55) or (guard>.46 and dash>.72 and task>.64)):
-        return False
-    if sum([e>.58,q>.56,hp>.70,task>.62])>=2:return True
-    # The dodge lesson hides both skills. Its title and health bar remain visible.
-    return bool(hp>.65 and cv2.matchTemplate(gray[130:250,:280],TUTORIAL,cv2.TM_CCOEFF_NORMED).max()>.67)
+    # Arena effects can wash out the HP ornament or a right-hand key.
+    # Never carry forward a previous frame. For a missing landmark require
+    # the other group plus the arena, on-field portrait and a live skill.
+    bright=guard>.64 and dash>.62 and task>.78 and hp>.45 and max(e,q)>.30
+    partial=(task>.65 and max(e,q)>.45 and
+             (hp>.75 and min(guard,dash)>.28 and max(guard,dash)>.55 or
+              hp>.38 and min(guard,dash)>.68))
+    if (bright or partial) and img.shape==(720,1280,3):
+        from hotel import score
+        if score(gray,'clock')>.68 and (bright or
+                score(gray,'exit')>.80 and score(gray,'objective')>.72 and score(gray,'enemy')>.54):
+            from rotation_trial import active_slot,read_portrait,skill_signal
+            slot=active_slot(img)
+            rid=read_portrait(img,slot) if slot else None
+            if rid and any(skill_signal(img,rid,key) is True for key in ('E','Q')):
+                return True
+    if legends and hp>.65 and cv2.matchTemplate(gray[130:250,:280],TUTORIAL,cv2.TM_CCOEFF_NORMED).max()>.67:
+        # The dodge lesson hides both skills. Its title and health bar remain visible.
+        return True
+    return _run_hold_check(hold_check,img,now)
 
 
 
@@ -222,6 +256,101 @@ def star(img):
     return features,(x+128,y+36)
 
 
+def _thin_gold_cross(img,xy,f):
+    """Re-measure antialiased, single-pixel rays only with four long arms.
+
+    A resize can blend a white line into the arena. Require the same row
+    (or column) to stand out on both sides beyond star()'s central sample.
+    Keep the original halo, color measurements and classifier threshold.
+    """
+    if not (f[1]>.54 and f[2]>.55 and f[3]>.025 and f[6]>.009 and f[5]<.03):
+        return None
+    x,y=xy
+    radius=194
+    if not (radius<=x<img.shape[1]-radius and radius<=y<img.shape[0]-radius):
+        return None
+
+    def coverage(strip,half):
+        b,g,r=cv2.split(strip.astype(np.int16))
+        center=g[5:-5]
+        contrast=center-np.maximum(g[:-10],g[10:])
+        b,r=b[5:-5],r[5:-5]
+        narrow=(contrast>36)&(center>145)&(r>165)&(b>90)&(r+8>=center)
+        # The outer 40 pixels at each end must support the same thin line.
+        wings=(narrow[:,:40].sum(1)>=30)&(narrow[:,-40:].sum(1)>=30)
+        if not wings.any():return 0.
+        line=narrow|((r>235)&(center>217)&(b>95))
+        return line[wings,radius-half:radius+half+1].mean(1).max()
+
+    horizontal=coverage(img[y-12:y+13,x-radius:x+radius+1],154)
+    if horizontal<.75:return None
+    vertical=coverage(img[y-radius:y+radius+1,x-12:x+13].swapaxes(0,1),138)
+    if vertical<.75:return None
+    measured=f.copy()
+    measured[1:3]=horizontal,vertical
+    measured[0]=horizontal*vertical
+    return measured
+
+
+def _overlapping_gold_cross(img,xy,f):
+    """Resolve competing horizontal beams crossing one vertical ray.
+
+    In a group fight, resampling can move the brightest intersection
+    onto another enemy's horizontal beam. Only retry a warm, already
+    two-axis candidate. Local sharpening finds the other line, but
+    all four distant arms must also be present in the original pixels.
+    """
+    if not (f[1]>.54 and f[2]>.55 and f[3]>.045 and f[4]>.01 and f[5]<.03 and f[6]>.02):
+        return None
+    x,y=xy
+    radius,dx,dy=194,8,48
+    if not (radius+dx<=x<img.shape[1]-radius-dx and radius+dy<=y<img.shape[0]-radius-dy):
+        return None
+    # Match star()'s 309 x 277 sampling lengths with a small blur margin.
+    w,h=158,dy+138+4
+    region=img[y-h:y+h+1,x-w:x+w+1]
+    detail=cv2.addWeighted(region,1.75,cv2.GaussianBlur(region,(5,5),1.),-.75,0)
+    mask=cv2.inRange(detail,(96,218,236),(255,255,255))
+    rows=mask[h-dy:h+dy+1,w-154:w+155].mean(axis=1)/255
+    i=int(rows.argmax())
+    if abs(i-dy)<16 or rows[i]<.80:return None
+    line=h+i-dy
+    cols=mask[line-138:line+139,w-dx:w+dx+1].mean(axis=0)/255
+    j=int(cols.argmax())
+    if cols[j]<.80:return None
+    cx,cy=x+j-dx,y+i-dy
+
+    def arms(strip):
+        b,g,r=cv2.split(strip.astype(np.int16))
+        light=(b[6]>84)&(g[6]>145)&(r[6]>170)&(r[6]+8>=g[6])
+        thin=light&(g[6]-np.maximum(g[0],g[-1])>20)
+        return all(a.sum()>=32 and t.sum()>=20 for a,t in
+                   ((light[:40],thin[:40]),(light[-40:],thin[-40:])))
+
+    if not (arms(img[cy-6:cy+7,cx-radius:cx+radius+1]) and
+            arms(img[cy-radius:cy+radius+1,cx-6:cx+7].swapaxes(0,1))):
+        return None
+    measured=f.copy()
+    measured[:3]=rows[i]*cols[j],rows[i],cols[j]
+    return measured,(cx,cy)
+
+
+def _long_gold_ray(img,xy):
+    """Reject short local hammer sparks without excluding low enemy attacks."""
+    x,y=xy
+    if y<360:
+        return True
+    # A real warning extends beyond the vertical arm used by star(). Test
+    # both directions because the player or an overlay can cover one end.
+    for top,bottom in ((y-285,y-148),(y+148,y+285)):
+        patch=img[max(36,top):min(680,bottom),x-9:x+10]
+        if len(patch)<45:continue
+        b,g,r=cv2.split(patch)
+        if ((r>235)&(g>217)&(b>95)).mean(axis=0).max()>=.25:
+            return True
+    return False
+
+
 def red_features(img):
     # Bright red-pink halo around the white cross. Ignore warm orange sparks.
     roi=img[36:612,128:1152]
@@ -288,6 +417,130 @@ class _BackgroundRetries:
         return self.count
 
 
+class PriorityFrame:
+    """Keep defense sampling responsive and retain a preflight cue for one tick."""
+    def __init__(self,clock):
+        self.clock=clock
+        self.queued=None
+        self.last_hud=None
+        self.pulse=self.pool=None
+
+    def start_pulse(self, cam, h, scope, layout):
+        """Sample once during a short press. Only the control loop can act on it."""
+        if self.pulse is not None:
+            return
+        sample = cam.defense_probe(h)
+        if sample is None:
+            return
+        if self.pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self.pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix='defense-frame')
+        started = self.clock()
+        def read():
+            if not 0 <= self.clock()-started < .025:
+                return None
+            raw = sample()
+            return raw, self.clock()
+        self.pulse = scope, layout, started, self.pool.submit(read)
+
+    def take_pulse(self, scope):
+        """A late read is discarded, never joined or used as an attack frame."""
+        pulse,self.pulse = self.pulse,None
+        if pulse is None:
+            return
+        owner, layout, started, task = pulse
+        if scope != owner or not task.done() or not 0 <= self.clock()-started < .11:
+            task.cancel()
+            return
+        try:
+            result = task.result()
+        except Exception:
+            # The next normal grab owns capture recovery and diagnostics.
+            return
+        if result is None:
+            return
+        raw, stamp = result
+        if (raw is None or raw.shape[:2] != (layout.height, layout.width)
+                or not started <= stamp <= self.clock()):
+            return
+        from viewport import Viewport
+        if Viewport.detect(raw) == layout:
+            return raw, stamp, started
+
+    def close(self):
+        if self.pulse is not None:
+            self.pulse[-1].cancel()
+            self.pulse = None
+        if self.pool is not None:
+            self.pool.shutdown(wait=False,cancel_futures=True)
+            self.pool = None
+
+    def track(self,stamp,visible):
+        # A flash can blind the HUD for a few frames. Keep observing briefly
+        # instead of sleeping at menu cadence. This never authorizes input.
+        if visible:
+            self.last_hud=stamp
+        return self.last_hud is not None and 0<=stamp-self.last_hud<=.30
+
+    def reacquiring(self,stamp):
+        # Do not start story OCR in the middle of a swap or a bright flash.
+        # This short grace period only requests a fresh frame, never input.
+        return self.last_hud is not None and 0<=stamp-self.last_hud<=.65
+
+    def delay(self,started,default):
+        # Aim for a new scan every 32 ms, including capture and recognition.
+        # In particular, don't add another full sleep after a blocking click.
+        if self.queued is not None or self.pulse is not None:return .001
+        if started is None:return default
+        return max(.001,min(default,.032-max(0.,self.clock()-started)))
+
+    def take(self,scope):
+        queued,self.queued=self.queued,None
+        if queued:
+            owner,raw,stamp,started=queued
+            if owner==scope and 0<=self.clock()-stamp<.12:
+                return raw,stamp,started
+
+    def check(self,cam,h,scope,layout,guard,cfg):
+        from screen import CaptureUnavailable, StaleFrame
+        from viewport import Viewport, task_frame
+        self.queued=None
+        started=self.clock()
+        try:
+            raw=cam.grab(h)
+        except (CaptureUnavailable,StaleFrame):
+            guard.reset()
+            return True
+        stamp=self.clock()
+        if Viewport.detect(raw)!=layout:return True
+        img=task_frame(layout.frame(raw))
+        if not guard.needs_priority(img,defense_strip(raw,layout),stamp,cfg):
+            return False
+        self.queued=scope,raw,stamp,started
+        return True
+
+
+# Worker and instance battles can append to the same journal.
+_WARNING_IDS=count(1)
+
+
+@dataclass
+class _Warning:
+    number: int
+    move: str
+    source: str
+    seen: float
+    last: float
+    clear: int = 0
+    cancelled: bool = False
+
+    def separated(self, now):
+        # Count *observed* clear HUD frames. A slow capture or a missing
+        # HUD is not by itself evidence of a second attack.
+        gap = now - self.last
+        return (self.clear >= 2 and gap >= .12) or (self.clear >= 1 and gap >= .20)
+
+
 class Guard:
     def __init__(self):
         self.model=json.loads((ASSETS / 'combat_model.json').read_text())
@@ -296,8 +549,14 @@ class Guard:
 
     def reset(self):
         self.ready=0
+        self.ray_ready={}
+        self.visible_ray=''
         self.previous=None
         self.pending=None
+        self.pending_gap=None
+        self._warnings={}
+        self._waiting=None
+        self._caption=None
         self.latched=''
         self.last_seen=0
         self.prompt=''
@@ -310,28 +569,82 @@ class Guard:
         self.details={}
         self.last_trace=('',0.)
         self.audio_hint=None
+        self.hold_check=None
+        self.hold_confirmed=False
+        # Last frame was confirmed by active(): only then may the driver
+        # consider an execution prompt outside the defense/QTE path.
+        self.in_combat=False
 
     def trace(self,journal,stamp,now,bg,capture_ms):
         """Record recognition separately from dispatch, without saving images."""
         reason=self.details.get('decision','pair_rejected')
-        if reason not in ('first','repeat'):
+        if reason not in ('first','repeat','ray','ray_pending','ray_cancelled') and not self.details.get('merged_source'):
             if reason==self.last_trace[0] and stamp-self.last_trace[1]<1:return
             if reason=='pair_rejected' and self.details.get('caption',0)<.35:return
         self.last_trace=(reason,stamp)
-        return journal.add('defense',**dict(self.details,decision=reason),background=bool(bg),
-                           capture_ms=capture_ms,processing_ms=round((now-stamp)*1000))
+        timing=dict(captured_at=stamp,capture_ms=capture_ms,processing_ms=round((now-stamp)*1000))
+        if reason in ('first','repeat','ray'):
+            timing.update(decided_at=now,wait_ms=round(1000*(now-self.details.get('seen_at',stamp))))
+        return journal.add('defense',**dict(self.details,decision=reason),background=bool(bg),**timing)
+
+    def warning_number(self, pending=False):
+        if pending:
+            return self._waiting.number if self._waiting else None
+        return self.details.get('warning_id')
+
+    def event_link(self):
+        """Join a decision to its input even if another cue arrives next frame."""
+        if self._waiting and not self.details.get('warning_id'):
+            return dict(warning_id=self._waiting.number,source=self._waiting.source)
+        return {k:self.details[k] for k in ('warning_id','source') if k in self.details}
+
+    def _new(self,move,source,now):
+        event=_Warning(next(_WARNING_IDS),move,source,now,now)
+        self._warnings[move]=event
+        return event
+
+    def _link(self,event,decision):
+        if self.details.get('decision')=='ray_cancelled' and self.details.get('warning_id')!=event.number:
+            self.details['replaces']=self.details['warning_id']
+            self.details.pop('cancelled',None)
+        self.details.update(decision=decision,move=event.move,warning_id=event.number,
+                            source=event.source,seen_at=event.seen)
+
+    def _cancel(self,reason):
+        if self._waiting:
+            self._waiting.cancelled=True
+            self._link(self._waiting,'ray_cancelled')
+            self.details['cancelled']=reason
+        self.pending=self._waiting=self.pending_gap=None
+
+    def _ray_allowed(self,kind,now):
+        # Fresh clear frames let adjacent attacks of the same colour bypass
+        # the fallback cooldown. Never use alternating colours as clear frames.
+        previous=self._warnings.get(kind)
+        if now<self.ready and not (self._caption and self._caption.separated(now)):
+            return False
+        return bool((previous and previous.separated(now)) or
+                    (kind!=self.latched and now>=self.ray_ready.get(kind,0)))
 
     def switch_focus(self):
         """Discard timed actions across Alt+Tab, retaining only a recent QTE latch."""
-        prompt,seen=self.prompt,self.prompt_seen
+        prompt,seen,event=self.prompt,self.prompt_seen,self._caption
         self.reset()
         if prompt:
             self.prompt,self.prompt_seen=prompt,seen
             self.handoff_until=seen+.75
+            if event:
+                self._caption=self._warnings[prompt]=event
 
     def unsent_prompt(self,move):
         """A stale frame was dropped before dispatch. Require a fresh QTE."""
         self.bg_retries=None
+        if move and self.details.get('decision')=='ray' and self.details.get('move')==move:
+            # The caller knows no edge was posted. Do not suppress the next
+            # freshly verified prompt as an echo of a press that never ran.
+            self._warnings.pop(move,None)
+            self.ray_ready.pop(move,None)
+            if self.latched==move:self.latched=''
         if move and self.prompt==move and self.details.get('decision')!='repeat':
             self.prompt=''
 
@@ -352,22 +665,67 @@ class Guard:
     def is_red(self,f):
         return bool(f[3]>.21 and f[4]>.52 and predict(f,self.red_model)>=.53)
 
+    def needs_priority(self,img,strip,now,cfg):
+        """Check a newer frame without consuming a prompt or starting a timer."""
+        move,_=defense_prompt(img,strip_override=strip)
+        if not active(img,allow_hotel=bool(cfg.get('allow_hotel')),confirmed_prompt=bool(move)):return True
+        if self.pending and cfg.get('dodge') and not cfg.get('prompts_only'):return True
+        if move and cfg.get(move):
+            # The same caption can reappear on a second hit. Do not consume
+            # the real latch or retry budget before the next control tick.
+            return bool(move!=self.prompt or self.prompt_gaps
+                        or now-self.prompt_seen>.50 or self.repeat_until>now)
+        if cfg.get('prompts_only') or not (cfg.get('guard') or cfg.get('dodge')):return False
+        # The optional sound hint annotates details. Keep the original
+        # frame's evidence intact until observe() processes the new frame.
+        probe=copy(self)
+        probe.details={}
+        kind,_=probe._enabled_cue(img,cfg)
+        return bool(kind and self._ray_allowed(kind,now) and kind in defense_keys(img))
+
     def is_gold(self,f):
         # Purple counterattacks can have an almost identical white core. Require a
         # real gold halo and a tall ray to exclude them and the player's reticle.
         return bool(f[1]>.54 and f[2]>.55 and f[3]>.025 and f[6]>.009 and predict(f,self.model)>=.60)
 
+    def _enabled_cue(self,img,enabled):
+        if enabled is not None and not (enabled.get('guard') or enabled.get('dodge')):
+            return '',()
+        kind,xy=self.cue(img)
+        if enabled is None or not kind or enabled.get(kind):
+            return kind,xy
+        if kind=='dodge' and enabled.get('guard'):
+            self.details.pop('audio',None)
+            return self._gold_cue(img)
+        return '',()
+
     def cue(self,img):
-        f,xy=red_features(img)
-        if xy and f[3]>.21 and f[4]>.52 and red_rays(img,xy):
-            if self.is_red(f):
-                return 'dodge',xy
-            if getattr(self,'audio_hint',None)=='dodge' and predict(f,self.red_model)>=.49:
-                self.details['audio']='dodge'
-                return 'dodge',xy
+        # An armed dodge already owns its deadline. The residual red light
+        # must not hide a new parry while that deadline is approaching.
+        if not self.pending:
+            f,xy=red_features(img)
+            if xy and f[3]>.21 and f[4]>.52 and red_rays(img,xy):
+                if self.is_red(f):
+                    return 'dodge',xy
+                if getattr(self,'audio_hint',None)=='dodge' and predict(f,self.red_model)>=.49:
+                    self.details['audio']='dodge'
+                    return 'dodge',xy
+        return self._gold_cue(img)
+
+    def _gold_cue(self,img):
         f,xy=star(img)
+        if xy and f[1]>.54 and f[2]>.55 and not _long_gold_ray(img,xy):
+            return '',()
         if xy and self.is_gold(f):
             return 'guard',xy
+        if xy:
+            thin=_thin_gold_cross(img,xy,f)
+            if thin is not None and self.is_gold(thin):
+                return 'guard',xy
+            if getattr(self,'upper_ray',False):
+                other=_overlapping_gold_cross(img,xy,f)
+                if other and self.is_gold(other[0]) and _long_gold_ray(img,other[1]):
+                    return 'guard',other[1]
         if (xy and getattr(self,'audio_hint',None)=='guard' and f[1]>.54 and f[2]>.55
                 and f[3]>.025 and f[6]>.009 and predict(f,self.model)>=.56):
             self.details['audio']='guard'
@@ -400,25 +758,49 @@ class Guard:
         self.repeat_until=0
         return True
 
-    def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False,strip_override=None,background=False):
+    def observe(self,img,now,delay_ms=200,*,prompts_only=False,allow_hotel=False,strip_override=None,background=False,enabled=None,hold_check=None):
         """Return status, point and a one-shot action. Never sleep on a pending dodge."""
         self.details={}
+        self.visible_ray=''
+        if self.pending and enabled is not None and not enabled.get('dodge'):
+            self._cancel('disabled')
         move,xy=defense_prompt(img,strip_override=strip_override,stats=self.details)
-        if not active(img,allow_hotel=allow_hotel,confirmed_prompt=bool(move)):
+        confirmed=bool(active(img,allow_hotel=allow_hotel,confirmed_prompt=bool(move)))
+        check=self.hold_check if hold_check is None else hold_check
+        holding=bool(not confirmed and not prompts_only and _run_hold_check(check,img,now))
+        self.in_combat=confirmed
+        self.hold_confirmed=holding
+        if not confirmed and not holding:
             self.repeat_until=0
             self.bg_retries=None
             if move:self.details['decision']='hud_missing'
             self.prompt_gaps=0
+            for event in self._warnings.values():event.clear=0
             # Keep tracking an already handled key+caption even if a flare
             # hides the side HUD. Never arm or fire a new action here.
             if move and move==self.prompt and (now-self.prompt_seen<=.30 or now<=self.handoff_until):
                 self.prompt_seen=now
             elif background and not move and now-self.prompt_seen>.50 and now>self.handoff_until:
                 self.prompt=''
-            self.pending=None
+            # A bright red flare can hide the battle HUD for a single
+            # frame. Do not act on that frame or extend the original due
+            # time. A second miss, another prompt or a handoff cancels it.
+            if (not move and not prompts_only and self.pending and self.pending_gap is None
+                    and self.previous is not None and 0<now-self.previous<=.12
+                    and now<=self.pending[0]+.07):
+                self.pending_gap=now
+                return None
+            if self.pending:self._cancel('hud_missing')
             self.previous=None
             self.latched=''
             return None
+        if self.pending_gap is not None:
+            if not 0<now-self.pending_gap<=.12 or 'dodge' not in defense_keys(img):
+                self._cancel('hud_missing')
+            self.pending_gap=None
+        if move and enabled is not None and not enabled.get(move):
+            self.details.update(decision='disabled',move=move)
+            move=''
         if move:
             # Two clear combat frames between prompts can separate rapid hits.
             # A single missing frame needs a longer gap.
@@ -428,6 +810,24 @@ class Guard:
             rearmed=((gap>.50 and not background) or (self.prompt_gaps>=2 and gap>=.12)
                      or (self.prompt_gaps>=1 and gap>=.20))
             fire=move!=self.prompt or (rearmed and now>self.handoff_until)
+            event=self._warnings.get(move)
+            # A caption following the same flash confirms its identity, not
+            # a second press. A pending dodge has not been delivered yet.
+            merged=bool(fire and event and not event.cancelled and event.source!='prompt' and
+                        0<=now-event.last<=.45 and not event.separated(now))
+            if merged:
+                if event is self._waiting:
+                    self.details['merged_source']=event.source
+                    event.source='prompt'
+                else:
+                    self.details['merged_source']='prompt'
+                    fire=False
+            elif fire or self._caption is None:
+                event=self._new(move,'prompt',now)
+            else:
+                event=self._caption
+            self._caption=event
+            event.last,event.clear=now,0
             repeat=(prompts_only or getattr(self,'repeat_prompts',False)) and self._repeat(img,now,move,fire)
             if self.bg_retries:
                 if (not background or fire or self.prompt_gaps or not 0<gap<=.45
@@ -439,48 +839,89 @@ class Guard:
                         self.details['persistent_retry']=number
                         repeat=True
                         if number>=self.bg_retries.LIMIT:self.bg_retries=None
-            self.details['decision']='first' if fire else 'repeat' if repeat else 'latched'
+            self._link(event,'first' if fire else 'repeat' if repeat else 'latched')
             self.prompt_gaps=0
             self.handoff_until=0
             self.prompt=move
             self.prompt_seen=now
-            self.pending=None
+            # A caption echo of the parry already sent during the red wait
+            # must not silently consume the still-pending, distinct dodge.
+            if self.pending and (fire or repeat or now>self.pending[0]+.14):
+                if self._waiting and event is not self._waiting:
+                    self.details['replaces']=self._waiting.number
+                    self._waiting.cancelled=True
+                self.pending=self._waiting=None
             self.ready=now+.45
-            title='按键提示 · 右键化解' if move=='guard' else '按键提示 · Shift 闪避'
+            title='按键提示 · 右键化解' if move=='guard' else '按键提示 · 闪避'
             return title,tuple(i*2 for i in xy),move if fire or repeat else ''
         self.repeat_until=0
         self.bg_retries=None
         if self.prompt:
             self.prompt_gaps=min(2,self.prompt_gaps+1)
         if prompts_only:
-            self.pending=None
+            if self.pending:self._cancel('mode_changed')
             return '战斗中',(),''
         # Standalone assists can still run in classic mode without a QTE.
         if self.previous is not None and now-self.previous>.24:
-            self.pending=None
+            if self.pending:self._cancel('expired')
         self.previous=now
         if self.pending:
             due,point=self.pending
+            if enabled is None or enabled.get('guard'):
+                kind,xy=self._enabled_cue(img,enabled)
+                parry=self._warnings.get('guard')
+                if kind=='guard':
+                    if self._ray_allowed(kind,now) and kind in defense_keys(img):
+                        if self._waiting:self.details['during_warning']=self._waiting.number
+                        return self._ray(kind,xy,now,delay_ms)
+                    if parry:parry.last,parry.clear=now,0
+                elif not kind and parry:
+                    # A long configured delay can span two independent hits.
+                    parry.clear=min(2,parry.clear+1)
             if now<due:return '红光 · 等待闪避',point,''
-            self.pending=None
             if now-due<=.14 and 'dodge' in defense_keys(img):
+                self.visible_ray='dodge'
+                event=self._waiting or self._new('dodge','ray',now)
+                event.last=now
+                self._link(event,'ray')
+                self.pending=self._waiting=None
                 return '红光 · 闪避',point,'dodge'
+            self._cancel('expired' if now-due>.14 else 'binding_missing')
             return '战斗中',(),''
-        kind,xy=self.cue(img)
+        kind,xy=self._enabled_cue(img,enabled)
         if not kind:
             if now-self.last_seen>.18:self.latched=''
+            for event in self._warnings.values():event.clear=min(2,event.clear+1)
             return '战斗中',(),''
+        if kind not in defense_keys(img):
+            self.latched=''
+            self.details.update(decision='binding_missing',move=kind)
+            return '战斗中',(),''
+        return self._ray(kind,xy,now,delay_ms)
+
+    def _ray(self,kind,xy,now,delay_ms):
         point=tuple(i*2 for i in xy)
-        fire=kind!=self.latched and now>=self.ready
+        self.visible_ray=kind
+        fire=self._ray_allowed(kind,now)
+        event=self._warnings.get(kind)
+        if not fire and event:
+            event.last,event.clear=now,0
+            if event.source=='prompt' and self.latched!=kind:
+                self.details['merged_source']='ray'
+            if self.details.get('decision')!='ray_cancelled':
+                self._link(event,'ray_latched')
         self.latched=kind
         self.last_seen=now
-        if fire and kind not in defense_keys(img):
-            self.latched=''
-            return '战斗中',(),''
         if fire:
-            self.ready=now+.88
+            source='audio_ray' if self.details.get('audio')==kind else 'ray'
+            event=self._new(kind,source,now)
+            if self.audio_hint==kind:self.details['audio']=kind
+            self.ray_ready[kind]=now+.88
             if kind=='dodge' and delay_ms>0:
                 self.pending=(now+min(delay_ms,600)/1000,point)
+                self._waiting=event
+                self._link(event,'ray_pending')
                 return '红光 · 等待闪避',point,''
+            self._link(event,'ray')
         title='红光 · 闪避' if kind=='dodge' else '黄光 · 化解'
         return title,point,kind if fire else ''

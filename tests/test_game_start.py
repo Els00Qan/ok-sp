@@ -39,6 +39,40 @@ class Launch(TestCase):
         job.verified=self.identity
         job.finished.emit(entry.READY)
 
+    def test_running_only_stops_cold_requests_before_launch_and_keeps_preferences(self):
+        p=self.p
+        p.launch_on_open.isChecked.return_value=True
+        p.running_game_only=Mock()
+        p.running_game_only.isChecked.return_value=True
+        with patch.object(screen,'game_pids',return_value=set()):
+            self.assertFalse(game_start.defer(p))
+            self.assertTrue(game_start.defer(p,self.callback,cli=object()))
+            self.assertEqual(p.suite.command_result,entry.RUNNING_REQUIRED)
+            p.note.assert_called_once_with(entry.RUNNING_REQUIRED)
+            self.start.assert_not_called()
+            self.callback.assert_not_called()
+            self.assertFalse(p.entering)
+            self.locate.return_value=100
+            self.assertFalse(game_start.defer(p,self.callback))
+            self.locate.return_value=0
+            p.running_game_only.isChecked.return_value=False
+            self.assertTrue(game_start.defer(p,self.callback))
+            self.start.assert_called_once_with('official.exe',None)
+
+    def test_running_only_waits_for_existing_pid_without_launcher_setup(self):
+        p=self.p
+        p.running_game_only=Mock()
+        p.running_game_only.isChecked.return_value=True
+        p.launcher_setup_done=False
+        p.launcher_path=''
+        with patch.object(screen,'game_pids',return_value={20}):
+            self.assertTrue(game_start.defer(p,self.callback))
+        self.assertTrue(p._game_boot.plan.running_game_only)
+        p.running_game_only.isChecked.return_value=False
+        self.assertTrue(p._game_boot.plan.running_game_only)
+        self.finish(p._game_boot)
+        self.callback.assert_called_once_with()
+
     def test_start_once_and_resume_on_verified_client(self):
         p=self.p
         self.assertTrue(game_start.defer(p,self.callback))

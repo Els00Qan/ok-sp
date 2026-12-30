@@ -91,6 +91,33 @@ class PlanUI(TestCase):
         for key in ('hotel_grapple','cafe_quick_finish'):
             self.assertIs(checked['widgets'][key],False)
 
+    def test_vine_precision_plan_roundtrip_does_not_enable_claim(self):
+        p,tools=self.p,self.q.plans
+        p.vine_strategy.setCurrentIndex(p.vine_strategy.findData('precision'))
+        tools.store('精算',tools.snapshot())
+        data=decode(tools.path('精算'))
+        self.assertEqual(data['widgets']['vine_strategy'],'precision')
+        p.vine_strategy.setCurrentIndex(p.vine_strategy.findData('highscore'))
+        tools.activate(data)
+        self.assertEqual(p.vine_strategy.currentData(),'precision')
+        self.assertFalse(p.vine_claim.isChecked())
+
+    def test_legacy_vine_preset_upgrade_is_explicit_and_keeps_original(self):
+        p,tools=self.p,self.q.plans
+        for key in ('smart','classic','flush','growth','highscore','precision'):
+            expected=key if key in ('growth','highscore') else 'precision'
+            data=tools.snapshot()
+            data['widgets']['vine_strategy']=key
+            checked=tools.check(data)
+            self.assertEqual(data['widgets']['vine_strategy'],key)
+            self.assertEqual(checked['widgets']['vine_strategy'],expected)
+            tools.activate(data)
+            self.assertEqual(p.vine_strategy.currentData(),expected)
+            self.assertFalse(p.vine_claim.isChecked())
+        for invalid in ('unknown',[],None,0):
+            data['widgets']['vine_strategy']=invalid
+            with self.assertRaises(ValueError):tools.check(data)
+
     def test_share_and_load_with_explicit_claim_policy(self):
         from patrol import write_route
         p,q=self.p,self.q
@@ -157,6 +184,23 @@ class PlanUI(TestCase):
         self.assertEqual(p.cafe_reserve.value(),40)
         self.assertFalse(j.blocked)
 
+    def test_legacy_timer_with_no_snapshot_cannot_borrow_manual_claims(self):
+        q,p=self.q,self.p
+        p.cafe_reserve.setValue(40)
+        p.cafe_claim.setChecked(True)
+        p.vine_claim.setChecked(True)
+        q.plans.restore_temporary({})
+        for task in ('coffee','vine'):
+            self.assertEqual(q.caps(task,True)['leisure'],0)
+        p.save_config()
+        stored=json.loads(p.cfgpath.read_text(encoding='utf8'))
+        self.assertTrue(stored['cafe_claim'])
+        self.assertEqual(stored['cafe_reserve'],40)
+        q.plans.finish_timed()
+        self.assertTrue(p.cafe_claim.isChecked())
+        self.assertTrue(p.vine_claim.isChecked())
+        self.assertEqual(p.cafe_reserve.value(),40)
+
     def test_timed_trigger_restores_options_once_and_respects_spending_opt_out(self):
         from PySide6.QtCore import QDateTime
         q,p=self.q,self.p
@@ -169,18 +213,23 @@ class PlanUI(TestCase):
         p.cafe_claim.setChecked(True)
         q.save()
         p.cafe_reserve.setValue(0)
+        p.cafe_claim.setChecked(False)
         q.ready=True
         with patch('automation_ui.datetime') as clock,patch.object(p.updates,'busy',return_value=False):
             clock.now.return_value=at
             q.tick(0)
             self.coffee.assert_called_once()
             self.assertEqual(p.cafe_reserve.value(),30)
+            self.assertTrue(p.cafe_claim.isChecked())
             p.save_config()
-            self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8'))['cafe_reserve'],0)
+            stored=json.loads(p.cfgpath.read_text(encoding='utf8'))
+            self.assertEqual(stored['cafe_reserve'],0)
+            self.assertFalse(stored['cafe_claim'])
             self.assertEqual(self.coffee.call_args.args[1].budget,0)
             p.coffee_done('已完成 3 局')
             q.tick(0)
             self.assertEqual(p.cafe_reserve.value(),0)
+            self.assertFalse(p.cafe_claim.isChecked())
             self.coffee.assert_called_once()
             self.assertFalse(Journal(q.j.path.parent).scheduled(at))
 
@@ -188,6 +237,7 @@ class PlanUI(TestCase):
         q,p=self.q,self.p
         q.plans.spins['repeat'].setValue(2)
         q.paid.setChecked(True)
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         p.daily_budget.setValue(90)
         p.daily_coffee.setChecked(True)

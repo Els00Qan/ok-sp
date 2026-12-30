@@ -68,6 +68,125 @@ class Materials(TestCase):
         self.goals.finish(book.confirmed,pending=book.pending,weekly_trial=book.weekly_trial,progress=book.training)
         return TrainingGoals(None,self.folder)
 
+    def test_game_list_binds_weekly_before_earlier_rows_then_refreshes(self):
+        from training_goal_scan import GoalScan, GoalRow
+        self.goals.game_goals=True
+        self.add('实战锻炼',target=99,actual=21)
+        first=GoalRow('凝结实验',(('11740002',17),))
+        boss=GoalRow('告别与焚毁',(('11300001',33),),3)
+        scan=GoalScan('1502',False,(first,boss))
+        after=GoalScan('1502',False,(GoalRow('凝结实验',(('11740002',14),)),
+                                    GoalRow('告别与焚毁',(('11300001',30),),2)))
+        r=self.route(210,balance=106,fallback=('日常筹备','资金筹集'))
+        self.assertEqual(r.book.left,0)
+        self.assertTrue(TrainingGoals(None,self.folder).needs_recheck)
+        with patch('training_goal_scan.collect_game_goals',side_effect=[scan,after]) as read:
+            r.execute()
+        self.assertEqual(self.sequence,['告别与焚毁','凝结实验'])
+        self.assertEqual(self.claims,[('告别与焚毁',1),('凝结实验',1)])
+        self.assertEqual(read.call_args_list,[call(r,''),call(r,'',expected=scan)])
+        self.assertEqual(r.book.confirmed,90)
+        saved=self.save(r)
+        self.assertTrue(saved.game_goals)
+        self.assertFalse(saved.needs_recheck)
+        self.assertEqual([(g.name,g.actual) for g in saved.goals],[('实战锻炼',21)])
+        self.assertIn('本周可领 2/3 次',self.goals.game_report)
+        self.assertIn('× 14',self.goals.game_report)
+        self.assertNotIn('× 17',self.goals.game_report)
+        self.assertFalse(saved.game_report)
+
+    def test_game_list_live_quota_can_reduce_only_and_no_fixed_fallback(self):
+        from training_goal_scan import GoalScan, GoalRow
+        self.goals.game_goals=True
+        self.add('实战锻炼',target=50)
+        scan=GoalScan('1502',True,(GoalRow('告别与焚毁',(('11300001',33),),3),))
+        after=GoalScan('1502',True,())
+        r=self.route(210,fallback=('日常筹备','资金筹集'),quota=1)
+        with patch('training_goal_scan.collect_game_goals',side_effect=[scan,after]):r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1)])
+        self.assertEqual(r.book.confirmed,60)
+        self.assertFalse(self.save(r).needs_recheck)
+
+    def test_no_game_deficits_never_use_a_cached_or_manual_target(self):
+        from training_goal_scan import GoalScan
+        self.goals.game_goals=True
+        self.add('实战锻炼',target=50)
+        self.goals.game_report='凝结实验 × 17'
+        r=self.route(210,fallback=('日常筹备','资金筹集'))
+        with patch('training_goal_scan.collect_game_goals',return_value=GoalScan('1502',False,())):
+            r.execute()
+        self.assertEqual((self.sequence,self.claims,r.book.left),([],[],0))
+        r.enter.assert_not_called()
+        self.assertFalse(self.save(r).needs_recheck)
+
+    def test_missing_game_scan_or_unverified_detail_never_authorizes_payment(self):
+        from training_goal_scan import GoalScanError,GoalScan,GoalRow
+        self.goals.game_goals=True
+        r=self.route(210,fallback=('日常筹备','资金筹集'))
+        with patch('training_goal_scan.collect_game_goals',side_effect=GoalScanError('未确认列表')):
+            with self.assertRaises(ReviewRequired):r.execute()
+        self.assertEqual(r.book.confirmed,0)
+        r.select.assert_not_called()
+        self.assertFalse(self.save(r).needs_recheck)
+        r=self.route(210)
+        scan=GoalScan('1502',False,(GoalRow('告别与焚毁',(('11300001',33),),3),))
+        with patch('training_goal_scan.collect_game_goals',return_value=scan):
+            with self.assertRaisesRegex(RuntimeError,'未核对周本次数'):r.execute()
+        self.assertEqual(r.book.confirmed,0)
+
+    def test_refresh_failure_keeps_the_bill_and_requires_review(self):
+        from training_goal_scan import GoalScan,GoalRow,GoalScanError
+        self.goals.game_goals=True
+        r=self.route(30)
+        scan=GoalScan('1502',False,(GoalRow('凝结实验',(('11740002',17),)),))
+        with patch('training_goal_scan.collect_game_goals',side_effect=[scan,GoalScanError('缺口变化')]):
+            with self.assertRaisesRegex(ReviewRequired,'已保留账单'):r.execute()
+        saved=self.save(r)
+        self.assertEqual((saved.last_spent,saved.needs_recheck),(30,True))
+        self.assertFalse(self.goals.game_report)
+        self.assertEqual(saved.apply(dv.Plan(budget=210)).budget,0)
+
+    def test_full_210_budget_uses_all_three_weeklies_then_one_regular(self):
+        from training_goal_scan import GoalScan, GoalRow
+        self.goals.game_goals=True
+        boss=GoalRow('告别与焚毁',(('11300001',33),),3)
+        scan=GoalScan('1502',False,(GoalRow('凝结实验',(('11740002',17),)),boss))
+        after=GoalScan('1502',False,(GoalRow('凝结实验',(('11740002',14),)),
+                                    GoalRow('告别与焚毁',(('11300001',25),),0)))
+        r=self.route(210,balance=240,fallback=('日常筹备','资金筹集'))
+        with patch('training_goal_scan.collect_game_goals',side_effect=[scan,after]):r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1)]*3+[('凝结实验',1)])
+        self.assertEqual(r.book.confirmed,210)
+        self.assertEqual(r.book.training.weekly,0)
+        self.assertEqual(self.save(r).last_spent,210)
+
+    def test_game_list_with_balance_consumes_weeklies_before_the_regular_double(self):
+        from queue_ledger import BY_BALANCE
+        from training_goal_scan import GoalScan, GoalRow
+        self.goals.game_goals=True
+        def scan(quota,boss,regular):
+            return GoalScan('1502',False,(GoalRow('凝结实验',(('11740002',regular),)),
+                                         GoalRow('告别与焚毁',(('11300001',boss),),quota)))
+        r=self.route(BY_BALANCE,balance=280,reserve=40,fallback=('日常筹备','资金筹集'))
+        with patch('training_goal_scan.collect_game_goals',side_effect=[scan(3,33,17),scan(0,25,11)]):
+            r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1)]*3+[('凝结实验',2)])
+        self.assertEqual((r.book.limit,r.book.confirmed,r.book.remaining),(240,240,40))
+        self.assertEqual(self.save(r).last_spent,240)
+
+    def test_stale_weekly_read_after_receipt_cannot_extend_the_run(self):
+        from training_goal_scan import GoalScan, GoalRow
+        self.goals.game_goals=True
+        scan=GoalScan('1502',False,(GoalRow('告别与焚毁',(('11300001',33),),3),))
+        r=self.route(60,fallback=('日常筹备','资金筹集'))
+        with patch('training_goal_scan.collect_game_goals',return_value=scan):
+            with self.assertRaisesRegex(ReviewRequired,'次数与账单不符'):r.execute()
+        self.assertEqual(self.claims,[('告别与焚毁',1)])
+        self.assertIsNone(r.book.training.game_after)
+        saved=self.save(r)
+        self.assertTrue(saved.needs_recheck)
+        self.assertEqual(saved.last_spent,60)
+
     def test_weekly_first_then_fill_and_regular(self):
         self.add('实战锻炼',target=1)
         self.add('告别与焚毁',target=1)

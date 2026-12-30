@@ -7,11 +7,14 @@ import numpy as np
 from affairs import gray720, interaction_key
 
 from combat import active
-from daily_vision import has,world_key
+from daily_vision import compact_hud,has,world_key
 from simple_combat import menu_gear, page
 from vision import locate, named_target
+import game_text
+import vine_english
 from vine_vision import BANK, match
 from spcoffee.coffee_bot import BotError
+from resilience import same_nav_point
 
 
 with np.load(ASSETS / 'vine_access.npz',allow_pickle=False) as src:
@@ -20,7 +23,9 @@ with np.load(ASSETS / 'vine_access.npz',allow_pickle=False) as src:
 
 def menu_target(g,reader=None):
     if not menu_gear(g):return None
-    label=named_target(g,reader,'城中动向',UI['city_menu'],(235,339,366,445))
+    menu=game_text.MenuReader(reader) if reader is not None else None
+    label=named_target(g,menu,'城中动向',UI['city_menu'],(235,339,366,445))
+    if menu and menu.blocked:return None
     icon=locate(g,UI['city_icon'],(156,317,298,446))
     if label and icon and 60<label[0]-icon[0]<86 and 5<label[1]-icon[1]<29:
         return label
@@ -29,19 +34,24 @@ def menu_target(g,reader=None):
 def affairs_target(g,reader=None):
     if locate(g,UI['city_title'],(32,9,198,92)):
         return named_target(g,reader,'万能事务',UI['affairs'],(545,186,749,322))
+    if reader is not None and has(g,'home'):
+        return vine_english.city_affairs_point(reader,g)
 
 
 def card_target(g,reader=None):
     if match(g,'menu',.77,(35,14,185,95)):
-        return named_target(g,reader,'红藤秘弈',BANK['card'],(410,442,662,602))
+        point=named_target(g,reader,'红藤秘弈',BANK['card'],(410,442,662,602))
+        if point:return point
+        return vine_english.card_point(reader,g,(410,442,662,602),BANK['card'])
+    return vine_english.recreation_card(reader,g,'vine')
 
 
 def travel_target(g,reader=None):
     # The map side panel slides a few pixels before settling. Require the
     # same destination on the left and on the right, plus the travel button.
-    if not locate(g,UI['destination'],(40,115,243,250),.74):return None
-    if not match(g,'map',.76,(864,13,1131,107)):return None
-    return named_target(g,reader,'快速移动',BANK['travel'],(950,580,1216,703),.74)
+    if locate(g,UI['destination'],(40,115,243,250),.74) and match(g,'map',.76,(864,13,1131,107)):
+        return named_target(g,reader,'快速移动',BANK['travel'],(950,580,1216,703),.74)
+    return vine_english.recreation_travel(reader,g,'vine')
 
 
 def world(g):
@@ -52,7 +62,7 @@ def world(g):
     # With the shortcuts expanded, Esc + F1 replace Alt. H and Tab can
     # appear as bare keycaps after a child desktop reconnect.
     if hud=='world':return world_key(g,'mini_h') or world_key(g,'mini_tab')
-    if not hud and all(world_key(g,k) for k in ('mini_alt','mini_tab','mini_h')):return True
+    if not hud and compact_hud(g):return True
     if not has(g,'mini_h',.70):return False
     if not (has(g,'mini_tab',.70) or match(g,'venue',.85)):return False
     return has(g,'mini_alt',.70)
@@ -119,7 +129,7 @@ def same_entry(a,b):
     return bool(a) and a==b
 
 
-def activate_entry(label,point,read_target,send,pause,report,*,retry=None):
+def activate_entry(label,point,read_target,send,pause,report,*,retry=None,navigation=False):
     """Only for navigation labels and named F prompts. Never replay Esc or spending."""
     from screen import CaptureUnavailable,StaleFrame
     def read():
@@ -128,10 +138,11 @@ def activate_entry(label,point,read_target,send,pause,report,*,retry=None):
 
     # A label may be legible before the menu accepts input. Reacquire the
     # same page after the opening animation and use the latest stable point.
+    same=same_nav_point if navigation else same_entry
     for delay in (.5,.18,.18,.18,.18):
         pause(delay)
         current=read()
-        if same_entry(current,point):break
+        if same(current,point):break
         point=current
     else:
         raise BotError(f'「{label}」入口已变化，未操作')
@@ -142,7 +153,7 @@ def activate_entry(label,point,read_target,send,pause,report,*,retry=None):
     # wait for the destination. A missed click gets at most one retry.
     for delay in (.7,.75,.55):
         pause(delay)
-        if not same_entry(read(),current):return
+        if not same(read(),current):return
     report(f'「{label}」仍在原位，重试一次')
     (retry or send)(current)
     pause(.5)
@@ -175,7 +186,13 @@ def reach_table(bot,state):
             bot.ui_gesture('world','prompt_verified',lambda:bot.b.interact('menu'))
             bot.pause(.4)
         else:
-            point,_=bot.wait(lambda a,g:target(g,bot.v),f'未确认「{label}」入口，请检查游戏是否响应',12)
+            anchor=None
+            def visible(a,g):
+                nonlocal anchor
+                found=target(g,bot.v)
+                if not same_nav_point(anchor,found):anchor=found
+                return anchor
+            point,_=bot.wait(visible,f'未确认「{label}」入口，请检查游戏是否响应',12)
             bot.ui_finish('page_changed')
             bot.report(label)
             def current():
@@ -184,8 +201,8 @@ def reach_table(bot,state):
                 x,y=p
                 if offset and state=='game_menu':x,y=x-38,y-17
                 return bot.ui_click(state,'button_retry' if offset else 'prompt_verified',
-                                    x,y,0,entry_check=lambda:same_entry(current(),p))
-            activate_entry(label,point,current,send,bot.pause,bot.report,retry=lambda p:send(p,True))
+                                    x,y,0,entry_check=lambda:same_nav_point(current(),p))
+            activate_entry(label,point,current,send,bot.pause,bot.report,retry=lambda p:send(p,True),navigation=True)
             bot.report(f'已尝试「{label}」，等待目标页面')
         state=expected
     if state!='venue':

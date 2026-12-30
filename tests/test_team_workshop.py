@@ -226,6 +226,15 @@ class Sharing(unittest.TestCase):
             with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName',return_value=(str(path),'')):
                 click('导入')
             self.assertFalse(w.enable.isChecked())
+            self.assertIn('海基', w.roles[0][0].text())
+            import i18n
+            original=i18n.get_language()
+            try:
+                i18n.set_language('en_US')
+                self.assertIn(i18n.t('海基'),w.roles[0][0].text())
+                self.assertIn(i18n.t('雾宁'),w.roles[0][0].text())
+            finally:
+                i18n.set_language(original)
             self.assertEqual(w.grace.value(),450)
             self.assertEqual(Workshop(d).active,'cinderella')
             w.enable.setChecked(True)

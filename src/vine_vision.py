@@ -1,4 +1,4 @@
-"""Read the eight- and ten-card hands on a normalized Chinese game table."""
+"""Read the eight-, ten- and eleven-card hands on a normalized Chinese game table."""
 from dataclasses import dataclass
 from functools import lru_cache
 from project_paths import ASSETS
@@ -56,7 +56,12 @@ def blank_prompt(g):
     return _find_template(g,text,.65,(578,631,698,666)) is not None
 
 
+_ELEVEN_CENTERS=(379,433,486,539,593,646,700,753,807,860,913)
+
+
 def positions(n=8):
+    if n==11:
+        return [x-26 for x in _ELEVEN_CENTERS]
     if n==10:
         return [round(348+58.9*j) for j in range(10)]
     return [round(351+73.5*j) for j in range(8)]
@@ -75,7 +80,8 @@ class HandLayout:
         return np.roll(img,-self.dy,axis=0) if self.dy else img
 
     def point(self,j,raised=False):
-        return self.xs[j]+(29 if len(self.xs)==10 else 36),(557 if raised else 588)+self.dy
+        offset={8:36,10:29,11:26}.get(len(self.xs),36)
+        return self.xs[j]+offset,(557 if raised else 588)+self.dy
 
     def matches(self,other):
         return (len(self.xs)==len(other.xs) and abs(self.dy-other.dy)<=2
@@ -91,21 +97,28 @@ _LOCATORS=tuple(dict(reversed(RANK_TEMPLATES)).values())
 def hand_layout(g,n=None):
     n=n or hand_size(g) or 8
     if g.shape!=(720,1280):return HandLayout(tuple(positions(n)))
-    return _rank_layout(n,g[529:574,320:952].tobytes())
+    return _rank_layout(n,g[529:574,320:952].tobytes()) or HandLayout(tuple(positions(n)))
 
 
 @lru_cache(maxsize=2)
-def _rank_layout(n,strip):
-    """Keep just two thin table strips to share detection across frame checks."""
-    xs=tuple(positions(n))
-    base=HandLayout(xs)
+def _rank_scores(strip):
+    """The 10 and 11 layouts share the same normalized rank strip."""
     band=np.frombuffer(strip,np.uint8).reshape(45,632)
-    if band.std()<12:return base
+    if band.std()<12:return None
     scores=None
     for template in _LOCATORS:
         found=cv2.matchTemplate(band,template,cv2.TM_CCOEFF_NORMED)
         if scores is None:scores=found
         else:np.maximum(scores,found,out=scores)
+    return scores
+
+
+@lru_cache(maxsize=6)
+def _rank_layout(n,strip):
+    """A fit with zero offset is positive evidence. None means no fit."""
+    scores=_rank_scores(strip)
+    if scores is None:return None
+    xs=tuple(positions(n))
     # At 720p the normal 22 x 21 rank starts near (left+2,541).
     anchors=[]
     for j,x in enumerate(xs):
@@ -113,16 +126,43 @@ def _rank_layout(n,strip):
         _,q,_,(dx,dy)=cv2.minMaxLoc(scores[:,cx-20:cx+21])
         if q>=.78:anchors.append((j,dx-20,dy-12))
     # Up to five cards may be raised. Never fit an arbitrary row of objects.
-    if len(anchors)<max(3,n-5):return base
+    if len(anchors)<max(3,n-5):return None
     js,dx,dy=np.asarray(anchors).T
-    if max(abs(dx))<=3 and max(abs(dy))<=3:return base
-    if np.ptp(dy)>4:return base
     y=int(round(np.median(dy)))
-    centered=js-js.mean()
-    slope=float(centered@dx/(centered@centered))
-    offsets=dx.mean()+(np.arange(n)-js.mean())*slope
+    # Drop vertically animating cards passing through the lower rank strip
+    # before checking deviation, so one rising card cannot snap the row to base.
+    keep=np.abs(dy-y)<=2
+    if int(keep.sum())<max(3,n-5):return None
+    js,dx,dy=js[keep],dx[keep],dy[keep]
+    # Hover tilts one printed corner up and sideways before the card grows.
+    # Do not project this motion onto raised cards. Require a full quorum
+    # of other corners on the same baseline, within one pixel of a common
+    # offset. A real change of pitch or the whole row must remain visible.
+    level=dy==y
+    if (len(js)>max(3,n-5) and int(level.sum())==len(js)-1
+            and dy[~level][0]<y and np.ptp(dx[level])<=1
+            and 2<abs(dx[~level][0]-np.median(dx[level]))<=4):
+        js,dx,dy=js[level],dx[level],dy[level]
+    # Snap only an exact zero offset. A +/-2 px snap disagrees with
+    # HandLayout.matches (2 px tolerance): a 1 px move from 2 to 3 px would
+    # otherwise change the reported layout by 3 px and look like a new hand.
+    if max(abs(dx))==0 and max(abs(dy))==0:return HandLayout(xs)
+    if np.ptp(dy)>4:return None
+    # Four lifted cards can leave all samples on one side. On hover the
+    # fifth rank may move by +2 while the last rank rounds to -1. Projecting
+    # that slope through the hidden half would invent a 5 px layout shift.
+    # Keep the signed median for a uniform real shift. Use the nominal row
+    # only if every remaining rank independently agrees with it within 2 px.
+    clustered=int(js.max()-js.min())<=n//2
+    if clustered and (np.ptp(dx)<=2 or max(abs(dx))<=2):
+        slope=0.
+        offsets=np.full(n,float(np.median(dx)) if np.ptp(dx)<=2 else 0.)
+    else:
+        centered=js-js.mean()
+        slope=float(centered@dx/(centered@centered))
+        offsets=dx.mean()+(np.arange(n)-js.mean())*slope
     if (abs(slope)>3 or max(abs(offsets))>21 or max(abs(offsets[js]-dx))>2.5):
-        return base
+        return None
     return HandLayout(tuple(int(round(x+d)) for x,d in zip(xs,offsets)),y)
 
 
@@ -139,18 +179,36 @@ def lifted(g,n=None,verify=None,*,layout=None):
         return face.mean()>185 and face.std()<8 and np.mean(rank<100)>.035
     layout=layout or hand_layout(g,n)
     g=layout.align(g)
+    eleven=len(layout.xs)==11
+    # A raised card also exposes a dark gap at its old lower edge. Use it as
+    # an independent candidate probe for eleven-card slots; the raised rank
+    # or enlarged face proof below is still required, so brightness or a dark
+    # patch alone can never select a card.
+    def foot_gap(x):
+        return float(np.median(g[636:642,x+21:x+37]))<140
     # Bright scenery and a bright card face can both fool the probe in the
     # eight-card layout too (the reported failure was slot 4, a moon card).
     # Require the raised rank (or its enlarged face) for every table hand.
     # The stamp tray still passes verify=False; its raised layout differs.
     if verify is None:verify=True
-    found=[i for i,x in enumerate(layout.xs) if raised(x)]
+    found=[i for i,x in enumerate(layout.xs)
+           if raised(x) or (eleven and foot_gap(x))]
     if verify and found:
         # In the tighter 10-card layout the plain brightness probe at slot 8
         # can overlap bright scenery/selection UI. Eight-card hands have the
         # same risk when a bright card face or scenery fills the top strip.
-        found=[i for i in found if _raised_face_ok(g,layout.xs[i])
-               and (len(layout.xs)!=8 or not _rank_still_down(g,layout.xs[i]))]
+        def confirmed(x):
+            if not _raised_face_ok(g,x):return False
+            if len(layout.xs)!=8 or not _rank_still_down(g,x):return True
+            # A fragment of a neighbour can resemble a down J. Require the
+            # gap under this card *and* both enlarged rank corners to agree.
+            if not foot_gap(x):return False
+            face=enlarged_face(g,x,True)
+            top=read_rank(face[:30,:29])
+            bottom=read_rank(face[-30:,-29:][::-1,::-1])
+            return (top[0]==bottom[0] and top[1]>=.82 and top[2]>=.025
+                    and bottom[1]>=.90 and bottom[2]>=.08)
+        found=[i for i in found if confirmed(layout.xs[i])]
     return tuple(found)
 
 
@@ -169,16 +227,66 @@ def read_rank(patch):
     return _rank_pixels(patch.shape,patch.tobytes())
 
 
-@lru_cache(maxsize=24)
-def _rank_pixels(shape,pixels):
+@lru_cache(maxsize=48)
+def _rank_pixels(shape,pixels,offset=0):
     # The entry and post-hover checks often see identical printed digits.
     # Match exact grayscale pixels only. Suits and lifts are always read anew.
     patch=np.frombuffer(pixels,np.uint8).reshape(shape)
     scores={}
     for name,t in RANK_TEMPLATES:
-        scores[name]=max(scores.get(name,0.),corr(patch,t))
+        scores[name]=max(scores.get(name,0.),corr(patch[:,offset:],t[:,offset:]))
     (k,p),(_,q)=sorted(scores.items(),key=lambda kv:-kv[1])[:2]
     return k,p,p-q
+
+
+def _corner_proof(face,top,*,covered=(False,False)):
+    """Check exposed strokes of adjacent lifted cards in the eight-card layout.
+
+    Both printed ranks are upright after rotating the lower corner. On either
+    corner the neighbouring card can cover the same (left) half. An unreadable
+    half alone provides no evidence. Return False for a contradiction so even
+    a cached hand cannot authorise the press.
+    """
+    g=cv2.cvtColor(face,cv2.COLOR_BGR2GRAY)
+    a,b=g[:30,:29],g[-30:,-29:][::-1,::-1]
+    bottom=read_rank(b)
+    full=[v for v in (top,bottom) if v[1]>=.76 and v[2]>=.05]
+    if len(full)==2 and top[0]!=bottom[0]:
+        # A neighbour can hide the left side of a 10 or a 9. Its surviving
+        # strokes can then match a whole 9 or J. Both exposed corners must
+        # identify the clear rank and the obscured strip must be free of ink.
+        weak=1 if bottom[1]<top[1] else 0
+        clear,obscured=full[1-weak],full[weak]
+        if not covered[weak]:return False
+        pair=clear[0],obscured[0]
+        if pair==('T','9'):
+            if clear[1]<.90 or clear[2]<.15 or obscured[1]>.80 or obscured[2]>=.08:return False
+            cut,threshold,lead=8,.90,.05
+        elif pair==('9','J'):
+            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.87 or obscured[2]>=.09:return False
+            cut,threshold,lead=12,.95,.08
+        else:return False
+        for part in (a,b):
+            name,score,margin=_rank_pixels(part.shape,part.tobytes(),cut)
+            if name!=clear[0] or score<threshold or margin<lead:return False
+        # Align the occluded strip to the remaining strokes. With five cards
+        # raised the slot estimate can be a pixel off in either direction.
+        part=(a,b)[weak]
+        _,(x,y)=max(cv2.minMaxLoc(cv2.matchTemplate(
+            part[:,cut:],t[:,cut:],cv2.TM_CCOEFF_NORMED))[1::2]
+            for name,t in RANK_TEMPLATES if name==clear[0])
+        if part[y:y+21,x:x+cut].min()<165:return False
+        return clear
+    if len(full)==2:return top
+    # The glyph bank uses 22-pixel-wide printed corners. Match only the
+    # exposed half, still allowing the normal registration tolerance.
+    halves=[_rank_pixels(part.shape,part.tobytes(),11) for part in (a,b)]
+    reliable=[v for v in halves if v[1]>=.90 and v[2]>=.08]
+    if len({v[0] for v in full+reliable})>1:return False
+    if len(reliable)==2:return min(reliable,key=lambda v:v[1])
+    if top[0]==bottom[0] and top[1]>=.76 and bottom[1]>=.90 and bottom[2]>=.08:
+        return bottom
+    return top
 
 
 def has_quill(patch):
@@ -220,7 +328,12 @@ def read_suit(patch,mark=None):
 
 def hand_size(g):
     if match(g,'hand8',.74):return 8
-    if match(g,'table',.80) or match(g,'table_suit',.90):return 10
+    if match(g,'table',.80) or match(g,'table_suit',.90):
+        if (g.shape==(720,1280)
+                and _rank_layout(11,g[529:574,320:952].tobytes()) is not None
+                and _eleven_edges_ok(g)):
+            return 11
+        return 10
     return 0
 
 
@@ -246,19 +359,22 @@ class HandSpacing:
         return self.state in ('count_conflict','offset_conflict')
 
 
-def _face_edges(g):
+def _face_edges(g,*,overlap=False):
     """Measure paired edges of upright faces independently of the rank detector."""
     # Two disjoint bands through each side of a card. A suit, a rank, or an
     # isolated line in the background must not count as a complete card edge.
     def sides(top,bottom):
         strip=g[top:bottom,300:995].astype(np.int16)
-        delta=np.diff(strip,axis=1)
-        return (((delta>28)&(strip[:,1:]>145)).mean(axis=0)>.70,
-                ((delta< -28)&(strip[:,:-1]>145)).mean(axis=0)>.70)
+        # A seam between overlapping cards is a shallow, two-pixel
+        # depression in white stock. Compare both flanks in both bands.
+        span,cut,ratio=(3,18,.56) if overlap else (1,28,.70)
+        delta=strip[:,span:]-strip[:,:-span]
+        return (((delta>cut)&(strip[:,span:]>145)).mean(axis=0)>ratio,
+                ((delta< -cut)&(strip[:,:-span]>145)).mean(axis=0)>ratio)
     # Both strips stay outside the central suit even at +/-12 px vertical drift.
     upper,lower=sides(549,560),sides(629,638)
     def columns(mask):
-        xs=np.flatnonzero(mask)+301
+        xs=np.flatnonzero(mask)+(302 if overlap else 301)
         return xs[np.diff(xs,prepend=0)>3]
     left,right=(columns(a&b) for a,b in zip(upper,lower))
     if not (5<=len(left)<=14 and 5<=len(right)<=14):return ()
@@ -267,7 +383,7 @@ def _face_edges(g):
         j=right.searchsorted(x)
         if j==len(right):continue
         end=right[j]
-        if not 50<=end-x<=82:continue
+        if not (48 if overlap else 50)<=end-x<=82:continue
         # A bright fence or wallpaper has vertical lines but no pair of card
         # shoulders and bases. Allow the row to move vertically with HUD scale.
         profile=g[517:670,x+4:end-4].mean(axis=1)
@@ -284,16 +400,39 @@ def _face_edges(g):
     return faces
 
 
+def _coherent_edges(faces,overlap=False):
+    if len(faces)<5:return False
+    _,tops,widths=np.asarray(faces).T
+    # In a tight hand the outermost card is exposed at full width.
+    if overlap and 67<=widths[-1]<=80 and max(widths[:-1])<=57:
+        widths=widths[:-1]
+    return np.ptp(tops)<=4 and np.ptp(widths)<=7
+
+
+def _eleven_edges_ok(g):
+    """A complete conflicting row vetoes the rank fit. Never guess from gaps."""
+    faces=_face_edges(g)
+    if not _coherent_edges(faces):return True
+    xs=np.asarray(faces)[:,0]
+    expected=np.asarray(hand_layout(g,11).xs)
+    nearest=np.abs(xs[:,None]-expected[None,:]).argmin(axis=1)
+    if len(set(nearest.tolist()))!=len(nearest):return False
+    residual=xs-expected[nearest]
+    return bool(np.max(abs(residual-np.median(residual)))<=5)
+
+
 def hand_spacing(g,layout=None,raised=None):
     """Veto only a coherent opposing row. Never infer missing card slots."""
     if g.shape!=(720,1280):return HandSpacing('weak')
     if match(g,'rules') or match(g,'board'):return HandSpacing('overlay')
     if not table(g):return HandSpacing('weak')
-    faces=_face_edges(g)
-    if len(faces)<5:return HandSpacing('weak')
-    xs,tops,widths=np.asarray(faces).T
-    if np.ptp(tops)>4 or np.ptp(widths)>7:return HandSpacing('weak')
     layout=layout or hand_layout(g)
+    faces=_face_edges(g)
+    if not _coherent_edges(faces):
+        if len(layout.xs)!=11:return HandSpacing('weak')
+        faces=_face_edges(g,overlap=True)
+        if not _coherent_edges(faces,True):return HandSpacing('weak')
+    xs=np.asarray(faces)[:,0]
     if raised is None:raised=lifted(g,layout=layout)
     if raised:
         # A lifted card can expose a new seam or obscure both adjacent edges.
@@ -304,12 +443,13 @@ def hand_spacing(g,layout=None,raised=None):
         if len(indices)!=len(xs):return HandSpacing('raised')
     else:
         n=len(xs)
-        if n not in (8,10):return HandSpacing('weak')
+        if n not in (8,10,11):return HandSpacing('weak')
         indices=list(range(n))
     base=np.asarray(positions(n))[indices]
     pitch=np.diff(xs)/np.diff(indices)
+    expected_pitch={8:73.5,10:58.9,11:53.4}.get(n,73.5)
     if (np.max(abs(xs-base))>25 or np.ptp(pitch)>4 or
-            np.max(abs(pitch-(58.9 if n==10 else 73.5)))>4):
+            np.max(abs(pitch-expected_pitch))>4):
         return HandSpacing('weak')
     if len(layout.xs)!=n:return HandSpacing('count_conflict',n)
     offsets=xs-np.asarray(layout.xs)[indices]
@@ -370,9 +510,9 @@ def _raised_pixels(shape,pixels):
     area=np.frombuffer(pixels,np.uint8).reshape(shape)
     scores={}
     for name,templates in RAISED_RANKS:
-        scores[name]=max(float(cv2.matchTemplate(area,t,cv2.TM_CCOEFF_NORMED).max())
-                         for t in templates
-                         if area.shape[0]>=t.shape[0] and area.shape[1]>=t.shape[1])
+        best=max(corr(area,t) for t in templates
+                 if area.shape[0]>=t.shape[0] and area.shape[1]>=t.shape[1])
+        scores[name]=max(scores.get(name,0.),best)
     (k,p),(_,q)=sorted(scores.items(),key=lambda kv:-kv[1])[:2]
     return k,p,p-q
 
@@ -398,8 +538,8 @@ def _read_faces(img,g,raised,n=None,known=None,*,layout=None,skip_raised=False):
         if skip_raised and j in raised:
             cards.append(f'?{j}')
             continue
-        if j in raised and n==10:
-            # On a 10-card hand a lifted card is wider and shifts up/left.
+        if j in raised and n in (10,11):
+            # On a compact 10/11-card hand a lifted card is wider and shifts up/left.
             # Search its rank in a small band; the suit colour is still read
             # from the same left-hand face column.
             rank,strength,margin=_raised_rank(g,x)
@@ -411,6 +551,11 @@ def _read_faces(img,g,raised,n=None,known=None,*,layout=None,skip_raised=False):
             face=enlarged_face(img,x,j in raised)
             rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
             suit=face_suit(face)
+            if n==8 and j in raised and (j-1 in raised or j+1 in raised):
+                proof=_corner_proof(face,(rank,strength,margin),
+                                    covered=(j-1 in raised,j+1 in raised))
+                if proof is False:return ()
+                rank,strength,margin=proof
             # A pressed card can briefly grow past the normal raised size.
             # Check its extended top and left edges before using the larger crop.
             if (j in raised and (strength<.76 or margin<.05 or not suit)
@@ -488,7 +633,8 @@ def quill_marks(g,cards):
     return marks
 
 
-SLOT_KEYS=('crown','blood','chain','even','saving','wind','partners','pair_mult','run_mult','heir','two_pair_mult')
+SLOT_KEYS=('crown','blood','chain','even','saving','wind','partners','pair_mult','run_mult','heir','two_pair_mult',
+           'gold_moon','flush_mult','encore','straight_x3','coronation','elite')
 
 
 def informants(g):
@@ -566,24 +712,44 @@ def store_offers(v,img):
     gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
     offers=[]
     for x,y in ((400,206),(760,206),(400,354),(760,354)):
-        name=next((t for t,u,w in tokens if x<u<x+80 and abs(w-y)<11),'')
-        def read_button(words):
-            label=''.join(t for t,u,w in sorted(words,key=lambda row:row[1])
-                          if x+134<u<x+209 and abs(w-y-112)<10)
-            return re.fullmatch(r'值?(1[0-8]|[1-9])[|丨]?购买',label.replace(' ',''))
-        m=read_button(tokens)
-        if name and not m and any(t=='购买' and x+169<u<x+209 and abs(w-y-112)<10 for t,u,w in tokens):
+        def title(words):
+            # Never promote a description or a second title during a fade.
+            hits={t.strip() for t,u,w in words if x<u<x+80 and abs(w-y)<11}
+            return next(iter(hits)) if len(hits)==1 else ''
+        name=title(tokens)
+        if not name:continue
+        def button(words):
+            parts=[t for t,u,w in sorted(words,key=lambda row:row[1])
+                   if x+134<u<x+209 and abs(w-y-112)<10]
+            if sum(any(c.isdecimal() for c in t) for t in parts)>1:return 'conflict'
+            return ''.join(parts).replace(' ','')
+        label=button(tokens)
+        price=r'值?(1[0-8]|[1-9])[|丨]?购买'
+        m=re.fullmatch(price,label)
+        # An unread number can be re-read. An explicit invalid amount,
+        # conflicting prices or a different action cannot be overruled.
+        if not m and label not in ('','购买','值购买'):continue
+        if not m and label=='购买':
             cut=gray[y+102:y+122,x+149:x+167]
             prices=[k for k in (2,3,4,5) if corr(cut,BANK['shop_'+str(k)])>.93]
             if len(prices)==1:
                 offers.append((name,prices[0],x+185,y+112))
                 continue
-        if name and not m:
+        if not m:
             if alternate is None:alternate=v.words(img,286,180,993,487,.76,2.6)
-            if any(t==name and x<u<x+80 and abs(w-y)<11 for t,u,w in alternate):
-                m=read_button(alternate)
-        if name and m:offers.append((name,int(m[1]),x+185,y+112))
+            if title(alternate)==name:
+                m=re.fullmatch(price,button(alternate))
+        if m:offers.append((name,int(m[1]),x+185,y+112))
     return offers
+
+
+def shop_cunning(img,x,y):
+    # Only the full 狡猾 +10 line on this offer. The small hourglass is
+    # 宿命 and also appears on otherwise ordinary informants.
+    if (x,y) not in ((585,318),(945,318),(585,466),(945,466)):return False
+    if not isinstance(img,np.ndarray) or img.shape!=(720,1280,3) or img.dtype!=np.uint8:return False
+    region=cv2.cvtColor(img[y-69:y-13,x-189:x-92],cv2.COLOR_BGR2GRAY)
+    return corr(region,BANK['shop_cunning'])>.88
 
 
 def shop_funds(v,img):

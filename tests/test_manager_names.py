@@ -18,9 +18,9 @@ from task_plan import Journal, TASKS, command, task_key
 
 ENTRIES = [
     ('src.daily', 'Daily', 'daily', '每日任务', 'Daily Tasks', '每日任務'),
-    ('src.coffee', 'Coffee', 'coffee', '咖啡工坊', 'Coffee Workshop', '咖啡工坊'),
-    ('src.hotel', 'Hotel', 'hotel', '希尔伯特旅馆', 'Hilbert Hotel', '希爾伯特旅館'),
-    ('src.vine', 'Vine', 'vine', '红藤秘弈', 'Crimson Vine', '紅藤秘弈'),
+    ('src.coffee', 'Coffee', 'coffee', '咖啡工坊', 'Coffeehouse', '咖啡工坊'),
+    ('src.hotel', 'Hotel', 'hotel', '希尔伯特旅馆', "Hilbert's Hotel", '希爾伯特旅館'),
+    ('src.vine', 'Vine', 'vine', '红藤秘弈', 'Scarlet Gambit', '紅藤秘弈'),
     ('src.automation_ui', 'Suite', 'queue', '已保存的任务队列', 'Saved Task Queue', '已儲存的任務佇列'),
 ]
 

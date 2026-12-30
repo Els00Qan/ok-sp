@@ -5,11 +5,17 @@ import json
 import re
 
 from config_store import atomic_write_text
-from queue_ledger import Accounts
+from queue_ledger import Accounts, BY_BALANCE
 from queue_cycles import Cycles, settings
 
 TASKS={'daily':'每日任务','coffee':'咖啡工坊','hotel':'希尔伯特旅馆','vine':'红藤秘弈'}
 MODES=('不启用','每天','每周','仅一次')
+
+
+def _valid_daily_budget(value):
+    # Only the assistant's opt-in can supply the balance policy. CLI --budget
+    # still accepts a fixed numeric cap only, including the explicit zero.
+    return value==BY_BALANCE or (type(value)==int and 0<=value<=210 and value%30==0)
 
 
 def due(mode, anchor, now, last, weekdays=()):
@@ -25,7 +31,10 @@ def success(task,text):
     if task=='daily':return text.startswith(('日常结束 ·','已进入大世界 · 任务完成'))
     if task=='hotel':return '已退房并返回大世界' in text
     if task=='coffee':
-        return text=='咖啡工坊 · 保留体力后不足预计消耗，未开局' or bool(re.match(r'已(?:完成|核对) [1-9]\d* 局',text))
+        return (text=='咖啡工坊 · 保留体力后不足预计消耗，未开局'
+                or bool(re.fullmatch(r'日常营业 7 关已全部通关 · 本次首通 [0-7] 关 · 消耗 \d+ 点空闲行程',text))
+                or bool(re.match(r'已(?:完成|核对) [1-9]\d* 局(?:$| · )',text))
+                and not any(s in text for s in ('失败','未完成','已停止','待核对','无法确认')))
     if task=='vine' and re.match(r'空闲行程剩余 [0-4] 点，不足 5 点，已停止 · 已开局 ',text):return True
     return task=='vine' and text.startswith(('已达到开局次数','没有后续已解锁角色','已用完体力预算')) and '失败' not in text
 
@@ -53,6 +62,14 @@ def validate_accounts(entries,*,frozen=False):
             settings(plan['cycles'])
 
 
+def valid_identity(value):
+    """A game client identity is (window handle, pid, process create time)."""
+    return (isinstance(value,(list,tuple)) and len(value)==3
+            and type(value[0]) is int and value[0]>0
+            and type(value[1]) is int and value[1]>0
+            and type(value[2]) in (int,float) and 0<value[2]<float('inf'))
+
+
 class Arguments(argparse.ArgumentParser):
     def error(self,message):
         raise ValueError(message)
@@ -69,7 +86,7 @@ def task_key(value):
 
 
 def command(args):
-    if not any(s.split('=')[0] in ('--task','--budget','--daily','--coffee','-e','--exit','--headless','--check-config','--close-game','--dispatch')
+    if not any(s.split('=')[0] in ('--task','--budget','--daily','--coffee','-e','--exit','--headless','--check-config','--close-game','--dispatch','--resume-no-spend')
                or s.startswith(('--coffee-','-t')) for s in args):
         return
     parser=Arguments(add_help=False,allow_abbrev=False)
@@ -80,6 +97,7 @@ def command(args):
     parser.add_argument('--check-config',action='store_true')
     parser.add_argument('--close-game',action='store_true')
     parser.add_argument('--dispatch',action='store_true')
+    parser.add_argument('--resume-no-spend',action='store_true')
     parser.add_argument('--no-shop',action='store_true')
     parser.add_argument('-r','--resolution')
     for key in ('daily','coffee'):group.add_argument('--'+key,dest='task',action='store_const',const=key)
@@ -110,6 +128,12 @@ def command(args):
     if a.coffee_claim and not a.budget:raise ValueError('领取须指定预算')
     if a.task=='hotel' and (a.budget>240 or a.budget%60):raise ValueError('旅馆预算需为 60 的倍数，最多 240')
     if a.task=='daily' and (a.budget>210 or a.budget%30):raise ValueError('历练预算需为 30 的倍数，最多 210 点')
+    if a.resume_no_spend and a.task!='daily':
+        raise ValueError('--resume-no-spend 仅适用于单次每日任务')
+    if a.resume_no_spend and not a.exit:
+        raise ValueError('--resume-no-spend 需要同时指定 -e 或 --headless')
+    if a.resume_no_spend and a.budget:
+        raise ValueError('--resume-no-spend 不接受非零预算，本次只能不消费续跑')
     return a
 
 
@@ -125,6 +149,7 @@ class Journal:
         self.extra=[]
         self.active=''
         self.managed_free=''
+        self.single_daily=None
         self.no_shop=False
         self.paid=False
         self.blocked=False
@@ -158,6 +183,16 @@ class Journal:
             # Older journals have no proof that a manager owns the dispatch.
             self.managed_free=raw.get('managed_free','')
             if self.managed_free not in ('',*TASKS):raise ValueError
+            sd=raw.get('single_daily')
+            if sd is not None:
+                if (not isinstance(sd,dict) or set(sd)!={'task','identity','budget'}
+                        or sd['task']!='daily' or not _valid_daily_budget(sd['budget'])):
+                    raise ValueError
+                identity=sd['identity']
+                if identity is not None:
+                    if not valid_identity(identity):raise ValueError
+                    identity=list(identity)
+                self.single_daily=dict(task='daily',identity=identity,budget=sd['budget'])
             # Older queues lost the original command line. While one is still
             # pending, don't assume its caller allowed spending secret clues.
             self.no_shop=raw.get('no_shop',bool(pending) and raw.get('rotation') is None)
@@ -209,6 +244,7 @@ class Journal:
         data['skip_vine_loss']=self.skip_vine_loss
         data['timed_options']=self.timed_options
         if self.managed_free:data['managed_free']=self.managed_free
+        if self.single_daily:data['single_daily']=self.single_daily
         if self.pending:data['no_shop']=self.no_shop
         if self.weekdays:data['weekdays']=self.weekdays
         if self.timed_rotation is not None:data['timed_rotation']=self.timed_rotation
@@ -229,6 +265,7 @@ class Journal:
         if self.active or self.pending or self.accounts.pending:raise ValueError('已有未完成的队列')
         validate_accounts(entries,frozen=True)
         self.managed_free=''
+        self.single_daily=None
         self.no_shop=False
         self.rotation=dict(entries=list(entries),total=len(entries),options=self.cycles.options,first=True)
         self.exit_from=''
@@ -262,7 +299,7 @@ class Journal:
         """A stopped free dispatch whose journal proves its origin and limits."""
         key=self.managed_free
         if (key not in TASKS or self.blocked or self.accounts.pending or self.accounts.current
-                or self.accounts.vine_loss_pending
+                or self.accounts.vine_loss_pending or self.accounts.coffee_review
                 or self.pending!=[key] or self.active not in ('',key)
                 or self.rotation or self.exit_from or self.extra or self.cycles.used or self.has_spending
                 or self.cycles.index!=1 or self.cycles.count!=1):
@@ -276,11 +313,57 @@ class Journal:
         return bool(request and request.exit and request.budget==0 and request.task in TASKS
                     and request.task==self.resumable_managed_task)
 
-    def begin(self,single=None,*,managed_free=False,no_shop=False):
+    def daily_no_spend_problem(self):
+        """Why an explicit single-daily CLI no-spend resume cannot be guaranteed."""
+        if self.blocked:return '队列记录损坏或无法访问，不能续跑'
+        if not (self.pending or self.active):return '没有未完成的单次每日队列可续跑'
+        if self.rotation or self.timed_rotation:
+            return '当前队列或计划包含账号轮换，不能确认单次每日原队列'
+        if self.pending!=['daily'] or self.active not in ('','daily'):
+            return '队列中还有每日以外的任务或状态不一致，不能单次每日续跑'
+        if self.extra:return '队列包含本轮插入的其他任务，不能单次每日续跑'
+        if self.exit_from:return '队列正处于任务交接状态，不能单次每日续跑'
+        if self.cycles.index!=1 or self.cycles.count!=1 or self.cycles.used:
+            return '队列不是单次执行或已有前几轮消费，不能单次每日续跑'
+        if self.accounts.pending:return '存在未决扣费待核对，请先核对账单后再续跑'
+        if self.accounts.vine_loss_pending:
+            return '存在红藤失败奖励待核对，不能单次每日续跑'
+        rows=self.accounts.rows
+        if rows and (set(rows)!={'daily'} or self.active!='daily'):
+            return '账本与当前每日队列不匹配，不能续跑'
+        marker=self.single_daily
+        if not marker:
+            return '原队列缺少单次每日 CLI 与原游戏身份记录，无法核验同一原队列和原身份；请在「计划任务 → 运行与恢复」核对后手动继续'
+        if not marker.get('identity'):
+            return '原队列尚未记录原游戏身份，无法核验同一原身份；请在界面核对后继续'
+        row=rows.get('daily')
+        if row is not None:
+            expected={key:value for key,value in row['caps'].items() if value}
+            wanted={'energy':marker['budget']} if marker['budget'] else {}
+            if expected!=wanted:
+                return '账本授权的预算与原单次每日 CLI 不一致，不能续跑'
+        return ''
+
+    def record_daily_identity(self,identity):
+        if self.blocked:raise OSError('队列记录损坏或无法访问，请核对 queue.json')
+        if not self.single_daily:return False
+        if not valid_identity(identity):raise ValueError('游戏身份无效')
+        current=self.single_daily.get('identity')
+        if current is not None:
+            if tuple(current)!=tuple(identity):raise ValueError('游戏身份与原队列不一致')
+            return False
+        self.single_daily=dict(self.single_daily,identity=list(identity))
+        self.save()
+        return True
+
+    def begin(self,single=None,*,managed_free=False,no_shop=False,daily_budget=None):
         if self.active or self.pending or self.accounts.pending:raise ValueError('已有未完成的队列')
+        if daily_budget is not None and not _valid_daily_budget(daily_budget):
+            raise ValueError('单次每日预算无效')
         self.accounts.reset()
         self.cycles.begin(bool(single))
         self.managed_free=single if single and managed_free else ''
+        self.single_daily=dict(task='daily',identity=None,budget=daily_budget) if single=='daily' and daily_budget is not None else None
         self.no_shop=no_shop
         self.exit_from=''
         self.extra=[]
@@ -295,6 +378,7 @@ class Journal:
             raise ValueError('每项任务一轮只能执行一次')
         self.extra.append(key)
         self.managed_free=''
+        self.single_daily=None
         self.pending.insert(int(bool(self.active)),key)
         self.save()
 
@@ -314,6 +398,7 @@ class Journal:
         self.accounts.current=None
         self.pending.pop(0)
         self.managed_free=''
+        self.single_daily=None
         if not self.pending:self.extra=[]
         self.cycles.advance(self,skipped)
         if self.rotation and not self.pending:

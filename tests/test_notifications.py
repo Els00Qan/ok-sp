@@ -32,6 +32,7 @@ class Classify(TestCase):
             '咖啡营业失败，已保留结算页，未领取奖励',
             '已结束 1 局，其中营业失败 1 局 · 未领取奖励，消耗 0 点空闲行程',
             '等待进入游戏超时 · 已停止',
+            '日常结束 · 共领奖 3 次 · 游戏仍有窗口，未强制关闭，已保留助手',
             '游戏权限较高，请用管理员快捷方式重开助手',
             '未确认「跳过并退出」，保留当前奖励，未开局',
             '请先打开游戏，或勾选启动游戏',
@@ -178,6 +179,20 @@ class Storage(TestCase):
         self.assertEqual(len(n.records),1)
         self.assertEqual(n.records[0]['title'],'账号：***')
         self.assertEqual(n.records[0]['count'],2)
+
+    def test_invalid_dates_and_clock_rollback_do_not_suppress_new_alerts(self):
+        stamps=(10**500,-1,float('nan'),float('inf'),5000.)
+        path=self.folder/FILE
+        path.write_text(json.dumps({'records':[
+            dict(kind='failure',title='每日任务',text='超时',stamp=value)
+            for value in stamps]}),encoding='utf8')
+        with patch('notifications.time.time',return_value=2000.):
+            n=Notifications(None,self.folder)
+            self.assertTrue(all(r['stamp']==0 for r in n.records))
+            self.assertTrue(n.publish('failure','每日任务','超时'))
+        with patch('notifications.time.time',return_value=1000.):
+            self.assertTrue(n.publish('failure','每日任务','超时'))
+            self.assertFalse(n.publish('failure','每日任务','超时'))
 
     def test_write_failure_keeps_previous_state(self):
         n=Notifications(None,self.folder)

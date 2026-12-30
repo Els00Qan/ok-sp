@@ -2,6 +2,7 @@
 import ctypes
 import logging
 import os
+import time
 import uuid
 
 HRESULT=ctypes.c_int32
@@ -13,6 +14,18 @@ DEVICE_STATE_ACTIVE=1
 eRender=0
 COINIT_APARTMENTTHREADED=0x2
 RPC_E_CHANGED_MODE=ctypes.c_int32(0x80010106).value
+MUTE_CHECK_SECONDS=2.
+NO_OUTPUT_RETRY_SECONDS=60.
+DEFAULT_BACKGROUND_MUTE=True
+
+
+def background_mute_setting(settings):
+    """Only a missing preference gets the default. Never coerce a string to True."""
+    return isinstance(settings,dict) and settings.get('background_mute',DEFAULT_BACKGROUND_MUTE) is True
+
+
+class _NoOutput(OSError):
+    """Windows reports no active render endpoints."""
 
 
 class GUID(ctypes.Structure):
@@ -192,7 +205,9 @@ class _CoreAudio:
         try:
             enumerator=self._create_enumerator()
             collection=self._endpoints(enumerator)
-            for i in range(self._count(collection)):
+            count=self._count(collection)
+            if not count:raise _NoOutput()
+            for i in range(count):
                 device=manager=sessions=None
                 try:
                     device=self._item(collection,i)
@@ -235,8 +250,8 @@ class GameMute:
         self._closed=False
         self._managed={}
         self._already=set()
-        self._cancelled=set()
         self._retry={}
+        self._next_check=0.
 
     def _release_session(self,session):
         try:session.release()
@@ -255,7 +270,6 @@ class GameMute:
                 logging.debug('恢复音频会话失败，稍后重试',exc_info=True)
             finally:self._release_session(session)
         self._already.clear()
-        self._cancelled.clear()
 
     def _retry_restore(self,active_pid=0):
         for pid in {key[0] for key in self._retry if key[0]!=active_pid}:
@@ -280,34 +294,30 @@ class GameMute:
             try:
                 if getattr(session,'pid',None)!=pid:continue
                 key=(pid,getattr(session,'key',''))
-                if not key[1] or key in self._cancelled or key in self._already:continue
-                if key in self._retry:
-                    if session.muted:
-                        self._managed[key]=session
-                        keep=True
-                    else:self._cancelled.add(key)
-                    del self._retry[key]
-                    continue
-                if key in self._managed:
-                    if not session.muted:
-                        old=self._managed.pop(key)
-                        self._release_session(old)
-                        self._cancelled.add(key)
-                    else:
-                        old=self._managed[key]
-                        self._managed[key]=session
-                        keep=True
-                        self._release_session(old)
-                    continue
-                if session.muted:
+                if not key[1]:continue
+                muted=session.muted
+                if muted and key not in self._managed and key not in self._retry:
                     self._already.add(key)
-                else:
-                    session.set_mute(True)
-                    self._managed[key]=session
-                    keep=True
+                # Like OK-NTE, keep enforcing background mute if a driver or
+                # the game clears it. Never unmute an originally muted stream.
+                if not muted:session.set_mute(True)
+                if key in self._already:continue
+                self._retry.pop(key,None)
+                old=self._managed.get(key)
+                self._managed[key]=session
+                keep=True
+                if old is not None:self._release_session(old)
             except Exception:logging.debug('静音音频会话失败',exc_info=True)
             finally:
                 if not keep:self._release_session(session)
+
+    def update(self,pid,mute,*,interval=MUTE_CHECK_SECONDS):
+        """React to focus/target changes immediately and periodically recheck audio."""
+        if self._closed:return
+        now=time.monotonic()
+        if mute and type(pid) is int and self._active and pid==self._pid and now<self._next_check:return
+        self._next_check=now+interval
+        self.tick(pid,mute)
 
     def tick(self,pid,mute):
         if self._closed:return
@@ -327,6 +337,9 @@ class GameMute:
             self._active=True
         try:
             sessions=self._backend.sessions(pid)
+        except _NoOutput:
+            self._next_check=time.monotonic()+NO_OUTPUT_RETRY_SECONDS
+            return
         except Exception:
             logging.debug('枚举音频会话失败',exc_info=True)
             return

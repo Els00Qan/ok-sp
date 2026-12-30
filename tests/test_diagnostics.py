@@ -34,6 +34,29 @@ class DiagnosticArchive(unittest.TestCase):
                                  state=self.state,health=self.health,replay=self.replay,
                                  version='0.2.5')
 
+    def test_notification_destinations_do_not_leak_into_exports(self):
+        from notifications import redact as notification_text
+        urls = ('https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=opaque-test-hook',
+                'https://discord.com/api/webhooks/123/opaque-test-discord',
+                'https://api.telegram.org/bot123:opaque-test-telegram/sendMessage',
+                'Authorization: Bearer opaque-test-onebot',
+                'https://ntfy.invalid/test?access_token=opaque-test-ntfy')
+        private = self.logs/'automation'/'push-onebot.dat'
+        private.parent.mkdir()
+        private.write_bytes(b'opaque-test-file')
+        self.cfg.update({'OneBot Access Token': 'opaque-test-token',
+                         'QQ Desktop Nickname': 'opaque-test-name',
+                         'Bark Device Key': 'opaque-test-key'})
+        for text in urls:
+            self.assertNotIn('opaque-test-',notification_text(text))
+            self.events.append(text)
+            self.replay.append({'kind':'state','label':text})
+        (self.logs/'assistant.log').write_text('\n'.join(urls),encoding='utf8')
+        with zipfile.ZipFile(self.build()) as archive:
+            for name in archive.namelist():
+                self.assertNotIn('push-onebot.dat',name)
+                self.assertNotIn(b'opaque-test-',archive.read(name),name)
+
     def test_archive_has_log_state_health_and_redacted_config(self):
         path=self.build()
         self.assertEqual(path,self.dest)

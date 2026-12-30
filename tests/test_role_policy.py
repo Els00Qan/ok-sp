@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from role_policy import (DEFAULT_AXIS, Policies, clean_axis_name, parse_plan)
+from role_policy import (DEFAULT_AXIS, Policies, clean_axis_name, parse_plan, validated_import)
 
 
 class AxisNameTests(unittest.TestCase):
@@ -25,6 +25,62 @@ class PoliciesTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_repeated_axis_fields_are_rejected_on_preview_and_direct_reload(self):
+        from axis_import import preview_axis
+        p = Policies(self.folder)
+        self.assertIsNone(p.create('QA'))
+        for original in (
+            b'{"version":9,"version":3,"roles":{"1502":{"script":"E,Q"}}}',
+            b'{"roles":{"1502":{"script":"E","script":"Q"}}}',
+        ):
+            p.path.write_bytes(original)
+            with self.assertRaises(ValueError):
+                preview_axis(original.decode())
+            self.assertFalse(p.load('QA'))
+            self.assertIn('重复字段', p.issue)
+            for view in (p, Policies(self.folder)):
+                self.assertIn('重复字段', view.issue)
+                self.assertFalse(view.plan()['policies']['1502']['script'])
+                self.assertFalse(view.save())
+                self.assertIn('重复字段', view.select('QA'))
+                self.assertEqual(view.path.read_bytes(), original)
+        p.path.write_bytes(b'{"version":3,"roles":{"1502":{"script":"E"}}}')
+        self.assertTrue(p.load('QA'))
+        self.assertEqual(p.plan()['policies']['1502']['script'], 'E')
+
+    def test_unsupported_versions_are_neither_executed_nor_downgraded(self):
+        p = Policies(self.folder)
+        self.assertIsNone(p.create('QA'))
+        for version in (9, -1, True, None, '3', 3.0):
+            with self.subTest(version=version):
+                raw = dict(version=version, roles={'1502': {'script': 'E,Q'}}, extra='keep')
+                original = json.dumps(raw).encode()
+                p.path.write_bytes(original)
+                with self.assertRaises(ValueError):
+                    validated_import(raw)
+                self.assertFalse(p.load('QA'))
+                self.assertIn('版本不受支持',p.issue)
+                self.assertFalse(p.plan()['policies']['1502']['script'])
+                p.set_script('1502', 'attack(1)')
+                self.assertFalse(p.save())
+                self.assertTrue(p.rename('QA', 'changed'))
+                self.assertTrue(p.duplicate('copy'))
+                self.assertEqual(p.path.read_bytes(), original)
+        p.path.write_text(json.dumps({'roles': {'1502': {'script': 'E'}}}), 'utf8')
+        self.assertTrue(p.load('QA'))
+        self.assertEqual(p.plan()['policies']['1502']['script'], 'E')
+        self.assertTrue(p.save())
+        self.assertEqual(json.loads(p.path.read_text('utf8'))['version'], 3)
+
+    def test_external_future_format_edit_survives_saving_a_dirty_draft(self):
+        p = Policies(self.folder)
+        self.assertIsNone(p.create('QA'))
+        p.set_script('1502', 'E')
+        raw = b'{"version":9,"roles":{},"custom":{"id":42}}'
+        p.path.write_bytes(raw)
+        self.assertFalse(p.save())
+        self.assertEqual(p.path.read_bytes(), raw)
 
     def _legacy(self, script='attack(2)'):
         (self.folder / 'role_policy.json').write_text(

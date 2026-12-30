@@ -15,7 +15,7 @@ jobs:
     if: ${{ github.repository_owner == 'Els00Qan' }}
 
     steps:
-      - uses: MirrorChyan/release-note-action@v1
+      - uses: MirrorChyan/release-note-action@5bf59f3b46948f2cfd10d55996110834c33cdee0 # v1
         with:
           mirrorchyan_rid: ok-sp
           version_name: ${{ inputs.tag }}

@@ -1,8 +1,21 @@
 """Coordinate launch and window sizing without starting a queue prematurely."""
+from key_catalog import hotkey_name
 import logging
 
 import screen
 from game_window import WindowGuard
+
+
+def running_only(panel):
+    """Read the session preference on the UI thread, before constructing a job."""
+    option=getattr(panel,'running_game_only',None)
+    return option is not None and option.isChecked() is True
+
+
+def missing_client(panel):
+    # A client with no window yet is still a valid candidate. Entry must
+    # verify its identity, ownership, channel and readiness before any input.
+    return running_only(panel) and not (screen.locate() or screen.game_pids())
 
 
 def _owns_window(panel):
@@ -36,14 +49,22 @@ def check_window(panel,h):
 
 
 def defer(p,callback=None,*,cli=None):
-    """True if a cold start owns this request. Never navigate a warm client."""
+    """True if the request was stopped or deferred. Never navigate a warm client."""
     if getattr(p,'_game_boot',None):return True
     if (not getattr(p,'window_guard',None) or p.child_mode or p.executor or
             p.suite.running or p.suite.busy() or p.config_warning):return False
     only=callback is None
+    existing=running_only(p)
+    if only and existing:return False
+    if missing_client(p):
+        from entry import RUNNING_REQUIRED
+        if cli is not None:p.suite.command_result=RUNNING_REQUIRED
+        p.set_status(RUNNING_REQUIRED)
+        p.note(RUNNING_REQUIRED)
+        return True
     if not (p.launch_on_open if only else p.auto_start_game).isChecked():return False
     if screen.locate():return False
-    if not p.launcher_setup_done or not (p.launcher_path or p.launcher_candidate or screen.game_pids()):
+    if not existing and (not p.launcher_setup_done or not (p.launcher_path or p.launcher_candidate or screen.game_pids())):
         if not only:p.note('自动启动需要先在「设置 → 游戏启动器」确认官方启动器位置')
         return False
     from child_game import _GameEntry
@@ -72,8 +93,9 @@ def defer(p,callback=None,*,cli=None):
     p._game_boot=job
     p.entering=True
     for item in disabled:item.setEnabled(False)
-    p.set_status('正在启动白银之城，F8 停止')
-    p.note('正在启动白银之城，F8 停止')
+    status='正在等待已有游戏窗口' if existing else f'正在启动白银之城，{hotkey_name()} 停止'
+    p.set_status(status)
+    p.note(status)
     p.refresh_power()
     try:job.start(p.launcher_path or p.launcher_candidate,None)
     except Exception:

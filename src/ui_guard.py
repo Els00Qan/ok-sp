@@ -139,7 +139,7 @@ _STEPS={
     'combat':set('guard dodge hold skill_e skill_q charge switch tap left right setup_menu setup_click '
                  'setup_scroll_up setup_scroll_down setup_settings_next setup_settings_prev'.split()),
     'daily':{'bill','multiplier','claim'},
-    'coffee':{'bill','multiplier','claim','score','replay','skip_exit','skip_pending'},
+    'coffee':{'bill','multiplier','claim','score','replay','skip_exit','skip_pending','quick_exit','quick_confirm'},
     'vine':set('select unselect play discard open_rules close_rules menu world game_menu '
                 'city affairs map near enter_table hero start round_prompt shop_refresh shop_purchase '
                 'shop_next result retry skip claim multiplier'.split()),
@@ -164,7 +164,7 @@ _REASONS=set('door_aligned marker_alignment search threshold retreat table obsta
              'counter_increased counter_unchanged dialog_verified dialog_visible '
              'prompt_retry prompt_cleared prompt_persistent prompt_changed prompt_rearmed '
              'hold_retry hold_resume scene_still hold_uncertain player_change '
-             'skill_ready target_selected icon_dim resource_drop character_changed slot_verified '
+             'skill_ready target_selected icon_dim resource_drop stance_ready cooldown character_changed slot_verified '
              'rotation_ready setup_verified landmark_verified landmark_mismatch route_selected '
              'offset_measured camera_offset camera_aligned camera_improving camera_mismatch '
              'position_changed no_progress tab_visible tile_visible desk_verified'.split())

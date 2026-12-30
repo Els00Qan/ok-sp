@@ -1,4 +1,5 @@
-"""Navigate to the hotel by default. --glory runs a single trial without checkout."""
+"""Navigate to the hotel by default. a tier flag runs a single trial without checkout."""
+from key_catalog import hotkey_name, hotkey_vk
 import os
 from project_paths import ROOT
 
@@ -8,33 +9,68 @@ if __name__ == '__main__':
     sys.path.insert(1, str(ROOT))
 
 from daily import Daily, F2, PASS, Route, Ledger, wait_observation
+from resilience import same_nav_point
 import daily_vision as dv
 from screen import locate, read_only
 from affairs import interaction_key
 from vision import interaction_badge,interaction_label
 from ui_guard import UiOperation
+from hotel_resume import weekly_overlay
+from hotel_setup import TIERS, hotel_title
+import game_text
+
+
+def _doubled_l(text):
+    # Only hints at a second, independent OCR pass. Never a positive match.
+    return game_text.token(text).replace('’',"'")=="hillbert'shotel"
 
 
 def hotel_tab(img, reader):
     if dv.navigation(img) not in F2:
         return None
-    hits = [(x, y) for text, x, y in reader.words(img, 565, 135, 740, 185, .80, 2)
-            if text == '希尔伯特旅馆' and 605 <= x <= 704 and abs(y-160) <= 9]
-    if len(hits) == 1:
-        return hits[0]
+    rows=reader.words(img,565,135,740,185,.80,2)
+    hits=[(x,y) for text,x,y in rows if hotel_title(text) and 605<=x<=704 and abs(y-160)<=9]
+    if len(hits)==1 and not game_text.risk(rows):return hits[0]
+    if len(rows)!=1 or not _doubled_l(rows[0][0]):return None
+    _,x,y=rows[0]
+    if abs(x-648)>15 or abs(y-159)>8:return None
+    retry=reader.words(img,570,138,740,182,.80,2.5)
+    if len(retry)!=1 or not hotel_title(retry[0][0]):return None
+    _,u,w=retry[0]
+    if abs(x-u)<=8 and abs(y-w)<=5:return u,w
 
 
 def hotel_tile(img, reader):
     if dv.navigation(img) not in F2:
         return None
     title = reader.words(img, 50, 34, 184, 70, .80, 2)
-    if not any(t == '希尔伯特旅馆' for t, _, _ in title):
+    if not any(hotel_title(t) for t, _, _ in title):
         return None
     # The points exchange is just below the card. Require its own title.
-    hits = [(x, y) for t, x, y in reader.words(img, 207, 419, 536, 497, .80, 2)
-            if t == '希尔伯特旅馆' and 320 < x < 450 and 435 < y < 480]
+    captions=reader.words(img,207,419,536,497,.80,2)
+    if game_text.risk(title) or game_text.risk(captions):return None
+    hits=[(x,y) for t,x,y in captions if hotel_title(t) and 320<x<450 and 435<y<480]
+    if not hits and len(title)==1 and title[0][0]!='希尔伯特旅馆':
+        # A wide 720p crop can turn the final l into a t. Keep an exact
+        # reading on both the selected heading and the card itself.
+        for scale in (2,2.5):
+            rows=reader.words(img,280,431,501,484,.80,scale)
+            if game_text.risk(rows):return None
+            if len(rows)==1 and hotel_title(rows[0][0]):
+                _,x,y=rows[0]
+                if abs(x-383)<=16 and abs(y-462)<=10:return x,y
     if len(hits) == 1:
         return hits[0]
+
+
+def _door_emblem(img):
+    """The English interaction line has a white arch on a dark nameplate."""
+    if getattr(img,'shape',())!=(720,1280,3):return False
+    g=dv.gray(img)
+    left=g[369:383,676:681].mean(axis=0).max()
+    right=g[369:383,690:695].mean(axis=0).max()
+    base=g[383:387,678:692].mean(axis=1).max()
+    return min(left,right,base)>132 and g[387:390,678:692].mean()<105
 
 
 def interaction(img, reader):
@@ -42,19 +78,37 @@ def interaction(img, reader):
         return None
     words = reader.words(img, 603, 356, 820, 398, .80, 2)
     key = interaction_badge(img,None if interaction_label()=='F' else reader,words)
-    name = any(t == '希尔伯特旅馆' and 690 < x < 788 and abs(y-375) < 9 for t, x, y in words)
     if not key and (interaction_label()!='F' or not interaction_key(dv.gray(img))):
         return None
-    if not name:
-        name=any(t=='希尔伯特旅馆' and abs(x-748)<16 and abs(y-375)<9
-                 for t,x,y in reader.words(img,681,351,825,404,.80,2.5))
-    if name:return True
+    if any(t=='希尔伯特旅馆' and 690<x<788 and abs(y-375)<9 for t,x,y in words):return True
+    def names(rows):
+        return [t for t,x,y in rows if abs(x-748)<16 and abs(y-375)<9]
+    if game_text.risk(words):return None
+    wide=names(words)
+    if len(wide)==1 and hotel_title(wide[0]):
+        return True if _door_emblem(img) else None
+    narrow=reader.words(img,681,351,825,404,.80,2.5)
+    hits=names(narrow)
+    if '希尔伯特旅馆' in hits:return True
+    if len(wide)>1 or len(hits)>1 or game_text.risk(narrow) or not _door_emblem(img):return None
+    if hits and hotel_title(hits[0]):return True
+    # A doubled l prompts an independent exact reread, never a key press.
+    if wide and _doubled_l(wide[0]):
+        for rect in ((603,356,820,398),(701,357,817,396)):
+            retry=reader.words(img,*rect,.80,2.5)
+            hits=names(retry)
+            if game_text.risk(retry) or len(hits)>1:return None
+            if hits and hotel_title(hits[0]):return True
 
 
-def at_desk(img, reader):
+def at_desk(img, reader, *, uncovered=False):
+    """Arrival can be obscured by the weekly grid. Only hotel setup may dismiss it."""
     if dv.navigation(img) in ('world', *F2):
         return None
-    if any(t == '希尔伯特旅馆' for t, _, _ in reader.words(img, 25, 18, 245, 75, .80, 1.5)):
+    title = any(hotel_title(t) for t, _, _ in reader.words(img, 25, 18, 245, 75, .80, 1.5))
+    if uncovered:
+        return title and not weekly_overlay(reader, img)
+    if title or weekly_overlay(reader, img):
         return True
 
 
@@ -118,8 +172,9 @@ def open_tile(route, state):
 
 def _open_tile(route,state,trace):
     if state == 'menu':
-        point = wait_observation(route,lambda a: dv.menu_point(a, 'f2', route.reader), '未确认待办事项入口',7)
-        trace.send('todo','menu_verified',route.click,*point)
+        def menu(a):return dv.menu_point(a, 'f2', route.reader)
+        point = wait_observation(route,menu,'未确认待办事项入口',7,same=same_nav_point)
+        trace.send('todo','menu_verified',route.click,*point,nav_check=menu,nav_label='旅馆 · 打开待办',wait_cursor=True)
     elif state == 'world':
         route.note('打开待办事项')
         trace.send('todo','world_confirmed',route.send,'todo')
@@ -127,24 +182,31 @@ def _open_tile(route,state,trace):
         if hotel_tile(a, route.reader):
             return ()
         return hotel_tab(a, route.reader)
-    point = trace.wait(check,'未确认顶部希尔伯特旅馆标签',7)
+    point = trace.wait(check,'未确认顶部希尔伯特旅馆标签',7,same=same_nav_point)
     trace.finish('tab_visible' if point else 'tile_visible')
+    original_tab=point
     for attempt in range(3):
         if not point:break
         route.note('已核对旅馆标签，切换到旅馆' if not attempt else '仍在原标签，重新核对后补点旅馆')
-        trace.send('hotel_tab','tab_visible',route.send,'click',point,1.2,hotel_button=check)
+        trace.send('hotel_tab','tab_visible',route.send,'click',point,1.2,hotel_button=check,
+                   nav_check=check,nav_label='旅馆 · 切换标签',wait_cursor=True)
         if attempt==2:break
-        fresh=trace.wait(check,'未确认旅馆标签或入口卡片',7)
-        if fresh!=point:break
-    tile = trace.wait(lambda a: hotel_tile(a, route.reader), '未确认旅馆入口卡片',7)
+        fresh=trace.wait(check,'未确认旅馆标签或入口卡片',7,same=same_nav_point)
+        if not same_nav_point(original_tab,fresh):break
+        point=fresh
+    def card(a):return hotel_tile(a, route.reader)
+    tile = trace.wait(card,'未确认旅馆入口卡片',7,same=same_nav_point)
+    original_tile=tile
     trace.finish('tile_visible')
     route.note('打开旅馆入口卡片')
     for attempt in range(3):
-        trace.send('hotel_tile','tile_visible',route.send,'click',tile,1.4,hotel_button=lambda a:hotel_tile(a,route.reader))
+        trace.send('hotel_tile','tile_visible',route.send,'click',tile,1.4,hotel_button=card,
+                   nav_check=card,nav_label='旅馆 · 打开入口',wait_cursor=True)
         if dv.navigation(route.frame()) not in F2:break
         if attempt==2:break
-        fresh=trace.wait(lambda a:hotel_tile(a,route.reader),'旅馆卡片已变化，停止补点',7)
-        if fresh!=tile:break
+        fresh=trace.wait(card,'旅馆卡片已变化，停止补点',7,same=same_nav_point)
+        if not same_nav_point(original_tile,fresh):break
+        tile=fresh
         route.note('旅馆入口卡片仍在，复核后补点')
     if dv.navigation(route.frame()) in F2:
         # Never tap the travel card again after its bounded retries. A slow
@@ -181,7 +243,7 @@ def inspect_drops(note):
         r.wait(.6)
         for i in range(2):
             a=r.frame()
-            if not (at_desk(a,r.reader) and
+            if not (at_desk(a,r.reader,uncovered=True) and
                 any(t=='住宿激励' for t,_,_ in r.reader.words(a,943,265,1093,304,.8,2)) and
                 any(t=='登记入住' for t,_,_ in r.reader.words(a,974,629,1210,697,.8,2))):
                 note('未核对层级页，未操作');return
@@ -243,7 +305,14 @@ def inspect_chest(note):
         route.cam.close()
 
 
+TRIAL_TIERS={'--glory':TIERS[0], '--hardship':TIERS[1], '--modernity':TIERS[2]}
+
+
 def play_glory(note, *, preview_enabled=False):
+    return play_tier(note,TIERS[0],preview_enabled=preview_enabled)
+
+
+def play_tier(note, tier, *, preview_enabled=False):
     """Run one session with background input enabled in the current game mode. No checkout inputs."""
     import time
     from PySide6.QtCore import QCoreApplication
@@ -278,21 +347,21 @@ def play_glory(note, *, preview_enabled=False):
     if preview_enabled or os.environ.get('OK_SP_HOTEL_PREVIEWS')=='1':
         worker.preview.connect(preview)
     stop = ROOT / 'runtime' / f'stop-hotel-{os.getpid()}'
-    note(f'单局测试 PID {os.getpid()}，F8 停止')
-    cfg = dict(DEFAULTS, mouse_guard=True, hotel=True, hotel_start=True, hotel_route=True, hotel_level='辉煌岁月层级',
+    note(f'单局测试 PID {os.getpid()}，{hotkey_name()} 停止')
+    cfg = dict(DEFAULTS, mouse_guard=True, hotel=True, hotel_start=True, hotel_route=True, hotel_level=tier,
                hotel_claim=False, hotel_budget=0, hotel_double=False, hotel_drops='', hotel_team=4,
                talk=False, skip=False, background=True, auto_combat=True, assume_combat=True)
-    note('单局验证 · 沿用已有阵容，住宿激励关闭，体力预算 0')
+    note(f'{tier} · 单局验证 · 沿用已有阵容，住宿激励关闭，体力预算 0')
     worker.configure(cfg, True)
     # A twelve-room IV trial can legitimately take longer than 20 minutes.
-    # Keep the independent no-progress watchdog and F8 stop active.
+    # Keep the independent no-progress watchdog and the stop key active.
     deadline = time.monotonic() + 45*60
     worker.thread.start()
     try:
         while worker.live and worker.thread.is_alive() and time.monotonic() < deadline:
             app.processEvents()
             worker.attack.watch()
-            if stop.exists() or down(0x77) or not w.IsWindow(h) or locate() != h:
+            if stop.exists() or down(hotkey_vk()) or not w.IsWindow(h) or locate() != h:
                 break
             if time.monotonic()-activity>65:
                 note('页面长时间未变化，保留房间进度')
@@ -309,15 +378,17 @@ def play_glory(note, *, preview_enabled=False):
 
 if __name__ == '__main__':
     import time
+    from key_bindings import load_trial_bindings
+    load_trial_bindings(ROOT)
     folder = ROOT / 'runtime'
     folder.mkdir(exist_ok=True)
     with (folder / 'hotel-entry.log').open('a', encoding='utf8', buffering=1) as log:
         def report(message):
             print(time.strftime('%H:%M:%S'), message, file=log)
-        report('开始旅馆导航，F8 取消')
+        report(f'开始旅馆导航，{hotkey_name()} 取消')
         try:
-            if sys.argv[1:] in (['--glory'], ['--glory','--preview']):
-                play_glory(report,preview_enabled='--preview' in sys.argv)
+            if sys.argv[1:2] and sys.argv[1] in TRIAL_TIERS and sys.argv[2:] in ([],['--preview']):
+                play_tier(report,TRIAL_TIERS[sys.argv[1]],preview_enabled='--preview' in sys.argv)
             elif sys.argv[1:] == ['--inspect-chest']:
                 inspect_chest(report)
             elif sys.argv[1:] == ['--inspect-drops']:
@@ -325,7 +396,7 @@ if __name__ == '__main__':
             elif not sys.argv[1:]:
                 open_hotel(report)
             else:
-                raise ValueError('仅支持无参数导航或 --glory 单局挑战')
+                raise ValueError('仅支持无参数导航或 --glory / --hardship / --modernity 单局挑战')
         except Exception as exc:
             report(str(exc))
             raise SystemExit(1)

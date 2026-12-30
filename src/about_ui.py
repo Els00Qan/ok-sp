@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QLabel,QVBoxLayout,QGridLayout,QMessageBox,QHBoxLa
 from qfluentwidgets import CheckBox
 import pyappify
 from qfluentwidgets import ComboBox,FluentIcon as Icon
-from panel_kit import Button,Glyph,label,caption,layout,scroll,surface,rule
+from panel_kit import split_row, Button,Glyph,label,caption,layout,scroll,surface,rule
 from update_ui import MIRROR_URL,notes_text,rollback_target
 
 PROJECTS=(
@@ -30,7 +30,7 @@ def notes_by_version(path):
     tag=None
     for line in lines:
         if line.startswith('## '):
-            match=re.match(r'## OK-SP (v\d+\.\d+\.\d+(?:\.dev\d+)?)(?=\s|$)',line)
+            match=re.match(r'## (?:(?:OK-SP|发条雀(?:\s*·\s*SilverPinion)?|SilverPinion)\s+)?(v\d+\.\d+\.\d+(?:\.dev\d+)?)(?=\s|$)',line)
             tag=match.group(1) if match else None
         elif tag and line.startswith('- '):
             entries.setdefault(tag,[]).append(line[2:].replace('**','').replace('`',''))
@@ -66,32 +66,38 @@ def build_about(p,edition,version=None,releases=None):
         body.addWidget(widget)
         return layout(widget,horizontal,(18,15,18,15),12)
 
-    header=box(True)
+    header,actions=split_row(box(),12)
     if p.brand_icon:
         logo=QLabel()
         logo.setPixmap(p.brand_icon.pixmap(QSize(56,56),p.devicePixelRatioF()))
         header.addWidget(logo)
     else:header.addWidget(Glyph(Icon.GAME,'manual',44))
     brand=QVBoxLayout()
-    brand.setSpacing(5)
-    brand.addWidget(label('OK-SP',21,True,tr=False))
-    edition_label=label('',13,ink='dim',tr=False)
+    brand.setSpacing(3)
+    p.about_title_row=title_row=QHBoxLayout()
+    title_row.setSpacing(12)
+    title_row.addWidget(label('发条雀 · SilverPinion',21,True))
+    edition_label=caption('',tr=False)
     def update_edition():
         from shiboken6 import isValid
         if not isValid(edition_label):
             return
-        ed=i18n.t(edition)
-        edition_label.setText((version+'  ·  ' if version else i18n.t('白银之城  ·  '))+ed)
+        edition_label.setText((i18n.t(version)+'  ·  ' if version else '')+i18n.t(edition))
     update_edition()
     p._about_edition_cb=update_edition
     i18n.on_change(p._about_edition_cb)
-    brand.addWidget(edition_label)
-    header.addLayout(brand)
-    header.addSpacing(14)
+    title_row.addWidget(edition_label,1)
+    brand.addLayout(title_row)
+    brand.addWidget(label('白银之城自动化助手',14))
+    brand.addWidget(caption('发条一拧，侦探下班。'))
+    header.addLayout(brand,1)
+    links=QGridLayout()
+    links.setSpacing(8)
+    actions.addLayout(links)
     if releases:
         repo=releases.removesuffix('/releases')
-        header.addWidget(link('GitHub',Icon.GITHUB,repo))
-        header.addWidget(link('反馈问题',Icon.FEEDBACK,repo+'/issues/new'))
+        links.addWidget(link('GitHub',Icon.GITHUB,repo),0,0)
+        links.addWidget(link('反馈问题',Icon.FEEDBACK,repo+'/issues/new'),0,1)
         def faq_url():
             return repo+('/blob/main/docs/en/faq.md' if i18n.get_language()=='en_US' else '/blob/main/docs/zh-CN/faq.md')
         faq_btn=link('常见问题',Icon.HELP,faq_url)
@@ -102,16 +108,16 @@ def build_about(p,edition,version=None,releases=None):
                 faq_btn.setToolTip(faq_url())
         p._about_faq_cb=update_faq_tip
         i18n.on_change(p._about_faq_cb)
-        header.addWidget(faq_btn)
-    header.addWidget(link('使用说明',Icon.DOCUMENT,ROOT/'使用说明.md'))
-    header.addStretch()
+        links.addWidget(faq_btn,1,0)
+    links.addWidget(link('使用说明',Icon.DOCUMENT,ROOT/'使用说明.md'),1,1)
 
     if version:
         heading('应用更新')
         details=box()
-        tools=QHBoxLayout()
-        tools.setSpacing(10)
-        details.addLayout(tools)
+        p.about_update_row=layout(None,True,gap=10)
+        details.addLayout(p.about_update_row)
+        tools=layout(None,True,gap=10)
+        p.about_update_row.addLayout(tools,1)
         tools.addWidget(caption('版本'))
         p.history=ComboBox()
         i18n.bind_attr(p.history, 'setAccessibleName', '选择版本，查看说明、更新或回退')
@@ -123,6 +129,8 @@ def build_about(p,edition,version=None,releases=None):
         p.preview_updates=CheckBox('')
         i18n.bind_attr(p.preview_updates, 'setText', '检查测试版本')
         i18n.bind_attr(p.preview_updates, 'setToolTip', '仅影响本次手动检查，启动时仍只检查正式版')
+        tools=layout(None,True,gap=10)
+        p.about_update_row.addLayout(tools)
         tools.addWidget(p.preview_updates)
         p.update_button=Button('secondary','检查更新',Icon.SYNC,lambda:p.updates.check(),34)
         tools.addWidget(p.update_button)
@@ -205,9 +213,9 @@ def build_about(p,edition,version=None,releases=None):
 
     heading('免责声明')
     warning=box()
-    for line in ('OK-SP 免费开源，独立维护，与《白银之城》官方无关。',
+    for line in ('发条雀免费开源，独立维护，与《白银之城》官方无关。',
                  '游戏禁止第三方辅助、自动挂机和模拟操作，前台和后台运行均有账号受限或封禁风险。',
-                 '画面识别错误可能导致误操作或消耗游戏资源。按 F8 可随时停止任务。'):
+                 '画面识别错误可能导致误操作或消耗游戏资源。按 {hotkey} 可随时停止任务。'):
         warning.addWidget(label(line,13,True,ink='danger',wrap=True))
 
     heading('相关项目')

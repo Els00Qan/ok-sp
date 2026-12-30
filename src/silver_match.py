@@ -12,10 +12,35 @@ import numpy as np
 
 DATA=json.loads((ASSETS / 'silver_index.json').read_bytes())
 ITEMS=DATA['items']
+# Observed English names on Gauntlet cards or the selected inventory item.
+# The assistant's display translations differ. Never infer a missing tier.
+EN_ITEMS={
+    '1':'Ounce','11300001':'Everburning Chainsword','11300002':'Embryo in a Bottle',
+    '11201001':'The Science of All Things: Volume I',
+    '11201002':'The Science of All Things: Volume II',
+    '11201003':'The Science of All Things: Volume III',
+    '11201004':'The Science of All Things: Volume IV',
+    '12220001':'Paper Bookmark of Conspiracy','12230001':'Steel Bookmark of Deceit',
+    '12240001':'Gold Bookmark of Simulation','12250001':'Crystal Bookmark of Provenance',
+    '11740001':'Rectified High-Temp Concentrate','11740002':'Rectified Condensate Concentrate',
+    '11740004':'Rectified Darkmatter Concentrate','11740006':'Rectified Essence Concentrate',
+    '11401001':"Hero's Instinct",'11401002':"Hero's Insight",'11401003':"Hero's Gauntlet",
+    '11402001':"Guardian's Instinct",'11402002':"Guardian's Insight",'11402003':"Guardian's Gauntlet",
+    '11403001':"Outlaw's Instinct",'11403002':"Outlaw's Insight",
+    '11403003':"Outlaw's Gauntlet",'11403004':"Outlaw's Legacy",
+    '11404001':"Victim's Instinct",'11405001':"Saviour's Instinct",
+}
 TARGETS=DATA['targets']
 ROLES=DATA['roles']
 BY_ITEM={item:title for title,ids in TARGETS.items() for item in ids}
 CENTRES={'gift':(342,640,938),'cards':(332,640,948)}
+
+
+def valid_party(team):
+    """Explicit rotations preserve each portrait ID, including both detectives."""
+    return (isinstance(team,(list,tuple)) and len(team)==4
+            and all(isinstance(rid,str) and rid in ROLES for rid in team)
+            and len(set(team))==4)
 
 
 def clean(text):
@@ -206,9 +231,76 @@ def card_choice(stage,reader,img,build=None):
     return CENTRES[stage][best],offers[best].title
 
 
+def english_inventory_tab(words):
+    if len(words)!=2:return
+    (head,x,y),(text,u,v)=sorted(words,key=lambda w:w[2])
+    if (clean(head)!='Inventory' or abs(x-96)>8 or abs(y-34)>4
+            or abs(v-52)>5):return
+    if clean(text)=='Motives' and abs(u-98)<=8:return '动机'
+    if clean(text)=='EnhancementMaterials' and abs(u-146)<=10:return '养成材料'
+
+
+def _english_material(rows):
+    """Match both title lines (including the volume) above the type label."""
+    if not 3<=len(rows)<=6:return
+    *parts,kind,material=sorted(rows,key=lambda w:w[2])
+    if (clean(kind[0])!='Enhancement' or clean(material[0])!='Materials'
+            or abs(kind[1]-984)>8 or abs(material[1]-970)>8
+            or not 121<=kind[2]<=147 or not 13<=material[2]-kind[2]<=21):return
+    if not 102<=parts[0][2]<=118 or not 13<=kind[2]-parts[-1][2]<=25:return
+    # A title can be split horizontally by OCR as well as wrapped.
+    first=[p for p in parts if p[2]-parts[0][2]<=5]
+    rest=parts[len(first):]
+    if (any(not 940<=x<=1096 for _,x,_ in parts)
+            or any(not 14<=y-parts[0][2]<=23 for _,_,y in rest)):return
+    text=''.join(clean(t) for line in (first,rest) for t,_,_ in sorted(line,key=lambda w:w[1]))
+    key=text.replace('’',"'").casefold()
+    return next((item for item,name in EN_ITEMS.items() if item!='1' and clean(name).casefold()==key),None)
+
+
+def _english_inventory_count(reader,img):
+    # The detector drops small "x1" stacks. Read the full printed quantity
+    # including x, then recognize the numeric portion independently. The
+    # right edge must fit the number of digits, including any leading 1.
+    recognise=getattr(getattr(reader,'ocr',None),'ocr',None)
+    if not callable(recognise) or not isinstance(img,np.ndarray) or img.shape!=(720,1280,3):return
+    ys,xs=np.where(img[195:220,938:1036].min(axis=2)>130)
+    if not len(xs) or not 2<=xs.min()<=6 or ys.min()<2 or ys.max()>21:return
+    right=938+int(xs.max())+1
+    try:
+        result=recognise(np.ascontiguousarray(img[197:217,938:right+4]),det=False,cls=False)
+        if not result or not result[0] or len(result[0])!=1:return
+        text,confidence=result[0][0]
+        if not isinstance(text,str) or not .85<=confidence<=1:return
+        value=re.fullmatch(r'[xX×]([1-9][0-9]{0,4})',clean(text))
+        if not value:return
+        digits=value[1]
+        if abs(right-946-12*len(digits))>4:return
+        if reader.read_digits(img[197:217,949:right+4])==digits:return int(digits)
+    except (ValueError,TypeError,IndexError,RuntimeError,cv2.error):
+        return
+
+
+def _english_inventory(reader,img):
+    first=None
+    for scale in (2.,1.8,2.5,1.5,3.):
+        rows=reader.words(img,931,90,1103,180,.86,scale)
+        item=_english_material(rows)
+        if not item:continue
+        if first is None:
+            first=item
+            continue
+        if first!=item:return
+        count=_english_inventory_count(reader,img)
+        if count:return item,count
+        return
+
+
 def read_inventory(reader,img):
     """Read the selected item's detail panel twice at different OCR scales."""
-    header={clean(t) for t,_,_ in reader.words(img,0,0,190,80,.80,2.)}
+    words=reader.words(img,0,0,305,80,.80,1.8)
+    if english_inventory_tab(words)=='养成材料':return _english_inventory(reader,img)
+    header={clean(t) for t,_,_ in words}
     if '背包' not in header:return None
     by_name={clean(n):k for k,n in ITEMS.items()}
     readings=[]

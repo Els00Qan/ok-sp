@@ -193,6 +193,38 @@ class ShiftedHands(TestCase):
         self.assertFalse(hand_layout(gray(broken)).shifted)
         self.assertFalse(read_hand(broken))
 
+    def test_ten_card_layout_near_three_px_offset_does_not_snap_cliff(self):
+        before=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        after=cards_frame(10,dx=-3,dy=-2,pitch=0,picked=(4,))
+        # Simulate 1 px jitter on one slot (-3 -> -4) while a card is raised.
+        x=positions(10)[2]-3
+        after[530:568,x:x+30]=np.roll(after[530:568,x:x+30],-1,axis=1)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(after),10)
+        self.assertTrue(first.matches(second))
+
+    def test_mid_lift_card_does_not_snap_shifted_layout_to_base(self):
+        before=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        mid_lift=cards_frame(10,dx=-3,dy=-2,pitch=0)
+        # Simulate slot 6 moving upward 6 px through the lower rank strip.
+        x=positions(10)[5]-3
+        mid_lift[529:574,x:x+30]=np.roll(mid_lift[529:574,x:x+30],-6,axis=0)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(mid_lift),10)
+        self.assertTrue(first.shifted)
+        self.assertTrue(first.matches(second))
+
+    def test_five_raised_right_slots_do_not_extrapolate_one_px_step(self):
+        before=cards_frame(10,dx=-5,dy=0,pitch=0)
+        after=cards_frame(10,dx=-5,dy=0,pitch=0,picked=(5,6,7,8,9))
+        # Match real 10-card 1080p rounding: slots 1..2 at -5, slots 3..5 at -6.
+        for j in (2,3,4):
+            x=positions(10)[j]-5
+            after[530:568,x:x+30]=np.roll(after[530:568,x:x+30],-1,axis=1)
+        first=hand_layout(gray(before),10)
+        second=hand_layout(gray(after),10)
+        self.assertTrue(first.matches(second))
+
 
 class BackgroundMenus(WindowFixture):
     def setUp(self):
@@ -239,9 +271,22 @@ class BackgroundMenus(WindowFixture):
         before=cards_frame(8)
         self.b.cam.grab.return_value=cards_frame(8,dx=-7)
         layout=hand_layout(gray(before))
-        with self.assertRaisesRegex(core.AbortRequested,'布局变化'):
+        with self.assertRaisesRegex(core.AbortRequested,'布局变化') as raised:
             self.bot._toggle_card(2,layout,(),(2,),lambda a,g:())
+        self.assertFalse(raised.exception.final)
         self.assertFalse(self.buttons())
+        self.send.assert_not_called()
+
+    def test_post_press_single_frame_layout_mismatch_waits_and_succeeds(self):
+        before=cards_frame(10)
+        transient=cards_frame(10,dx=-7)
+        after=cards_frame(10,picked=(3,))
+        frames=iter((transient,after,after))
+        self.b.cam.grab.side_effect=lambda *_:next(frames,after) if self.buttons() else before
+        layout=hand_layout(gray(before),10)
+        states=iter(((),(),(3,),(3,)))
+        self.bot._toggle_card(3,layout,(),(3,),lambda a,g:next(states,(3,)))
+        self.assertEqual(self.buttons(),[wc.WM_LBUTTONDOWN,wc.WM_LBUTTONUP])
         self.send.assert_not_called()
 
     def test_old_capture_then_overlay_cannot_retry_a_cancelled_pick(self):
@@ -277,3 +322,15 @@ class BackgroundMenus(WindowFixture):
                 self.bot.set_selection(CARDS[:8],(),(3,))
         self.assertFalse(self.buttons())
         self.move.assert_not_called()
+
+    def test_cancelled_pre_press_exits_as_retryable_without_reclick(self):
+        before=cards_frame(10)
+        self.b.cam.grab.return_value=before
+        layout=hand_layout(gray(before),10)
+        with patch.object(self.bot,'ui_click',return_value=False) as clicked, \
+             patch('vine.time') as clock:
+            clock.monotonic.side_effect=count(0,.15)
+            with self.assertRaisesRegex(core.AbortRequested,'取消原点击') as raised:
+                self.bot._toggle_card(3,layout,(),(3,),lambda a,g:())
+        self.assertFalse(raised.exception.final)
+        self.assertEqual(clicked.call_count,1)

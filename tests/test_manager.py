@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLabel
 import app
 import daily
+from queue_ledger import BY_BALANCE
 from entry import Cue
 from screen import Capture
 import update_ui as ui
@@ -249,6 +250,8 @@ class ManagerTests(unittest.TestCase):
                 p.daily_estate.setChecked(True)
                 self.assertTrue(json.loads(p.cfgpath.read_text(encoding='utf8'))['daily_estate'])
                 self.assertFalse(p.daily_spend.isChecked())
+                self.assertTrue(p.daily_by_balance.isChecked())
+                p.daily_by_balance.setChecked(False)
                 self.assertEqual(p.daily_group.currentText(),'日常筹备')
                 self.assertEqual(p.daily_name.currentIndex(),1)
                 self.assertEqual(tuple(p.daily_name.itemText(i) for i in range(p.daily_name.count())),labels)
@@ -293,7 +296,7 @@ class ManagerTests(unittest.TestCase):
     def test_daily_resume_preferences_and_preview_do_not_start_a_run(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
               patch('app.read_only',return_value=False)):
-            for cfg,expected in (({},210),({'daily_budget':90,'background':False},90)):
+            for cfg,expected in (({},BY_BALANCE),({'daily_budget':90,'background':False},90)):
                 (self.root/'settings-standard.json').write_text(json.dumps(cfg),encoding='utf8')
                 for restart in (False,True):
                     p=app.Panel()

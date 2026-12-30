@@ -9,6 +9,21 @@ from daily import Ledger, Route
 
 
 class TrainingOCR(TestCase):
+    def test_stamina_accepts_wide_glyphs_but_never_combines_digit_runs(self):
+        box=(1000,20,1200,58)
+        for text,expected in [('２４１ ／ ２４０ ＋',241),('999/240',999),('0 / 240',0),
+                              ('24 1/240',None),('２４　１／２４０',None),('24/2 40',None),
+                              ('241/300',None),('1000/240',None),('2.4/240',None)]:
+            with self.subTest(text=text):
+                r=Mock()
+                r.words.return_value=[(text,1080,39)]
+                for page in ('training','detail','claim'):
+                    self.assertEqual(dv.energy(r,None,page),expected)
+        tail=[('／',1075,39),('２４０ ＋',1100,39)]
+        self.assertEqual(dv._stamina_row([('２４１',1050,39)]+tail,box),241)
+        for head in [[('24 1',1050,39)],[('24',1030,39),('1',1050,39)]]:
+            self.assertIsNone(dv._stamina_row(head+tail,box))
+
     def test_virtual_desktop_diagnostic_crops_recover_only_a_verified_sidebar(self):
         # #27 recorded a readable 194/240+ and sidebar in diagnostics,
         # but an incomplete card name. Positions are synthetic 720p centres.

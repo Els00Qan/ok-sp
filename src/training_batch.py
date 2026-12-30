@@ -31,6 +31,7 @@ class TrainingBatch:
     refresh_weekly:bool=False
     fallback:tuple[str,str,int]|None=None
     weekly_first:str=''
+    game_goals:bool=False
 
     @property
     def names(self):
@@ -83,6 +84,8 @@ class TrainingProgress:
         self.estimated=set()
         self.on_fixed=False
         self.fixed_spent=0
+        self.game_scan=None
+        self.game_after=None
 
     @property
     def items(self):
@@ -97,6 +100,7 @@ class TrainingProgress:
         return n.runs(gain,used)
 
     def allowance(self,name,available):
+        if self.batch.game_goals and not self.batch.needs:return 0
         if self.on_fixed:
             group,fixed,unit=self.batch.fallback
             if name!=fixed:return 0

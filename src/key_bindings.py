@@ -1,6 +1,6 @@
 """Persistent, validated key bindings that update actions.SCANS and VIRTUAL.
 
-The short forward step always follows the forward binding. F8/Esc stay reserved.
+The assistant shortcut is saved with the game keys but is never sent to the game.
 """
 from pathlib import Path
 import json
@@ -12,42 +12,30 @@ from shiboken6 import isValid as _qt_is_valid
 
 import i18n
 from config_store import atomic_write_text
+from key_catalog import CATALOG, DEFAULT_HOTKEY, HOTKEY_OPTIONS, hotkey_name, set_hotkey
 from panel_kit import Button, caption, label, layout, rule, scroll, surface
 
 FILE='key_bindings.json'
-LABELS={'F':'交互','settings_prev':'菜单左','settings_next':'菜单右',
+LABELS={'assistant':'助手启停','F':'交互','settings_prev':'菜单左','settings_next':'菜单右',
         'todo':'待办','hotel_card':'旅馆选卡','Space':'跳跃','dodge':'闪避',
         'walk':'前进与短步','left':'向左','back':'后退','right':'向右'}
 ACTIONS=tuple(LABELS)
-DEFAULTS={'F':'F','settings_prev':'Q','settings_next':'E','todo':'F2',
+DEFAULTS={'assistant':DEFAULT_HOTKEY,'F':'F','settings_prev':'Q','settings_next':'E','todo':'F2',
           'hotel_card':'2','Space':'Space','dodge':'Shift',
           'walk':'W','left':'A','back':'S','right':'D'}
 
-_LETTERS='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-_LETTER_SCANS=(0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,
-               0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C)
-_DIGITS='1234567890'
-_DIGIT_SCANS=(0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B)
-_FKEYS=(('F1',0x3B,0x70),('F2',0x3C,0x71),('F3',0x3D,0x72),('F4',0x3E,0x73),
-        ('F5',0x3F,0x74),('F6',0x40,0x75),('F7',0x41,0x76),('F8',0x42,0x77),
-        ('F9',0x43,0x78),('F10',0x44,0x79),('F11',0x57,0x7A),('F12',0x58,0x7B))
-_EXTRA={'Space':(0x39,0x20),'Shift':(0x2A,0x10),'Ctrl':(0x1D,0x11),'Alt':(0x38,0x12),
-        'Escape':(0x01,0x1B),'Tab':(0x0F,0x09),'Enter':(0x1C,0x0D),
-        'Backspace':(0x0E,0x08),'Delete':(0x53,0x2E),'Insert':(0x52,0x2D),
-        'Home':(0x47,0x24),'End':(0x4F,0x23),'PageUp':(0x49,0x21),
-        'PageDown':(0x51,0x22),'CapsLock':(0x3A,0x14),
-        'Up':(0x48,0x26),'Down':(0x50,0x28),'Left':(0x4B,0x25),'Right':(0x4D,0x27)}
-CATALOG={**{c:(s,ord(c)) for c,s in zip(_LETTERS,_LETTER_SCANS)},
-         **{c:(s,ord(c)) for c,s in zip(_DIGITS,_DIGIT_SCANS)},
-         **{name:(scan,vk) for name,scan,vk in _FKEYS},
-         **_EXTRA}
-OPTIONS=tuple(CATALOG)
+# Only padlocked in-game bindings. Left/right mouse buttons are fixed mouse
+# actions and never enter the keyboard catalog.
+RESERVED_KEYS=frozenset({'Ctrl','Space','Escape','Alt','Tab','Enter'})
+OPTIONS=tuple(key for key in CATALOG if key not in RESERVED_KEYS)
 _LOOKUP={name.lower():name for name in CATALOG}
 _LOOKUP['esc']='Escape'
-MOVEMENT_KEYS=frozenset({'W','A','S','D','Up','Down','Left','Right'})
-RESERVED_KEYS=frozenset({'Escape','F1','F8','F11','F12','Tab','Enter','Backspace',
-                         'Delete','Insert','Home','End','PageUp','PageDown',
-                         'CapsLock','Ctrl','Alt'})
+
+
+def options_for(action):
+    if action=='assistant':return HOTKEY_OPTIONS
+    if action=='Space':return ('Space',)
+    return OPTIONS
 
 
 def normalize_key(key):
@@ -73,13 +61,12 @@ def validate_binding(action,key,current=None):
     if action not in DEFAULTS:
         raise ValueError(f'未知的按键操作：{action}')
     name=normalize_key(key)
-    if action in ('walk','left','back','right'):
-        if name not in MOVEMENT_KEYS and name not in _LETTERS:
-            raise ValueError('移动键只允许字母或方向键')
-    elif name in MOVEMENT_KEYS:
-        raise ValueError(f'{name} 是移动键，不能绑定')
-    if name in RESERVED_KEYS:
+    if action=='Space':
+        if name!='Space':raise ValueError('跳跃已由游戏锁定为空格键')
+    elif name in RESERVED_KEYS:
         raise ValueError(f'{name} 是保留键，不能绑定')
+    elif action=='assistant' and name not in HOTKEY_OPTIONS:
+        raise ValueError('助手启停键请选择 F1 至 F12')
     if current is not None:
         for other,value in current.items():
             if other!=action and value==name:
@@ -106,24 +93,27 @@ def recover_bindings(data):
     result=dict(DEFAULTS)
     if not isinstance(data,dict):
         return result
-    # Validate the whole map first. Applying rows one by one loses swaps
-    # such as A and D, because the other row still holds its default.
-    try:return validate_bindings({**result,**data})
-    except ValueError:pass
+    # An obsolete jump override must not undo an unrelated swap. Resolve
+    # collisions only after all individually valid rows have been read.
     for action in ACTIONS:
-        if action not in data:
-            continue
-        try:
-            key=validate_binding(action,data[action],result)
-        except (TypeError,ValueError):
-            continue
-        result[action]=key
+        if action not in data:continue
+        try:result[action]=validate_binding(action,data[action])
+        except ValueError:pass
+    # A default owner always wins. Each pass restores at least one more
+    # default, so fallback chains terminate without discarding valid cycles.
+    while len(set(result.values()))!=len(result):
+        owners={}
+        for action,key in result.items():
+            if key not in owners or key==DEFAULTS[action]:owners[key]=action
+        for action,key in result.items():
+            if owners[key]!=action:result[action]=DEFAULTS[action]
     return result
 
 
 def build_maps(bindings):
     """Pure helper returning the SCANS and VIRTUAL updates for bindings."""
     data=validate_bindings(bindings)
+    del data['assistant']
     data['near']=data['walk']
     return ({action:CATALOG[key][0] for action,key in data.items()},
             {action:CATALOG[key][1] for action,key in data.items()})
@@ -134,6 +124,7 @@ def apply_bindings(bindings,target=None):
     scans,virtual=build_maps(bindings)
     if target is None:
         import actions as target
+        set_hotkey(normalize_key(bindings['assistant']))
     target.SCANS.update(scans)
     target.VIRTUAL.update(virtual)
     return scans,virtual
@@ -149,6 +140,12 @@ def read_bindings(path):
     except (OSError,TypeError,ValueError,UnicodeError):
         return dict(DEFAULTS)
     return recover_bindings(data)
+
+
+def load_trial_bindings(root):
+    """Standalone trials use the standard session, with legacy file fallback."""
+    current=Path(root)/'runtime'/'automation'/FILE
+    apply_bindings(read_bindings(current if current.is_file() else Path(root)/FILE))
 
 
 def write_bindings(path,bindings):
@@ -215,7 +212,8 @@ class KeyBindings:
         self._apply()
         if self._page is not None:
             self._sync()
-            self._message(f'已保存：{LABELS[action]} → {candidate[action]}。请确认游戏键位一致。')
+            self._message('助手启停键已改为 {hotkey}，无需修改游戏设置。' if action=='assistant'
+                          else f'已保存：{LABELS[action]} → {candidate[action]}。请确认游戏键位一致。')
         return candidate[action]
 
     def reset(self):
@@ -234,7 +232,10 @@ class KeyBindings:
         return True
 
     def _apply(self):
+        previous=hotkey_name()
         apply_bindings(self.bindings)
+        if previous!=hotkey_name() and self.panel is not None and hasattr(self.panel,'suite'):
+            self.panel.hotkey_changed()
 
     def _message(self,text):
         self._status_raw=text
@@ -247,14 +248,15 @@ class KeyBindings:
 
     def _sync(self):
         for action,combo in self.combos.items():
-            index=OPTIONS.index(self.bindings[action])
+            index=options_for(action).index(self.bindings[action])
             if combo.currentIndex()!=index:
                 combo.blockSignals(True)
                 combo.setCurrentIndex(index)
                 combo.blockSignals(False)
 
     def _choose(self,action,combo):
-        key=OPTIONS[combo.currentIndex()]
+        if combo.currentIndex()<0:return
+        key=options_for(action)[combo.currentIndex()]
         if key==self.bindings.get(action):
             return
         try:
@@ -282,8 +284,8 @@ class KeyBindings:
         self.hint_label=label('游戏键位须一致：修改后请同时在游戏内改为相同按键，'
                               '否则助手发出的按键不会生效。',13,True,wrap=True)
         box.addWidget(self.hint_label)
-        box.addWidget(caption('移动支持字母或方向键，巡游录制和回放跟随当前设置。交互提示须与所选键一致。'
-                              '按键不能重复，W、A、S、D 和方向键仅供移动使用，F8、Esc 保留。'))
+        box.addWidget(caption('游戏锁定了 Ctrl、鼠标左右键、空格、Esc、Alt、Tab 和 Enter。其余键位可调整，不能重复。'))
+        box.addWidget(caption('助手启停键可选 F1 至 F12。要把它用于游戏，请先给助手换键。巡游录制和回放跟随移动键设置。'))
         body.addWidget(label('按键绑定',15,True))
         rows=surface('inset')
         body.addWidget(rows)
@@ -297,15 +299,16 @@ class KeyBindings:
             texts=layout(None,gap=1)
             texts.addWidget(label(LABELS[action],14,True))
             default_cap=caption(tr=False)
-            i18n.bind_attr(default_cap,'setText','默认 {key}',key=DEFAULTS[action])
+            i18n.bind_attr(default_cap,'setText','游戏锁定' if action=='Space' else '默认 {key}',key=DEFAULTS[action])
             texts.addWidget(default_cap)
             line.addLayout(texts,1)
             combo=ComboBox()
             combo.setMinimumWidth(160)
             i18n.bind_attr(combo,'setAccessibleName',LABELS[action])
-            for key in OPTIONS:
-                combo.addItem(key)
-            combo.setCurrentIndex(OPTIONS.index(self.bindings[action]))
+            choices=options_for(action)
+            for key in choices:combo.addItem(key)
+            combo.setCurrentIndex(choices.index(self.bindings[action]))
+            combo.setEnabled(action!='Space')
             combo.currentIndexChanged.connect(
                 lambda _=0,a=action,c=combo:self._choose(a,c))
             line.addWidget(combo,0,Qt.AlignVCenter)

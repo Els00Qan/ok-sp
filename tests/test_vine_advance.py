@@ -1,4 +1,4 @@
-"""New 3/3 red-vine character page: per-character progress, arrow switching, role 05."""
+"""New 3/3 red-vine character page: per-character progress, arrow switching, roles 05 and 06."""
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -67,6 +67,28 @@ class ProgressRecognition(unittest.TestCase):
         g=new_hero(roles=())
         r=FakeReader(actor_words=[('05',100,200)])
         self.assertEqual(actor(r,np.repeat(g[:,:,None],3,2),g,True),5)
+
+    def test_kulati_on_character_and_difficulty_pages(self):
+        g=new_hero(roles=())
+        for menu,box,x,y in ((True,(72,178,190,296),136,241),
+                             (False,(210,470,336,615),280,561)):
+            for number in ('06','6','0 6'):
+                with self.subTest(menu=menu,number=number):
+                    reader=Mock()
+                    reader.words.side_effect=[[],[(number,x,y)]]
+                    self.assertEqual(actor(reader,np.repeat(g[:,:,None],3,2),g,menu),6)
+                    self.assertEqual(reader.words.call_args.args[1:5],box)
+
+    def test_role_number_must_be_unambiguous_and_supported(self):
+        g=new_hero(roles=())
+        for numbers in (('00',),('07',),('06/06',),('006',),('05','06')):
+            r=FakeReader(actor_words=[(n,135,240) for n in numbers])
+            self.assertIsNone(actor(r,g,g,True),numbers)
+
+    def test_kulati_progress_is_not_inferred_from_neighbouring_cards(self):
+        g=new_hero(roles=())
+        reader=FakeReader([('06',136,241)],[('已通关3/3',1122,660)])
+        self.assertEqual(overview(reader,g,g),(6,3,3))
 
     def test_start_template_is_recognized_without_old_page_chrome(self):
         g=np.zeros((720,1280),np.uint8)
@@ -162,6 +184,8 @@ class OldEightLevelCompatibility(unittest.TestCase):
         bot=FakeBot([hero(1,4,8),'start-page','start-page'])
         with patch('vine_route.overview',return_value=(1,4,8)), \
              patch('vine_route.actor',return_value=1), \
+             patch('vine_route.character_page',side_effect=lambda g:isinstance(g,dict) and g['kind']=='hero'), \
+             patch('vine_route.match',side_effect=lambda g,k:k in (g['matches'] if isinstance(g,dict) else {'start'})), \
              patch('vine_route.cleared',return_value=4), \
              patch('vine_route.locked',return_value=False):
             result=start_next(bot,'hero',stage,lambda g:4 if g=='start-page' else None)

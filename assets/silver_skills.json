@@ -525,8 +525,8 @@
           "id": "10103",
           "slot": "绝技",
           "name": "深渊涌现而出",
-          "icon": null,
-          "mask": null,
+          "icon": "icons/game-art/Character/CharacterAbility/Skink/icon_Skill_Skink_Ultimate01.webp",
+          "mask": "10103",
           "mentions": []
         },
         {
@@ -1157,5 +1157,12 @@
       "10015",
       "10025"
     ]
+  },
+  "supplements": {
+    "10103": {
+      "page": "https://silverpalace.life/zh-hant/characters/skink/skills/#skill-10103",
+      "url": "https://silverpalace.life/game-art/Character/CharacterAbility/Skink/icon_Skill_Skink_Ultimate01.webp",
+      "sha256": "525540bb43066f0a54ba3c7c761fdbc64b5b1e75155f16b42be62feb83aa0fb7"
+    }
   }
 }

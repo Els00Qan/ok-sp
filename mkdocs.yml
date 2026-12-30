@@ -1,5 +1,5 @@
-site_name: OK-SP · 白银之城助手
-site_description: Windows x64 标准版安装、设置、更新与常见问题。Silver Palace assistant for Windows.
+site_name: 发条雀 · SilverPinion
+site_description: 白银之城自动化助手，原名 OK-SP。Windows x64 安装、设置、更新与常见问题。Silver Palace Automation Assistant for Windows.
 site_url: https://els00qan.github.io/ok-sp/
 repo_url: https://github.com/Els00Qan/ok-sp
 repo_name: Els00Qan/ok-sp
@@ -9,8 +9,8 @@ theme:
   name: material
   language: zh
   font: false
-  logo: images/ok-sp.webp
-  favicon: images/ok-sp.webp
+  logo: images/silverpinion.png
+  favicon: images/silverpinion.png
   features:
     - navigation.tabs
     - navigation.footer
@@ -21,14 +21,14 @@ theme:
     - media: "(prefers-color-scheme: light)"
       scheme: default
       primary: indigo
-      accent: deep orange
+      accent: light blue
       toggle:
         icon: material/brightness-7
         name: 深色模式
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: indigo
-      accent: deep orange
+      accent: light blue
       toggle:
         icon: material/brightness-4
         name: 浅色模式

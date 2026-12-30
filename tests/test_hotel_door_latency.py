@@ -1,12 +1,14 @@
 """Slow door OCR requires fresh confirmation of the door or grapple prompt."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from actions import DEFAULTS
 from vision import Seen
-from worker import Worker
+from worker import HotelNavigation, HOTEL_NAV_REFRESH, StayWords, Worker, same_door_view
+from hotel_route import Route
+from tests.test_hotel_nav11 import RoomText, swords
 
 
 class HotelDoorLatency(unittest.TestCase):
@@ -47,6 +49,105 @@ class HotelDoorLatency(unittest.TestCase):
             cam.return_value.grab.return_value = np.zeros((720, 1280, 3), np.uint8)
             worker.loop()
         return worker, front, back, hook if action == 'F' else same
+
+    def test_early_refresh_and_reported_delays_use_the_new_frame(self):
+        for delay in (.149, .151, .578, .969, .985, 1.031, 1.156):
+            with self.subTest(delay=delay):
+                worker, front, back, same = self.run_door(delay, True)
+                front.assert_not_called()
+                back.assert_called_once()
+                self.assertEqual(same.called, delay > .15)
+                row, = [r for r in worker.journal.snapshot() if r['kind'] == 'input']
+                self.assertEqual(row['recognition_ms'], round(delay * 1000))
+                self.assertEqual(row['ready_age_ms'], 149 if delay < .15 else 0)
+                if delay > .15:
+                    _, front, back, _ = self.run_door(delay, False)
+                    front.assert_not_called()
+                    back.assert_not_called()
+
+    def test_renewal_reuses_only_identical_crops_within_one_click(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        reader = Mock()
+        reader.words.side_effect = [[('续订客房', 960, 640)], [('登记入住', 960, 640)], [], []]
+        once = StayWords(reader)
+        rect = (705, 590, 1275, 702, .90, 1.5)
+        first = once.words(image, *rect)
+        image[5, 10] = 255
+        self.assertEqual(once.words(image, *rect), first)
+        reader.words.assert_called_once()
+        image[630, 950] = 255
+        self.assertEqual(once.words(image, *rect)[0][0], '登记入住')
+        self.assertFalse(once.words(image, *rect[:-1], 2.))
+        self.assertFalse(StayWords(reader).words(image, *rect))
+        self.assertEqual(reader.words.call_count, 4)
+
+    def test_slow_revalidation_itself_needs_a_recent_unchanged_frame(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        latest = image.copy()
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                if changed:
+                    latest[620:658, 925:1000] = 255
+                grab = Mock(side_effect=[image, latest])
+                with patch('worker.CLOCK', side_effect=[1., 1.16, 1.17]):
+                    actual = HotelNavigation.recheck(grab, lambda _: True, 2., refresh_at=HOTEL_NAV_REFRESH)
+                self.assertEqual(actual, (None, 'target_changed') if changed else (1.17, ''))
+                self.assertEqual(grab.call_count, 2)
+
+    def test_only_the_same_walk_can_survive_a_wall_animation(self):
+        v = RoomText()
+        route = Route()
+        route.floor, route.total = route.confirmed_room = (1, 12)
+        route.door_hint = ('normal', 610, 221)
+        route.pending = 'normal'
+        route.last = ('normal', 'walk', (610, 221))
+        def scene(x):
+            return np.repeat(swords([x])[:, :, None], 3, axis=2)
+        original = scene(610)
+        current = scene(610)
+        current[96:346, 926:1176] = 70
+        with patch('worker.room', return_value='doors') as stage, patch('hotel.timed_battle', return_value=''):
+            self.assertFalse(same_door_view(original, current, v))
+            self.assertTrue(same_door_view(original, current, v, route))
+            self.assertFalse(route.steps or route.door_progress or route.passage)
+            v.number = '1/8'
+            self.assertFalse(same_door_view(original, current, v, route))
+            v.number = '1/12'
+            v.blocked.add(610)
+            self.assertFalse(same_door_view(original, current, v, route))
+            v.blocked.clear()
+            moved = scene(660)
+            self.assertFalse(same_door_view(original, moved, v, route))
+            moved[96:346, 926:1176] = 70
+            self.assertFalse(same_door_view(original, moved, v, route))
+            stage.return_value = 'cards'
+            self.assertFalse(same_door_view(original, current, v, route))
+            stage.return_value = 'doors'
+            for action in ('turn_right', 'back', 'left'):
+                route.last = ('normal', action, (610, 221))
+                self.assertFalse(same_door_view(original, current, v, route))
+            route.pending = 'cross'
+            self.assertFalse(same_door_view(original, current, v, route))
+
+    def test_approach_lane_reappearing_cancels_a_pending_retreat(self):
+        route = Route()
+        route.pending, route.approach_x = 'retreat', 610
+        current = np.repeat(np.roll(swords([610]), -100, axis=0)[:, :, None], 3, axis=2)
+        empty = np.zeros_like(current)
+        with patch('worker.room', return_value='doors'):
+            self.assertTrue(same_door_view(empty, empty, RoomText(), route))
+            self.assertFalse(same_door_view(empty, current, RoomText(), route))
+
+    def test_search_can_tolerate_uniform_lighting_with_a_static_hud(self):
+        route = Route()
+        route.background, route.pending = True, 'search'
+        previous = np.full((720, 1280, 3), 44, np.uint8)
+        current = previous + 8
+        current[:222, :220] = previous[:222, :220]
+        with patch('worker.room', return_value='doors'):
+            self.assertTrue(same_door_view(previous, current, RoomText(), route))
+            current[102:117, 39:70] = 245
+            self.assertFalse(same_door_view(previous, current, RoomText(), route))
 
     def test_diagnostic_delays_need_fresh_same_door_view(self):
         for action, delay in (('turn_left', .828), ('turn_left', .89), ('turn_left', 1.094),

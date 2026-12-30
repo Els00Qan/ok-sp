@@ -1,10 +1,12 @@
 """Four-slot rotations shared by the opt-in normal combat mode and weekly trial."""
-from functools import lru_cache
 import cv2
 import numpy as np
 
-from project_paths import ASSETS
 from silver_match import portrait_hint
+from resource_marks import cannon_sight, delivery_ready, delivery_wings, joint_delivery, magazine_rounds
+from combat_resources import DETECTIVES, ammo_marks, gravity_fill, slot_meter
+from skill_icons import skill_icons as _icons
+from combat_light import local_lit_skill
 
 # Active portrait expands and gains a light rim. The inactive portraits
 # retain their number badges. Slot order is top, left, bottom, right.
@@ -15,32 +17,111 @@ _Y-=27
 _X-=27
 
 
-def active_slot(frame):
+def _portrait_rims(frame):
+    return [tuple(frame[y+dy+_Y,x+dx+_X].min(axis=1) for dx,dy in ((0,0),offset))
+          for (x,y),offset in zip(CENTERS,((0,1),(1,1),(2,-2),(-1,0)))]
+
+
+def same_holder(frame, slot, roster, *, loading=False, charging=False):
+    """Confirm an already active portrait on a washed-out floor.
+
+    Only for a stable automatic visit, never to infer a handoff. A single
+    white rim and three contrasting badges must agree with all four faces
+    and a lit glyph or a signed charge on an existing hold. No ring-only fallback.
+    """
+    if (slot not in (1,2,3,4) or not isinstance(frame, np.ndarray)
+            or frame.shape != (720,1280,3) or frame.dtype != np.uint8
+            or not roster or len(roster) != 4 or len(set(roster)) != 4):
+        return False
+    rid = roster[slot-1]
+    # Only maintain a hold already owned by Tinsley. The loading flash
+    # dims the badge or its rim. Two distinct magazine features must
+    # survive before either threshold can change. Never start a new
+    # input, confirm a switch or substitute for another role this way.
+    if loading and (rid != '1509' or slot_meter(frame, rid, 'lance') is None
+                    or slot_meter(frame, rid, 'heavy') is None or cannon_sight(frame)):
+        return False
+    # During a held E the glyph can dim and the ground can turn white.
+    # Retain only a visit with its own legible HUD and strict portrait checks.
+    detective = (charging and rid in DETECTIVES and slot_meter(frame, rid, 'charge') == 100)
+    delivery = (charging and rid == '1013' and
+                (delivery_ready(frame) or delivery_wings(frame) or joint_delivery(frame) is not None))
+    if charging and not (detective or delivery):
+        return False
+    hold_flash = loading or delivery
+    crisp_inactive = True
+    for i, ((x,y), (dx,dy)) in enumerate(zip(CENTERS, _BADGES), 1):
+        badge = frame[y+dy-5:y+dy+6, x+dx-5:x+dx+6].min(axis=2)
+        dark, light = (badge <= 60).mean(), (badge > 85).mean()
+        if i == slot:
+            if dark > (.30 if hold_flash else .20) or light < (.45 if hold_flash else .50):
+                return False
+        elif dark < .45 or light < .06:
+            return False
+        elif dark < .60 or light > .25:
+            crisp_inactive = False
+    white = [max((rim > 205).mean() for rim in pair) for pair in _portrait_rims(frame)]
+    own = white.pop(slot-1)
+    margin = .16 if hold_flash else .18 if detective else .20
+    peer = max(white)
+    lit_skill = any(skill_signal(frame, rid, key) is True for key in ('E', 'Q'))
+    loading_spill = (loading and crisp_inactive and lit_skill and own >= .45
+                     and peer <= .65 and own-peer >= -.05)
+    if own < (.18 if loading else .30) or (own-peer < margin and not loading_spill):
+        return False
+    if read_team(frame) != tuple(roster):
+        return False
+    if loading_spill:
+        return True
+    strong = own >= .35 and own-max(white) >= .30
+    if detective and magazine_rounds(frame) is None:
+        # The rounds can be redrawn halfway through a held E. Require all
+        # four faces, a dominant badge, full charge and the actual E glyph.
+        return strong and skill_signal(frame, rid, 'E') is True
+    if charging and strong:
+        return True
+    # The attack can load steel or hold Susan's delivery with both skills
+    # dark while arena glow partially lifts a neighbouring rim. This helper
+    # only maintains the existing edge; it cannot initiate a hold or handoff.
+    if hold_flash and own >= .35 and own-max(white) >= .16:
+        return True
+    return any(skill_signal(frame, rid, key) is True for key in ('E', 'Q'))
+
+
+def active_slot(frame, *, unavailable=None):
     if not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8:
         return None
     # The expanded portrait drifts slightly toward the hub. Dark scenes
     # can dim its white border while the other three rims stay dark.
-    rims=[tuple(frame[y+dy+_Y,x+dx+_X].min(axis=1) for dx,dy in ((0,0),offset))
-          for (x,y),offset in zip(CENTERS,((0,1),(1,1),(2,-2),(-1,0)))]
+    rims=_portrait_rims(frame)
     scores=[max((rim>130).mean() for rim in pair) for pair in rims]
     first,second=sorted(scores,reverse=True)[:2]
     if first>=.42 and first-second>=.20:
-        return scores.index(first)+1
-    # Pale stone can fill the outer band of the smaller portraits. Require
-    # the same clear winner at a brighter threshold and independent badge
-    # evidence. A missing or covered badge alone never establishes the slot.
-    if first<.75 or second<.50 or first-second<.03:return None
-    winner=scores.index(first)
-    white=[max((rim>175).mean() for rim in pair) for pair in rims]
-    if white[winner]<.55 or white[winner]-max(v for i,v in enumerate(white) if i!=winner)<.30:
-        return None
+        slot=scores.index(first)+1
+        return slot if slot!=unavailable else None
+    # Pale stone can make ALL four outer bands look bright. The largest
+    # low-threshold score can even belong to an inactive portrait. Require
+    # an isolated white rim plus three legible numbered badges and a full
+    # team on this frame. Never infer the slot from a missing badge alone.
+    if second<.50:return None
+    winner=None
+    for threshold,minimum in ((175,.55),(205,.42)):
+        white=[max((rim>threshold).mean() for rim in pair) for pair in rims]
+        best,runner_up=sorted(white,reverse=True)[:2]
+        if best>=minimum and best-runner_up>=.30:
+            winner=white.index(best)
+            break
+    if winner is None or winner+1==unavailable:return None
     for i,((x,y),(dx,dy)) in enumerate(zip(CENTERS,_BADGES)):
+        if i+1==unavailable:continue
         badge=frame[y+dy-5:y+dy+6,x+dx-5:x+dx+6].min(axis=2)
         dark=(badge<=60).mean()
         if i==winner:
             if dark>.35:return None
         elif dark<.55 or (badge>85).mean()<.06:
             return None
+    # PartyRecovery already checked the other three IDs on this frame.
+    if unavailable:return winner+1
     team=read_team(frame)
     if team and len(team)==len(set(team))==4:
         return winner+1
@@ -48,6 +129,7 @@ def active_slot(frame):
 
 class Rotation:
     """An observed change of slot commits a switch, never the key press."""
+    retry_delay = 1.7
     def __init__(self):
         self.slot=self.candidate=self.target=None
         self.count=self.switches=self.retries=0
@@ -102,7 +184,7 @@ class Rotation:
                     self.fallback=True
                     return
                 self.retries+=1
-                self.retry_at=now+1.7
+                self.retry_at=now+self.retry_delay
                 return str(self.target)
             else:
                 # Unplanned handoff: rebase without counting a successful switch.
@@ -117,7 +199,7 @@ class Rotation:
         if key and key.isdigit():
             self.target=int(key)
             self.retries=0
-            self.retry_at=now+1.7
+            self.retry_at=now+self.retry_delay
         return key
 
     def decide(self,now,slot,e_visible,q_visible):
@@ -150,7 +232,7 @@ class ObservedRotation(Rotation):
             self.dim.clear()
         elif self.slot == slot:
             dark = {(slot, k) for k, bright in (('E', e_visible), ('Q', q_visible))
-                    if not bright and k in self.skills.get(slot, 'EQ')}
+                    if bright is not None and not bright and k in self.skills.get(slot, 'EQ')}
             self.spent -= self.dim & dark
             self.dim = dark & self.spent
         previous = self.slot
@@ -169,37 +251,40 @@ LONGWIND=('1001','1509','1013','1014')
 CINDERELLA=('1501','1011','1505','1502')
 
 
-def read_team(frame):
-    if not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8:
+def detective_lineup(roster):
+    """Match only the two ordered presets; keep the observed portrait elsewhere."""
+    if not roster or roster[0] not in DETECTIVES:
         return None
-    result=[]
-    for x,y in CENTERS:
+    for lineup in (DETECTIVE,LONGWIND):
+        if roster[1:]==lineup[1:]:
+            return lineup
+    return None
+
+
+def read_portrait(frame,slot):
+    """Check one slot without relying on a skill graphic shared by two roles."""
+    if (not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3)
+            or frame.dtype!=np.uint8 or slot not in (1,2,3,4)):
+        return None
+    x,y=CENTERS[slot-1]
+    # Try the original crops first. While a portrait shrinks, the circle can
+    # be centred half a pixel to the right. Keep the same score and margin.
+    for extra in (0,1):
         for radius in (21,17,15):
-            crop=frame[y-radius:y+radius+1,x-radius:x+radius]
+            crop=frame[y-radius:y+radius+1,x-radius:x+radius+extra]
             hint=portrait_hint(cv2.resize(crop,(42,43),interpolation=cv2.INTER_CUBIC),runtime=True)
             if hint:
-                result.append(hint[0])
-                break
-        else:return None
+                return hint[0]
+    return None
+
+
+def read_team(frame):
+    result=[]
+    for slot in (1,2,3,4):
+        rid=read_portrait(frame,slot)
+        if not rid:return None
+        result.append(rid)
     return tuple(result)
-
-
-@lru_cache(maxsize=1)
-def _icon_bank():
-    # The roster branch can field any catalogued role, so keep the whole bank.
-    with np.load(ASSETS/'silver_skill_icons.npz',allow_pickle=False) as archive:
-        return {k:cv2.resize(archive[k],(38,38),interpolation=cv2.INTER_AREA)
-                for k in archive.files}
-
-
-@lru_cache(maxsize=None)
-def _icon(key):
-    return _icon_bank().get(key)
-
-
-def _icons():
-    """Keyed skill icons. Callers index by role id plus the icon slot digit."""
-    return _icon_bank()
 
 
 # The HUD is translucent. A red floor or a burst can saturate the entire
@@ -230,19 +315,53 @@ _QUARTERS=tuple(_BAND&(i*_Y_RING>0)&(j*_X_RING>0) for i in (-1,1) for j in (-1,1
 
 
 def lit_skill(frame,rid,key,*,use_ring=False):
-    """Keep existing team rotations on the calibrated glyph reader."""
-    if key not in ('E','Q') or not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3):
-        return False
+    """Boolean compatibility API for callers that only need positive evidence."""
+    return skill_signal(frame,rid,key,use_ring=use_ring) is True
+
+
+def skill_signal(frame,rid,key,*,use_ring=False):
+    """True for lit, False for an identifiable dim glyph, None for unreadable.
+
+    In particular, a failed template match during a flash, a swap or a
+    countdown is never proof of a cast. The cooldown reader works separately.
+    """
+    if (key not in ('E','Q') or not isinstance(rid,str) or not isinstance(frame,np.ndarray)
+            or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8):
+        return None
     x,y,k=(1202,589,'2') if key=='E' else (1130,651,'3')
-    template=_icon(rid+k)
+    catalogue=_icons()
+    template=catalogue.get(rid+k)
     if template is None:
-        return False
+        return None
     patch=cv2.cvtColor(frame[y-22:y+22,x-22:x+22],cv2.COLOR_BGR2GRAY)
     _,score,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(patch,template,cv2.TM_CCOEFF_NORMED))
+    signal=True
     if score<.56:
-        return bool(use_ring and _ring_ready(frame,x,y))
-    glyph=patch[v:v+38,u:u+38]
-    return bool(np.mean(glyph[template>180]>180)>.52)
+        if not use_ring or not _ring_ready(frame,x,y):
+            return True if local_lit_skill(frame,rid,key,template,x,y,catalogue) else None
+    else:
+        glyph=patch[v:v+38,u:u+38]
+        strokes=glyph[template>180]
+        contrast=strokes.mean()-glyph[template<55].mean()
+        core=glyph[template>225]
+        # Preserve the old bright thresholds, including thin resampled strokes.
+        if contrast<24 or (np.mean(strokes>180)<=.52 and
+                (score<.8 or contrast<100 or core.size<32 or np.mean(core>180)<.58)):
+            if local_lit_skill(frame,rid,key,template,x,y,catalogue):
+                return True
+            # Low light on an intact silhouette is usable negative evidence.
+            # Reject glare, near-threshold flicker and a washed-out outline.
+            if contrast<12 or np.mean(strokes>180)>.15 or strokes.mean()>158:
+                return None
+            signal=False
+    # During a swap the portrait can change a frame before the glyph. Do
+    # not let a weak match or a glow override a clear competing silhouette.
+    if score<.88:
+        for other in catalogue.values():
+            if other is template:continue
+            alt=cv2.minMaxLoc(cv2.matchTemplate(patch,other,cv2.TM_CCOEFF_NORMED))[1]
+            if alt>=.74 and alt>score+.12:return None
+    return signal
 
 
 class TeamRotation(Rotation):
@@ -451,18 +570,21 @@ class CinderellaRotation(TeamRotation):
             return 'tap' if now>=self.next_tap else 'idle'
 
 
-def detective_resources(frame):
-    """Read the six bullet marks, gravity bar and HOLD hint in a 720p frame."""
-    bullets=frame[639:650,533:605].min(axis=2)>185
-    marks=bullets.reshape(11,6,12).sum(axis=(0,2))>13
-    # Bright effects can create spurious bullets or cover the gauge.
-    if np.any(marks[1:] & ~marks[:-1]) or bullets.mean()>.61:return None
-    gauge=frame[654:659,533:747].min(axis=2).mean(axis=0)>121
-    fill=int(gauge.sum())
-    if np.count_nonzero(~gauge[:fill])>8:return None
+def detective_resources(frame, readings=None):
+    """Combine the detective's two independent meters with the HOLD hint."""
+    if not isinstance(frame,np.ndarray) or frame.shape!=(720,1280,3) or frame.dtype!=np.uint8:
+        return None
+    if readings is None:
+        # Raw frame analysis used by the offline reader. The live driver
+        # supplies the same readings after checking the meter outline.
+        ammo,fill=ammo_marks(frame),gravity_fill(frame)
+        if ammo==fill==0:return None
+    else:
+        ammo,fill=readings.get('ammo'),readings.get('charge')
+    if ammo is None or fill is None:return None
     label=frame[640:648,790:810].min(axis=2)
-    charged=(fill>=209 and 12<=(label>=126).sum()<=65 and (label<80).sum()>=20)
-    return int(marks.sum()),round(fill*100/len(gauge)),bool(charged)
+    charged=(fill>=98 and 12<=(label>=126).sum()<=65 and (label<80).sum()>=20)
+    return round(ammo*6/100),fill,bool(charged)
 
 
 class DetectiveRotation(TeamRotation):
@@ -472,8 +594,9 @@ class DetectiveRotation(TeamRotation):
         # On the observed weekly team only the two core roles were used.
         # The tutorial's supports are distinct and need separate visits.
         self.exhausted=set()
-        self.sequence=(2,4,3,2,3,4,2,1,2,1) if roster==LONGWIND else (1,2)
-        self.loop=(4,)+self.sequence if roster==LONGWIND else self.sequence
+        longwind=detective_lineup(roster)==LONGWIND
+        self.sequence=(2,4,3,2,3,4,2,1,2,1) if longwind else (1,2)
+        self.loop=(4,)+self.sequence if longwind else self.sequence
         self.step=0
         self.origin=None
         self.resources=None

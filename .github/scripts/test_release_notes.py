@@ -1,6 +1,9 @@
+import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from release_notes import changes, filenames, render
+from release_notes import changes, filenames, render, write_checksums
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -26,11 +29,33 @@ class ReleaseNotesTests(unittest.TestCase):
         notes = render(self.repo, self.tag, self.assets, log)
         self.assertTrue(notes.startswith("- 第一项更新\n- 第二项更新\n"))
         self.assertTrue(notes.rstrip().endswith(
-            "可在 OK-SP「设置 → 应用启动器」填写）。"))
+            "可在发条雀「设置 → 应用启动器」填写）。"))
         self.assertIn("https://mirrorchyan.com/zh/projects?rid=ok-sp", notes)
         self.assertIn("Mirror酱", notes)
         for unwanted in ("安装", "风险", "旧版本内容"):
             self.assertNotIn(unwanted, notes)
+
+    def test_checksums_cover_exact_release_bytes_without_changing_the_notes(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        (folder / "other.bin").write_bytes(b"not published")
+        expected = []
+        for i, name in enumerate(filenames(self.tag)):
+            data = bytes([i]) * (1024 * 1024 + 3)
+            (folder / name).write_bytes(data)
+            expected.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        report = write_checksums(folder, self.tag)
+        self.assertEqual(report.name, "SHA256SUMS.txt")
+        self.assertEqual(report.read_bytes(), "".join(expected).encode("ascii"))
+        self.assertEqual(write_checksums(folder, self.tag).read_bytes(), "".join(expected).encode("ascii"))
+
+    def test_empty_release_asset_cannot_get_a_checksum_report(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        for name in filenames(self.tag):
+            (folder / name).write_bytes(b"asset")
+        (folder / filenames(self.tag)[0]).write_bytes(b"")
+        with self.assertRaises(ValueError):
+            write_checksums(folder, self.tag)
+        self.assertFalse((folder / "SHA256SUMS.txt").exists())
 
     def test_missing_asset(self):
         for name in self.assets:
@@ -52,6 +77,10 @@ class ReleaseNotesTests(unittest.TestCase):
         log = "## OK-SP v0.2.0-beta.1\n- beta\n## OK-SP v0.2.0 · 版本说明\n\n- 本次更新\n## OK-SP v0.1.17\n- old"
         self.assertEqual(changes(self.tag, log), "- 本次更新")
         self.assertEqual(changes("v0.2.1", log), "")
+        self.assertEqual(
+            changes("v1.0.0", "## 发条雀 · SilverPinion v1.0.0 · 正式版\n\n- 品牌升级\n## OK-SP v0.2.29\n- old"),
+            "- 品牌升级",
+        )
 
     def test_invalid_label(self):
         with self.assertRaises(ValueError):

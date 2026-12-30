@@ -21,6 +21,7 @@ class ConfigSafety(unittest.TestCase):
         base=tempfile.TemporaryDirectory()
         self.addCleanup(base.cleanup)
         self.root=Path(base.name)
+        self.audio_target=self.enterContext(patch('automation_ui.audio_target',return_value=None))
 
     def panel(self):
         with patch('app.CONFIG',self.root),patch('app.Worker.loop'), \
@@ -97,15 +98,29 @@ class ConfigSafety(unittest.TestCase):
             self.assertFalse(p.worker.cfg['assume_combat'])
         finally:p.close()
 
+    def test_missing_mute_defaults_on_in_existing_settings_and_manager(self):
+        path=self.root/'settings-standard.json'
+        path.write_text('{"daily_spend":false}',encoding='utf8')
+        with patch('app.sys.argv',['app.py','-t','1','-e','--headless']):
+            p=self.panel()
+            try:
+                self.assertTrue(p.suite.audio.silent.isChecked())
+                self.assertTrue(p.suite.audio._focus_timer.isActive())
+                self.assertFalse(p.suite.audio.observe.isChecked())
+                self.assertIs(json.loads(path.read_text(encoding='utf8'))['background_mute'],True)
+            finally:p.close()
+
     def test_mute_persists_immediately_and_survives_other_saves_and_restart(self):
         path=self.root/'settings-standard.json'
         def settings():
             return json.loads(path.read_text(encoding='utf8'))
         p=self.panel()
         try:
-            self.assertFalse(p.suite.audio.silent.isChecked())
+            self.assertTrue(p.suite.audio.silent.isChecked())
             baseline=settings()
             with patch.object(p.worker,'configure') as configure:
+                p.suite.audio.silent.setChecked(False)
+                self.assertEqual(settings(),dict(baseline,background_mute=False))
                 p.suite.audio.silent.setChecked(True)
                 configure.assert_not_called()
             self.assertEqual(settings(),dict(baseline,background_mute=True))
@@ -116,9 +131,11 @@ class ConfigSafety(unittest.TestCase):
 
         backend=FakeBackend()
         game=backend.add(123,'game')
-        with patch('game_mute._CoreAudio',return_value=backend),patch('automation_ui.is_game',return_value=True), \
-             patch('automation_ui.win32process.GetWindowThreadProcessId',return_value=(1,123)), \
+        self.audio_target.return_value=(8,123,1.)
+        with patch('game_mute._CoreAudio',return_value=backend), \
+             patch('automation_ui.win32process.GetWindowThreadProcessId',return_value=(1,456)), \
              patch('automation_ui.w') as windows:
+            windows.IsIconic.return_value=False
             p=self.panel()
             try:
                 audio=p.suite.audio
@@ -132,6 +149,7 @@ class ConfigSafety(unittest.TestCase):
             finally:p.close()
             self.assertFalse(game.muted)
             self.assertIs(settings()['background_mute'],True)
+        self.audio_target.return_value=None
         p=self.panel()
         try:
             p.suite.audio.silent.setChecked(False)
@@ -141,15 +159,52 @@ class ConfigSafety(unittest.TestCase):
         try:self.assertFalse(p.suite.audio.silent.isChecked())
         finally:p.close()
 
+    def test_focus_changes_do_not_wait_for_capture_or_mute_other_windows(self):
+        backend=FakeBackend()
+        game=backend.add(123,'game')
+        other=backend.add(456,'other')
+        self.audio_target.return_value=(8,123,1.)
+        with patch('game_mute._CoreAudio',return_value=backend),patch('automation_ui.w') as windows, \
+             patch('automation_ui.win32process.GetWindowThreadProcessId',side_effect=lambda h:(1,123 if h==9 else 456)):
+            windows.IsIconic.return_value=False
+            windows.GetForegroundWindow.return_value=10
+            p=self.panel()
+            try:
+                audio=p.suite.audio
+                self.assertTrue(audio.silent.isChecked())
+                self.assertTrue(game.muted and audio._focus_timer.isActive())
+                windows.GetForegroundWindow.return_value=9
+                audio._focus_timer.timeout.emit()
+                self.assertFalse(game.muted)
+                windows.IsIconic.return_value=True
+                audio._focus_timer.timeout.emit()
+                self.assertTrue(game.muted)
+                p.child_mode=True
+                audio._focus_timer.timeout.emit()
+                self.assertFalse(game.muted)
+                p.child_mode=False
+                audio.tick(0)
+                self.assertTrue(game.muted)
+                self.audio_target.return_value=(8,456,2.)
+                audio._focus_timer.timeout.emit()
+                self.assertFalse(game.muted or other.muted)
+                self.audio_target.return_value=(8,123,1.)
+                audio.tick(0)
+                self.assertTrue(game.muted)
+                audio.silent.setChecked(False)
+                self.assertFalse(game.muted or audio._focus_timer.isActive())
+                self.assertTrue(all(key=='game' for key,_ in backend.set_calls))
+            finally:p.close()
+
     def test_mute_during_rotation_does_not_commit_temporary_plan(self):
         p=self.panel()
         try:
             baseline=json.loads(p.cfgpath.read_text(encoding='utf8'))
             p.suite.rotation_ui.original={}
             p.daily_spend.setChecked(not baseline['daily_spend'])
-            p.suite.audio.silent.setChecked(True)
+            p.suite.audio.silent.setChecked(False)
             self.assertEqual(json.loads(p.cfgpath.read_text(encoding='utf8')),
-                             dict(baseline,background_mute=True))
+                             dict(baseline,background_mute=False))
         finally:
             p.suite.rotation_ui.original=None
             p.close()
@@ -180,9 +235,45 @@ class ConfigSafety(unittest.TestCase):
             self.assertIs(json.loads(path.read_text(encoding='utf8'))['background_mute'],False)
         finally:p.close()
 
-    def test_task_preferences_survive_restart_without_paid_actions(self):
+    def test_cafe_claim_toggle_persists_immediately_and_gates_quick_start(self):
         p=self.panel()
-        expected=dict(cafe_mode='peak',cafe_reserve=350,vine_mode='advance',vine_rounds=0,vine_retry=False)
+        try:
+            p.cafe_reserve.setValue(23)
+            p.cafe_claim.setChecked(True)
+            saved=json.loads(p.cfgpath.read_text(encoding='utf8'))
+            self.assertIs(saved.get('cafe_claim'),True)
+        finally:p.close()
+        p=self.panel()
+        try:
+            self.assertTrue(p.cafe_claim.isChecked())
+            self.assertTrue(p.cafe_reserve.isEnabled())
+            self.assertEqual(p.cafe_reserve.value(),23)
+            with patch.object(p.coffee,'start') as start:
+                p.tasks.quick['coffee'].click()
+                start.assert_not_called()
+            p.cafe_claim.setChecked(False)
+            self.assertIs(json.loads(p.cfgpath.read_text(encoding='utf8'))['cafe_claim'],False)
+        finally:p.close()
+        p=self.panel()
+        try:
+            self.assertFalse(p.cafe_claim.isChecked() or p.cafe_reserve.isEnabled())
+            self.assertEqual(p.cafe_reserve.value(),23)
+        finally:p.close()
+
+    def test_invalid_coffee_settings_never_default_to_unreserved_claims(self):
+        path=self.root/'settings-standard.json'
+        for v in ({'cafe_reserve':None},{'cafe_reserve':True},{'cafe_reserve':-1},
+                  {'cafe_reserve':2**31},{'cafe_claim':1},{'cafe_mode':'unknown'}):
+            data=dict(cafe_reserve=40,cafe_mode='peak',cafe_claim=True)
+            data.update(v)
+            path.write_text(json.dumps(data),encoding='utf8')
+            p=self.panel()
+            try:self.assertFalse(p.cafe_claim.isChecked(),v)
+            finally:p.close()
+
+    def test_task_preferences_survive_restart_without_vine_claim_or_exit(self):
+        p=self.panel()
+        expected=dict(cafe_mode='peak',cafe_reserve=350,cafe_claim=True,vine_mode='advance',vine_rounds=0,vine_retry=False)
         try:
             p.cafe_claim.setChecked(True)
             p.vine_claim.setChecked(True)
@@ -191,12 +282,13 @@ class ConfigSafety(unittest.TestCase):
                 p.suite.plans.set_widgets({key:value},apply=True)
                 stored=json.loads(p.cfgpath.read_text(encoding='utf8'))
                 self.assertEqual(stored[key],value)
-                self.assertFalse({'cafe_claim','vine_claim','daily_exit'} & stored.keys())
+                self.assertFalse({'vine_claim','daily_exit'} & stored.keys())
         finally:p.close()
         p=self.panel()
         try:
             self.assertEqual(p.suite.plans.preferences(),expected)
-            self.assertFalse(p.cafe_claim.isChecked() or p.vine_claim.isChecked() or p.daily_exit.isChecked())
+            self.assertTrue(p.cafe_claim.isChecked())
+            self.assertFalse(p.vine_claim.isChecked() or p.daily_exit.isChecked())
             p.tasks.reset['coffee'].click()
             p.tasks.reset['vine'].click()
             stored=json.loads(p.cfgpath.read_text(encoding='utf8'))
@@ -216,7 +308,7 @@ class ConfigSafety(unittest.TestCase):
         try:
             previous=p.cfgpath.read_bytes()
             with patch('app._atomic_write_text',side_effect=OSError('disk full')):
-                p.suite.audio.silent.setChecked(True)
+                p.suite.audio.silent.setChecked(False)
             self.assertIn('配置保存失败',p.config_warning)
             p.save_config()
             self.assertEqual(previous,p.cfgpath.read_bytes())

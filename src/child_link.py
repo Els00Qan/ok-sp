@@ -65,7 +65,8 @@ def packets(socket):
 
 
 def snapshot(panel,task):
-    # Claim switches are intentionally not persisted across application launches.
+    # Use the caller's active options, including timed overrides and
+    # session-only claim switches, even if a child has saved preferences.
     if task not in TASKS:raise ValueError('不支持的子会话任务')
     result=dict(task=task,temporary=panel.suite.plans.temporary(),
                 daily_exit=task=='daily' and panel.daily_exit.isChecked())

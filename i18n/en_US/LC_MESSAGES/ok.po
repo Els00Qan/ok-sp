@@ -10,13 +10,13 @@ msgid "每日任务"
 msgstr "Daily Tasks"
 
 msgid "咖啡工坊"
-msgstr "Coffee Workshop"
+msgstr "Coffeehouse"
 
 msgid "希尔伯特旅馆"
-msgstr "Hilbert Hotel"
+msgstr "Hilbert's Hotel"
 
 msgid "红藤秘弈"
-msgstr "Crimson Vine"
+msgstr "Scarlet Gambit"
 
 msgid "已保存的任务队列"
 msgstr "Saved Task Queue"

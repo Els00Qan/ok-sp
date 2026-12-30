@@ -1,6 +1,8 @@
 """Window-scoped daily route. No arbitrary popup confirmation and no stamina refills."""
+from key_catalog import hotkey_name, hotkey_vk
 import time
-from resilience import PauseBackoff
+import threading
+from resilience import PauseBackoff,same_nav_point
 from contextlib import contextmanager
 from dataclasses import replace
 from PySide6.QtCore import Signal
@@ -8,17 +10,21 @@ from training_batch import TrainingProgress
 from silver_match import ITEMS, TARGETS
 import cv2
 from actions import BasicAttack, InputAttempt, down, perform, background_input, background_combat, background_dropdown
-from combat import Guard, SimpleModeWatch, active, combat_frame_limit, defense_strip
+from combat import Guard, PriorityFrame, SimpleModeWatch, active, combat_frame_limit, defense_strip
 from combat_health import HoldWatch
+from defense_hp import DefenseHP
 from affairs import ACTIVITY_CAP,CafeHubBlocked,service_screen
 import daily_vision as dv
+import assist_prompt
 import return_navigation
 import daily_roam as roam
 import game_exit
 from viewport import Viewport, client_point, task_frame
 from entry import Entry, Cue, READY, PERMISSION, focus, owner
 from screen import Capture, CaptureUnavailable, StaleFrame, binding, game_identity, is_game, locate, read_only, w
-from simple_combat import ARROW_X, EXPANSIONS, Setup, verified_this_run, remember_verified
+from simple_combat import (ARROW_X, EXPANSIONS, Setup, verified_this_run, remember_verified,
+                           forget_verified, combat_menu_visible)
+from combat_dispatch import attack_options, refusal
 from vision import Vision, Seen, interaction_label
 from ui_guard import StableRegion, UiOperation, hotel_handoff, note_gesture, trace_ui
 
@@ -26,6 +32,7 @@ clock=time.monotonic
 F2=('roam','training','todo')
 EVENTS=('events','first','opening')
 PASS=('pass_tasks','pass_track')
+REMATCH_REVIEW='历练 · 再来一次后未进入战斗，已停止 · 上局已记账，未重启或重复领奖，请核对游戏画面'
 START_PAGES={
     'return_ui':'可返回的其他页面',
     'city_activity':'城中动向','city_affairs':'万能事务',
@@ -36,6 +43,7 @@ START_PAGES={
     'estate_city':'城市地产','estate_list':'协助总览','estate_report':'协助报告','estate_team':'协助编队',
     'settings':'游戏设置','combat':'战斗设置','bag':'消耗品背包','map':'副本地图','detail':'历练详情',
     'party':'周本搭档','battle':'历练战斗','loot':'历练奖励点','weekly_loot':'周本奖励点',
+    'assist_prompt':'辅助化解提示',
     'claim':'历练领取页','result':'历练结算','cafe_menu':'咖啡营业菜单','cafe_exit':'退出咖啡工坊','pin':'思维图钉传送提示',
 }
 IN_PROGRESS=('party','battle','loot','weekly_loot','claim')
@@ -64,6 +72,9 @@ def gate_open(img,reader,plan):
 
 def start_stage(img,reader,plan,layout=None):
     """Shared by the login watcher and the fresh two-frame check before acting."""
+    if assist_prompt.panel(img,layout):
+        if plan.budget and assist_prompt.cancel_point(reader,img,layout):return 'assist_prompt'
+        return ''
     state=dv.navigation(img)
     if not state and plan.rewards and plan.coffee:
         hub=coffee_hub(img,reader)
@@ -84,6 +95,9 @@ def start_stage(img,reader,plan,layout=None):
     if state in ('claim','detail') and not plan.budget:return ''
     if state in ('estate_report','estate_team') and not plan.estate:return ''
     if not state and dv.has(dv.gray(img),'home') and roam.in_bag(img,reader):return 'bag'
+    # Don't run result OCR on ordinary HUD frames or let generic UI recovery
+    # dismiss an English receipt before takeover verifies it.
+    if not state and dv.english_result_cost(reader,img):return 'result'
     if state not in START_PAGES and return_navigation.available(img,state,reader=reader):return 'return_ui'
     if not state and plan.budget and gate_open(img,reader,plan):return 'gate'
     return state if state in START_PAGES else ''
@@ -195,6 +209,7 @@ class Ledger:
     def __init__(self,plan):
         self.plan=plan
         self.limit=plan.total_budget
+        self.balance_checked=False
         self.training=TrainingProgress(plan.training) if plan.training else None
         self.confirmed=0
         self.leisure=0
@@ -208,6 +223,7 @@ class Ledger:
         self.completed_steps=set()
         self.item_used=False
         self.pending=0
+        self.rematch_pending=False
         self.remaining=None
         self.pass_capped=False
         self.weekly_trial=False
@@ -265,7 +281,7 @@ class Ledger:
         return self.training.allowance(self.plan.name,available)
 
     def advance(self):
-        if not self.training or self.left:return False
+        if not self.training or self.left or not self.training.batch.needs:return False
         if self.pending:raise roam.ReviewRequired('培养目标上次领取待核对，未换本')
         if self.weekly_trial:
             self.training.weekly=0
@@ -273,7 +289,7 @@ class Ledger:
         target=self.training.next_target(self.plan.name,self.limit-self.confirmed)
         if not target:return False
         need,amount=target
-        self.plan=replace(self.plan,group=need.group,name=need.name,budget=amount)
+        self.plan=replace(self.plan,group=need.group,name=need.name,budget=self.plan.target_budget(amount))
         self.weekly_trial=False
         return True
 
@@ -281,7 +297,11 @@ class Ledger:
         # Freeze the number of whole claims before travel. Regeneration cannot add a run.
         # Keep the last 30 points for a regular target after a weekly boss.
         unit=30 if self.training else self.plan.unit
-        self.limit=min(self.limit,self.confirmed+available//unit*unit)
+        if type(available)!=int or not 0<=available<=dv.MAX_STAMINA:
+            raise RuntimeError('当前体力与上次结算预期不符，请核对')
+        usable=max(0,available-self.plan.reserve)
+        self.limit=min(self.limit,self.confirmed+usable//unit*unit)
+        self.balance_checked=True
 
     def choice(self,b):
         if self.pending or not b or b.unit!=self.plan.unit:
@@ -291,12 +311,14 @@ class Ledger:
             raise RuntimeError('跨周或优先周本尚未核对周本次数，未领取')
         if self.remaining is not None and not self.remaining<=b.available<=self.remaining+3:
             raise RuntimeError('当前体力与上次结算预期不符，请核对')
-        return b.choose(self.left,self.plan.double)
+        # Recheck the reserve even on takeover, where no menu was visible.
+        return b.choose(min(self.left,max(0,b.available-self.plan.reserve)),self.plan.double)
 
     def reserve(self,b):
         choice=self.choice(b)
         if not choice or choice!=b.selected:
             raise RuntimeError('余额不足或领取倍率不符，未确认领取')
+        if self.plan.by_balance:self.cap_to_balance(b.available)
         self.pending=b.unit*choice
         self.remaining=b.available-self.pending
 
@@ -317,13 +339,18 @@ class Ledger:
             self.weekly_remaining-=self.pending//self.plan.unit
         self.confirmed+=self.pending
         self.pending=0
-        return min(self.left,self.remaining)>=self.plan.unit
+        self.rematch_pending=False
+        return min(self.left,self.remaining-self.plan.reserve)>=self.plan.unit
 
     def summary(self):
         if not self.plan.budget:msg='本次未分配历练预算'
         elif not self.limit:msg='体力不足一份，已跳过历练'
+        elif self.plan.by_balance and not self.balance_checked:msg='历练按余额执行'
         else:msg=f'历练 {self.confirmed}/{self.limit} 点'
-        if self.plan.budget_source:msg+=f' · 预算 {self.plan.total_budget} 点（{self.plan.budget_source}）'
+        if self.plan.by_balance:
+            msg+=f' · 保留体力 {self.plan.reserve} 点'
+            if self.plan.budget_source:msg+=' · '+self.plan.budget_source
+        elif self.plan.budget_source:msg+=f' · 预算 {self.plan.total_budget} 点（{self.plan.budget_source}）'
         if self.training and self.training.summary():msg+=' · '+self.training.summary()
         if self.leisure:msg+=f' · 咖啡 {self.leisure} 点空闲行程'
         if self.weekly_trial or (self.training and self.training.exhausted):msg+=' · 周本次数已用完，本场无奖励'
@@ -341,8 +368,61 @@ class RewardSearchStopped(RuntimeError):
     final=True
 
 
+def cancel_assist_prompt(route):
+    """Decline this one optional setting, never a generic confirmation."""
+    route.attack.release()
+    vanished=False
+    def visible(img):
+        return assist_prompt.panel(img,route.shape)
+    def check(img):
+        nonlocal vanished
+        vanished=not visible(img)
+        if vanished:return None
+        return assist_prompt.cancel_point(route.reader,img,route.shape)
+    def read(img):
+        return check(img) if visible(img) else 'gone'
+    def after_click(img):
+        if visible(img):return None
+        if not vanished:return 'closed'
+        if active(img):return 'battle'
+        if dv.weekly_complete(img):return 'weekly_loot'
+        if dv.prompt(img,'take',route.reader):return 'loot'
+        if dv.navigation(img)=='world':return 'world'
+
+    reason='历练 · 未核实辅助化解提示和取消按钮，已停止操作，请手动处理'
+    try:
+        point=route.stable(read,reason,4)
+    except ObservationTimeout:
+        raise roam.ReviewRequired(reason) from None
+    if point=='gone':return
+    if route.book.pending or getattr(route.book,'rematch_pending',False):raise roam.ReviewRequired(reason)
+    attempt=InputAttempt()
+    epoch=route.epoch
+    route.note('历练 · 检测到辅助化解提示，选择「取消」以保留当前设置')
+    reason='历练 · 未确认辅助化解提示已关闭，已停止操作，未重复点击'
+    try:
+        # Re-read the full dialog on a fresh frame, including after a cursor wait.
+        route.send('click',point,.25,page_check=check,click_attempt=attempt)
+    except Exception as exc:
+        if attempt.pressed:raise roam.ReviewRequired(reason) from None
+        # The user may have closed the prompt as the pointer settled. Never
+        # resend. Only resume on a verified game scene in the same session.
+        if (not vanished or not isinstance(exc,RuntimeError) or attempt.switched
+                or route.epoch!=epoch or not route.valid()):raise
+    try:
+        route.stable(after_click,reason,4)
+    except Exception as exc:
+        if attempt.pressed or isinstance(exc,ObservationTimeout):
+            raise roam.ReviewRequired(reason) from None
+        raise
+    if not vanished:route.note('历练 · 已取消辅助化解提示，重新识别当前画面')
+
+
 class RewardApproach:
     """One dungeon fight. Turn first and re-check after every short step."""
+    ORDINARY_APPROACH=120
+    ORDINARY_STALL=20
+
     def __init__(self,weekly=False):
         self.weekly=weekly
         self.scan_right=True
@@ -362,6 +442,26 @@ class RewardApproach:
         self.detours=0
         self.reframes=0
         self.deadline=65
+        # Ordinary dungeons get a progress-aware approach window that starts
+        # only when a trusted reward target is found. Focus/capture changes
+        # invalidate positions without granting a fresh window.
+        self.active=False
+        self.timed=False
+        self.progress_at=0.
+        self.target=None
+        self.progress_view=None
+        self.progress_dir=None
+        self.progress_history=[]
+        self.elapsed=0.
+        self.raw_elapsed=None
+        self.frame_time=None
+        self.origin_candidate=None
+        self.prompt_latched=False
+        self.guide_side=0
+        self.guide_flips=0
+        self.guide_flip_at=None
+        self.guide_present=False
+        self.loss_events=[]
         self.reset_scan_feedback()
 
     def reset_scan_feedback(self):
@@ -369,14 +469,146 @@ class RewardApproach:
         self.still_scans=0
         self.manual_since=None
 
+    def dismiss_assist(self,route):
+        # Neither a take prompt nor a turn from before the dialog is fresh.
+        # Keep the movement limits and the two-frame F requirement.
+        self.invalidate_view()
+        self.reset_scan_feedback()
+        self.missing_since=None
+        cancel_assist_prompt(route)
+
     def invalidate_view(self):
         # Focus and capture changes invalidate positions, not the search budget
         # or the user's opportunity to align the camera without interference.
-        self.prior=self.turn_origin=self.scan_view=None
+        self.prior=self.turn_origin=self.scan_view=self.target=self.progress_view=None
         self.pending=self.static_turns=self.still_scans=self.blocked=0
         self.strafe=self.orb_seen=False
         self.recent_maps.clear()
         self.detour.clear()
+        self.progress_dir=None
+        self.progress_history.clear()
+        self.guide_side=0
+        self.guide_flips=0
+        self.guide_flip_at=None
+        self.guide_present=False
+        self.loss_events.clear()
+
+    def normalize_time(self,elapsed):
+        if self.raw_elapsed is None:
+            self.raw_elapsed=elapsed
+            self.elapsed=elapsed
+            return self.elapsed
+        # A fighting or animation frame can restart the caller's origin. Keep
+        # the already-counted approach time instead of rewinding or inflating it.
+        if elapsed>self.raw_elapsed:
+            self.elapsed+=elapsed-self.raw_elapsed
+            self.raw_elapsed=elapsed
+        return self.elapsed
+
+    def accept_time(self,raw,allow_same_zero=False):
+        """Reject late or repeated frames before they can drive an input.
+
+        A genuine caller-origin restart starts near zero. It is held for one
+        frame and only rebased if the following frame continues that new
+        origin; a lone old frame can never rewind or inflate the budget.
+        """
+        if self.frame_time is None:
+            self.frame_time=raw
+            self.raw_elapsed=raw
+            self.elapsed=raw
+            return True,self.elapsed
+        candidate=self.origin_candidate
+        if candidate is not None:
+            if (raw>candidate and raw<=.5 and raw<self.frame_time
+                    and self.frame_time-raw>1.0):
+                delta=raw-candidate
+                self.origin_candidate=None
+                self.frame_time=raw
+                self.raw_elapsed=raw
+                self.elapsed+=max(0.,delta)
+                return True,self.elapsed
+            if raw>=self.frame_time:
+                self.origin_candidate=None
+        if raw<self.frame_time:
+            # A lone old frame is always intercepted. Only a near-zero
+            # possible origin change is remembered for the next frame.
+            if candidate is None and 0<=raw<=.5 and self.frame_time-raw>1.0:
+                self.origin_candidate=raw
+            return False,self.elapsed
+        if raw==self.frame_time and not (allow_same_zero and raw==0):
+            return False,self.elapsed
+        self.origin_candidate=None
+        self.frame_time=raw
+        if raw>self.raw_elapsed:
+            self.elapsed+=raw-self.raw_elapsed
+            self.raw_elapsed=raw
+        return True,self.elapsed
+
+    def start_timing(self,elapsed):
+        # The old 65s cap also counted post-fight animation and the initial
+        # search. Start the ordinary approach window at the trusted target and
+        # never renew it, so a recognition loop cannot extend it indefinitely.
+        if self.weekly or self.timed:return
+        self.timed=True
+        self.progress_at=elapsed
+        self.deadline=max(self.deadline,elapsed+self.ORDINARY_APPROACH)
+
+    def mark_progress(self,img,pos,elapsed):
+        if self.weekly:return
+        # Compare to the last accepted position, so small real steps add
+        # up but the marker's own bobbing never buys a fresh travel window.
+        point=pos[:2]
+        moved=False
+        if self.target is None:
+            self.target=point
+            self.progress_dir=None
+            self.progress_history=[(elapsed,point[0],point[1])]
+        else:
+            dx=point[0]-self.target[0]
+            dy=point[1]-self.target[1]
+            if max(abs(dx),abs(dy))>=10:
+                # Only a return towards an older, distinct anchor counts as
+                # a revisit. Comparing every frame to the preceding frame
+                # suppressed sustained motion in small steps. Refresh a
+                # revisited anchor's time without moving it with the jitter.
+                recent=[row for row in self.progress_history if elapsed-row[0]<=2.5]
+                radius=min(30,max(abs(dx),abs(dy)))
+                revisit=next((row for row in reversed(recent)
+                              if max(abs(point[0]-row[1]),abs(point[1]-row[2]))<radius),None)
+                if revisit is None:
+                    self.target=point
+                    self.progress_dir=(dx,dy)
+                    moved=True
+                    anchor=point
+                else:
+                    recent.remove(revisit)
+                    anchor=revisit[1:]
+                self.progress_history=recent[-7:]+[(elapsed,*anchor)]
+        if img is not None:
+            view=self.scenery(img)
+            if self.progress_view is not None and (cv2.absdiff(self.progress_view,view)>12).mean()>.14:
+                moved=True
+                self.target=point
+                self.progress_dir=None
+                self.progress_history=[(elapsed,point[0],point[1])]
+            self.progress_view=view
+        if moved:self.progress_at=elapsed
+
+    def guard_turn(self,side,elapsed):
+        """Stop ping-ponging when the reward guide keeps flipping sides."""
+        if not side:return
+        if self.guide_side and side!=self.guide_side:
+            if self.guide_flip_at is None or elapsed-self.guide_flip_at>8:
+                self.guide_flips=1
+            else:
+                self.guide_flips+=1
+            self.guide_flip_at=elapsed
+            if self.guide_flips>=3:
+                raise RewardSearchStopped('奖励点指引反复变化，已停止转向，请对准后重新接手')
+        elif self.guide_side==side and self.guide_flip_at is not None and elapsed-self.guide_flip_at>8:
+            self.guide_flips=0
+            self.guide_flip_at=None
+        self.guide_side=side
 
     @staticmethod
     def scenery(img):
@@ -445,7 +677,7 @@ class RewardApproach:
             self.recent_maps=(self.recent_maps+[tile])[-5:]
             self.blocked=self.blocked+1 if repeated else 0
             if self.blocked<3:return False
-            if self.detours>=2:raise RuntimeError('奖励点附近仍有障碍，已停止移动')
+            if self.detours>=2:raise RewardSearchStopped('奖励点附近仍有障碍，已停止移动')
             side='left' if not self.detours else 'right'
             self.detours+=1
             self.blocked=0
@@ -458,7 +690,17 @@ class RewardApproach:
         return True
 
     def step(self,route,img,elapsed):
-        if elapsed>self.deadline:raise RewardSearchStopped('未能靠近历练奖励点，已停止，请对准后重新接手')
+        ok,elapsed=self.accept_time(elapsed,allow_same_zero=(self.prior=='take' and elapsed==0))
+        if not ok:return False
+        if not self.weekly:
+            self.active=True
+        # Enforce the hard cap before reading a late target or sending F.
+        if elapsed>self.deadline:
+            raise RewardSearchStopped('未能靠近历练奖励点，已停止，请对准后重新接手')
+        # Weekly rewardless runs also approach the marker outside _battle.
+        if assist_prompt.panel(img,getattr(route,'shape',None)):
+            self.dismiss_assist(route)
+            return False
         try:
             return self.approach(route,img,elapsed)
         except MovementBlocked:
@@ -476,9 +718,14 @@ class RewardApproach:
             self.reset_scan_feedback()
             self.missing_since=None
             self.pending=0
+            self.guide_present=False
             route.wait(.12)
             return False
         if dv.prompt(img,'take',getattr(route,'reader',None)):
+            # The first prompt ends the approach immediately. Missing or
+            # flickering prompt frames never authorize another movement.
+            self.prompt_latched=True
+            self.start_timing(elapsed)
             self.reset_scan_feedback()
             self.pending=0
             if previous=='take':
@@ -487,6 +734,12 @@ class RewardApproach:
                 return True
             self.prior='take'
             self.settle_until=elapsed+.65
+        elif self.prompt_latched:
+            # A flicker or lost prompt is held read-only. F still requires
+            # two consecutive fresh matching prompt frames.
+            self.pending=0
+            route.wait(.10)
+            return False
         elif elapsed<self.settle_until:
             # A prompt can flicker while the character brakes. No more steps
             # or turns until it settles. F still needs two consecutive hits.
@@ -498,6 +751,11 @@ class RewardApproach:
             # to prove itself through the marker instead of freezing.
             pos=dv.weekly_marker(img) if self.weekly else dv.marker(img)
             if not pos:
+                if self.guide_present:
+                    self.guide_present=False
+                    self.loss_events=[t for t in self.loss_events if elapsed-t<=8]+[elapsed]
+                    if len(self.loss_events)>=4:
+                        raise RewardSearchStopped('奖励点指引反复丢失，已停止移动，请对准后重新接手')
                 self.detour.clear()
                 self.recent_maps.clear()
                 self.blocked=0
@@ -509,16 +767,25 @@ class RewardApproach:
                     self.search(route,img,elapsed)
                     return False
             else:
+                self.guide_present=True
                 self.reset_scan_feedback()
+                gap=None if self.missing_since is None else elapsed-self.missing_since
                 self.missing_since=None
+                if gap is not None and gap>=.75:self.pending=0
                 stable=(isinstance(previous,tuple) and abs(previous[0]-pos[0])<60
                         and abs(previous[1]-pos[1])<50)
                 if not stable:self.pending+=1
+                trusted=stable or self.pending>=2
+                if trusted and not self.weekly:
+                    self.start_timing(elapsed)
+                    self.mark_progress(img,pos,elapsed)
                 # The marker animates slightly while turning. After two
                 # position-reading frames without the strict pair, act on the
                 # latest reading instead of freezing forever on prior checks.
-                if stable or self.pending>=2:
+                if trusted:
                     self.pending=0
+                    if not self.weekly and elapsed-self.progress_at>self.ORDINARY_STALL:
+                        raise RewardSearchStopped('奖励点靠近没有进展，已停止，请对准后重新接手')
                     self.scans=0  # reset the search budget for either mode
                     self.scan_right=pos[0]>640
                     if not (self.moves or self.turns or self.back_steps):
@@ -534,19 +801,32 @@ class RewardApproach:
                         behind=pos[1]>410 or (not self.orb_seen and pos[1]<=140 and abs(pos[0]-640)<190)
                         if (self.strafe or self.back_steps) and self.bypass(route,img,behind):return False
                         if behind:
-                            if self.back_steps>=18:raise RuntimeError('未能靠近身后的奖励点')
+                            if self.back_steps>=18:
+                                raise RewardSearchStopped('未能靠近身后的奖励点')
                             self.back_steps+=1
                             route.send('back',delay=.26)
                             return False
+                    if not self.weekly and not background and pos[1]>410:
+                        # Foreground bottom/side off-camera arrow: it is a
+                        # turn cue only, never permission to walk into it.
+                        if self.turns>=120:
+                            raise RewardSearchStopped('未能对准奖励点，已停止转向')
+                        self.turns+=1
+                        side=-1 if pos[0]<640 else 1 if pos[0]>640 else (1 if self.scan_right else -1)
+                        self.guard_turn(side,elapsed)
+                        route.send('turn_left' if side<0 else 'turn_right',pos,.12)
+                        return False
                     if abs(pos[0]-640)>(48 if self.weekly else 86):
                         if background and self.weekly:
                             # UMG mouse movement may leave the camera fixed. Walk
                             # laterally toward the current marker and re-read it.
                             if self.moves>=60:raise RewardSearchStopped('周本奖励点仍未靠近，已停止移动')
                             self.moves+=1
+                            self.guard_turn(-1 if pos[0]<640 else 1,elapsed)
                             route.send('left' if pos[0]<640 else 'right',delay=.15)
                             return False
-                        if self.turns>=120:raise RuntimeError('未能对准奖励点，已停止转向')
+                        if self.turns>=120:
+                            raise RewardSearchStopped('未能对准奖励点，已停止转向')
                         self.turns+=1
                         if background:
                             if self.turn_origin and abs(pos[0]-self.turn_origin[0])<9 and abs(pos[1]-self.turn_origin[1])<9:
@@ -557,17 +837,26 @@ class RewardApproach:
                                 self.strafe=True
                                 route.note('历练 · 后台镜头未转动，按奖励标记侧移对准')
                             if self.strafe:
-                                if self.turns>=36:raise RuntimeError('侧移未能靠近奖励点，已停止移动')
+                                if self.turns>=36:
+                                    raise RewardSearchStopped('侧移未能靠近奖励点，已停止移动')
+                                self.guard_turn(-1 if pos[0]<640 else 1,elapsed)
                                 route.send('left' if pos[0]<640 else 'right',pos,.32)
                                 return False
+                        self.guard_turn(-1 if pos[0]<640 else 1,elapsed)
                         route.send('turn_left' if pos[0]<640 else 'turn_right',pos,.12)
                     else:
                         self.turn_origin=None
-                        if self.moves>=36:raise RuntimeError('未能靠近奖励点，已停止移动')
+                        if self.moves>=36:
+                            raise RewardSearchStopped('未能靠近奖励点，已停止移动')
                         self.moves+=1
                         # The badge sticks to the top of the HUD arc at close
                         # range. A long stride here can cross the entire F zone.
-                        if pos[1]<=135 or self.moves>2:
+                        # A far-side weekly boss can leave the loop a full arena
+                        # away. Measure each fresh frame instead of exhausting
+                        # the step budget with short taps after just two strides.
+                        width=dv.weekly_loop_width(img,pos) if self.weekly else None
+                        close=width>76 if width is not None else self.moves>2
+                        if pos[1]<=135 or close:
                             route.send('near',delay=.25)
                         else:
                             route.send('walk',delay=.17)
@@ -576,6 +865,7 @@ class RewardApproach:
         else:
             self.reset_scan_feedback()
             self.missing_since=None
+            self.guide_present=False
         route.wait(.10)
         return False
 
@@ -584,10 +874,11 @@ class ObservationTimeout(RuntimeError):
     """A bounded read ended without two matching frames."""
 
 
-def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=None):
+def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=None,retries=None,same=None):
     """Only repeat a read inside the current transaction, never the action."""
     pauses=PauseBackoff()
     options={'still':still} if still is not None else {}
+    if same is not None:options['same']=same
     def guard():
         check=getattr(getattr(route,'job',None),'handoff_check',None)
         if check:
@@ -602,9 +893,10 @@ def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=
         try:
             value=route.stable(read,reason,timeout=timeout,**options)
         except (ObservationTimeout,StaleFrame,CaptureUnavailable) as exc:
-            if isinstance(exc,ObservationTimeout) and retry_if and not retry_if():
+            if (retries==0 or isinstance(exc,ObservationTimeout) and retry_if and not retry_if()):
                 if pauses.count:guard()
                 raise
+            if retries is not None:retries-=1
             # This also covers the period between a debit and its receipt.
             # A window change must never become an ordinary task retry.
             op=hotel_handoff()
@@ -625,6 +917,12 @@ def wait_observation(route,read,reason,timeout,*,key='page',still=None,retry_if=
         else:
             if pauses.count:guard()
             return value
+
+
+def nav_target(route,read,reason,*,same=same_nav_point):
+    # A slow menu opening only retries observation. The caller issues
+    # input once it has a pair of fresh reads for the same named control.
+    return wait_observation(route,read,reason,7,key='navigation',retries=2,same=same)
 
 
 class Route:
@@ -662,7 +960,7 @@ class Route:
     def valid(self,allow_background=None):
         if allow_background is None:allow_background=self.plan.background
         if self.stop.is_set():return False
-        if down(0x77):
+        if down(hotkey_vk()):
             self.stop.set()
             return False
         original=vars(self).get('run_identity')
@@ -672,7 +970,7 @@ class Route:
         return (allow_background or w.GetForegroundWindow()==self.h) and not w.IsIconic(self.h)
 
     def wait(self,seconds):
-        if down(0x77) or self.stop.wait(seconds):
+        if down(hotkey_vk()) or self.stop.wait(seconds):
             self.stop.set()
             raise RuntimeError('已停止日常')
 
@@ -683,9 +981,15 @@ class Route:
             if not self.valid(allow_background):
                 self.wait_focus(allow_background)
             foreground=w.GetForegroundWindow()==self.h
+            priority=vars(self).get('battle_priority')
+            queued=priority.take((self.h,self.epoch,foreground)) if priority else None
             try:
-                raw=self.cam.grab(self.h)
-            except StaleFrame:
+                if queued:
+                    raw,stamp,_=queued
+                else:
+                    raw=self.cam.grab(self.h)
+                    stamp=clock()
+            except (StaleFrame,CaptureUnavailable):
                 self.attack.release()
                 if not self.valid(allow_background):raise
                 if stale_since is None:
@@ -701,7 +1005,7 @@ class Route:
                 trace_ui('daily','capture','focus_changed')
                 self.wait(.05)
                 continue
-            self.stamp=clock()
+            self.stamp=stamp
             if vars(self).get('last_background') is foreground:
                 # Switching between two successful grabs also invalidates the
                 # first read. Never combine a background and foreground bill.
@@ -719,7 +1023,10 @@ class Route:
             if self.frame_adapter is not None:
                 hud=self.frame_adapter(layout,raw,hud)
             img=task_frame(hud)
-            if self.valid(allow_background):return img
+            if self.valid(allow_background):
+                remember=getattr(getattr(self,'reader',None),'remember_uid_frame',None)
+                if remember:remember(img,hud)
+                return img
             self.wait_focus(allow_background)
 
     def wait_focus(self,allow_background):
@@ -789,7 +1096,7 @@ class Route:
             trace_ui('daily','bill','timeout',elapsed_ms=elapsed)
         raise ObservationTimeout(reason)
 
-    def page(self,*names,timeout=9,starting=False):
+    def page(self,*names,timeout=9,starting=False,retries=None):
         anchor=None
         def check(img):
             nonlocal anchor
@@ -806,10 +1113,11 @@ class Route:
             if not s and not starting and 'world' in names and gate_open(img,self.reader,self.plan):
                 s='world'
             return s if s in names else None
-        return wait_observation(self,check,'未识别到预期页面',timeout)
+        reason='侦探行令领取后未确认回执或页签' if 'pass_receipt' in names else '未识别到预期页面'
+        return wait_observation(self,check,reason,timeout,retries=retries)
 
     def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,nav_label='',weekly_reframe=False,
-             page_check=None,click_attempt=None,dropdown_owner=None):
+             page_check=None,click_attempt=None,dropdown_owner=None,training_strip=False,goal_list=False,wait_cursor=False):
         original=vars(self).get('run_identity')
         menu=move=='menu'
         step='menu' if menu else 'input'
@@ -844,15 +1152,28 @@ class Route:
                 if not self.valid() or self.shape!=shape or self.epoch!=epoch:return False
                 if not force and clock()-self.stamp<1.1:return True
                 fresh=nav_check(self.frame())
-                return (self.shape==shape and self.epoch==epoch and clock()-self.stamp<1.1
-                        and bool(fresh) and len(fresh)==len(point)
-                        and all(abs(a-b)<=5 for a,b in zip(fresh,point)))
+                if (not self.valid() or self.shape!=shape or self.epoch!=epoch
+                        or clock()-self.stamp>=1.1):return False
+                return None if fresh is None else same_nav_point(fresh,point)
+            def reacquire_nav():
+                # The user may have moved the pointer during a menu animation.
+                # A blank breaks the pair. An explicit change ends this gesture.
+                matches=0
+                for index in range(5):
+                    if index:self.wait(.13)
+                    if self.book.pending or self.book.weekly_trial or self.book.rematch_pending:return False
+                    if original and read_only(self.h):raise roam.ReviewRequired(PERMISSION)
+                    same=refresh_nav(force=True)
+                    if same is False:return False
+                    matches=matches+1 if same else 0
+                    if matches==2:return True
+                return False
         if bg and move=='click' and hotel_button is not None:
             shape=self.shape
             def same_button():
+                if nav_check is hotel_button:return refresh_nav(force=True)
                 fresh=hotel_button(self.frame())
-                return (self.shape==shape and bool(fresh) and
-                        max(abs(a-b) for a,b in zip(fresh,point))<=5)
+                return self.shape==shape and same_nav_point(fresh,point)
             cfg.update(hotel_button=True,refresh=same_button,stay_click=True)
         elif bg and cfg['weekly_nav'] and move=='click' and self.book.weekly_trial:
             shape,epoch=self.shape,self.epoch
@@ -925,17 +1246,51 @@ class Route:
             return sent
         if nav_check:
             scrolling=move in ('scroll_down','scroll_up')
-            cfg['training_strip']=scrolling and self.plan.group=='行装整顿'
+            # Only the horizontal gear strip needs ten notches. The vertical
+            # goals list is independent of the previously chosen dungeon.
+            cfg['training_strip']=scrolling and training_strip
+            cfg['goal_list']=scrolling and goal_list
             action=nav_label or ('历练 · 滚动副本列表' if scrolling else '历练 · 再来一次'
                                   if point==(810,660) else f'历练 · 副本列表点击 {point}')
-            for retry in range(2):
-                if not refresh_nav(force=bool(retry) or point in ((1087,658),(994,659))):
+            retry=False
+            busy=PauseBackoff()
+            op=hotel_handoff()
+            if op:op.background=bool(bg)
+            while True:
+                if busy.count:
+                    ready=reacquire_nav()
+                else:
+                    ready=refresh_nav(force=retry or point in ((1087,658),(994,659)))
+                if not ready:
                     raise RuntimeError(f'{action} · 未能复核原目标，已取消输入')
-                if dispatch(self.h,move,seen,cfg,self.valid,self.shape):break
-                if retry or attempt.pressed or attempt.switched or attempt.cursor_wait_timeout or not self.valid():
+                try:
+                    sent=dispatch(self.h,move,seen,cfg,self.valid,self.shape)
+                except Exception:
+                    if op and attempt.pressed:op.dispatch('unknown')
+                    raise
+                if op and (sent or attempt.pressed):op.delivered(sent,attempt)
+                if sent:break
+                # Only an unequivocally unsent navigation command can wait
+                # for the user's mouse. Never re-arm a handed-off dialog.
+                if ((wait_cursor or (scrolling and goal_list)) and not attempt.pressed
+                        and not attempt.switched and click_attempt is None
+                        and (attempt.cursor_busy or attempt.cursor_wait_timeout or attempt.cursor_moved)
+                        and (scrolling or move=='click') and not page_check
+                        and not self.book.weekly_trial and not self.book.pending
+                        and not self.book.rematch_pending and self.valid()):
+                    if op:op.rechecks+=1
+                    if getattr(getattr(self,'job',None),'handoff_check',None):self.job.paused=True
+                    idle_wait=busy.next('navigation',task='daily')
+                    self.note(busy.describe(action,idle_wait,'输入占用，尚未按下，重新核对原目标'))
+                    with busy.waiting():self.wait(idle_wait)
+                    attempt=cfg['attempt']=InputAttempt()
+                    continue
+                if op or retry or attempt.pressed or attempt.switched or attempt.cursor_wait_timeout or not self.valid():
+                    if op and not op.dispatched:op.delivered(False,attempt)
                     reason=('前后台切换' if attempt.switched else '鼠标等待超时' if attempt.cursor_wait_timeout
                             else '按下后窗口状态变化' if attempt.pressed else '窗口或输入不可用')
                     raise RuntimeError(f'{action} · {reason}')
+                retry=True
                 self.note(f'{action}未发出，重新核对当前页面')
                 self.wait(.2)
         else:
@@ -1007,8 +1362,9 @@ class Route:
                 raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
 
-    def click(self,x,y,*,nav_check=None,nav_label=''):
-        self.send('click',(x,y),nav_check=nav_check,nav_label=nav_label)
+    def click(self,x,y,*,nav_check=None,nav_label='',wait_cursor=False,page_check=None):
+        self.send('click',(x,y),nav_check=nav_check,nav_label=nav_label,wait_cursor=wait_cursor,
+                  **({'page_check':page_check} if page_check is not None else {}))
 
     def coffee_click(self,point,check):
         self.send('click',point,page_check=check)
@@ -1059,15 +1415,17 @@ class Route:
         if self.page('world','menu')=='world':
             self.send('menu')
             self.page('menu')
-        point=self.stable(lambda a:dv.menu_point(a,key,self.reader),'游戏菜单未显示目标入口')
-        self.send('click',point,hotel_button=lambda a:dv.menu_point(a,key,self.reader))
+        def read(a):return dv.menu_point(a,key,self.reader)
+        point=nav_target(self,read,'游戏菜单未显示目标入口')
+        self.send('click',point,hotel_button=read,nav_check=read,wait_cursor=True)
         self.wait(.45)
 
     def todo(self,target):
         state=self.page('world','menu',*F2)
         if state=='menu':
-            point=self.stable(lambda a:dv.menu_point(a,'f2',self.reader),'游戏菜单未显示待办事项')
-            self.click(*point)
+            def read(a):return dv.menu_point(a,'f2',self.reader)
+            point=nav_target(self,read,'游戏菜单未显示待办事项')
+            self.click(*point,nav_check=read,wait_cursor=True)
         elif state=='world':self.send('todo')
         if state not in F2:
             self.wait(.46)
@@ -1083,12 +1441,12 @@ class Route:
         if not self.valid():raise RuntimeError('历练 · 游戏窗口已变化')
         def read(img):
             if self.valid():return dv.training_tab(self.reader,img)
-        point=self.stable(read,'历练 · 未确认顶部「历练」标签或副本列表')
+        point=nav_target(self,read,'历练 · 未确认顶部「历练」标签或副本列表')
         for attempt in range(2):
             if not point:break
             self.note('历练 · '+('再次点击' if attempt else '点击')+'顶部「历练」')
-            self.send('click',point,1.35,nav_check=read)
-            after=self.stable(read,'历练 · 点击后未确认副本列表，请检查游戏画面')
+            self.send('click',point,1.35,nav_check=read,wait_cursor=True)
+            after=nav_target(self,read,'历练 · 点击后未确认副本列表，请检查游戏画面')
             if after and max(abs(a-b) for a,b in zip(point,after))>5:
                 raise RuntimeError('历练 · 标签位置变化，已停止重复点击')
             point=after
@@ -1103,6 +1461,7 @@ class Route:
         self.free+=1
 
     def estate(self,initial='world',*,income_retry=False):
+        trace_ui('daily','phase','estate')
         self.note('一键派遣 · 检查协助总览')
         if initial=='estate_list':
             # Leave the assistance overview and enter 城市地产 from the menu so
@@ -1244,37 +1603,74 @@ class Route:
             pt=self.stable(dv.stage_reward,'阶段计划状态不稳定')
             if not pt or pt in seen:break
             seen.add(pt)
-            self.click(*pt)
+            self.click(*pt,page_check=dv.stage_reward)
             self.received('plan')
         self.home()
+
+    def _pass_view(self,*names,timeout=9):
+        # A claim is not idempotent. Bound the observation inside page(), not
+        # just the outer loop that switches tabs or dismisses overlays.
+        try:
+            return self.page(*names,timeout=timeout,retries=1)
+        except (ObservationTimeout,StaleFrame,CaptureUnavailable) as exc:
+            if 'pass_receipt' in names:
+                raise roam.ReviewRequired('侦探行令领取后未确认回执，请查看奖励弹窗，未重复领取') from exc
+            raise roam.ReviewRequired('侦探行令页签未识别，请手动核对') from exc
 
     def pass_page(self,tab):
         # Page artwork can appear while tab switching is still disabled.
         for _ in range(2):
-            source=self.page(*PASS)
+            source=self._pass_view(*PASS)
             if source==tab:break
             point=(593 if tab=='pass_tasks' else 532,43)
             def same_tab(img,source=source):
                 if dv.navigation(img)==source:return point
             self.click(*point,nav_check=same_tab,nav_label='侦探行令 · 切换页签')
             self.wait(.40)
-        self.page(tab)
-        return self.stable(lambda img:dv.pass_reward(img,tab,self.reader),'侦探行令有红点，但未确认「一键收取」，请手动查看')
+        self._pass_view(tab)
+        reason='侦探行令有红点，但未确认「一键收取」，请手动查看'
+        try:return self.stable(lambda img:dv.pass_reward(img,tab,self.reader),reason)
+        except (ObservationTimeout,StaleFrame,CaptureUnavailable) as exc:
+            raise roam.ReviewRequired(reason) from exc
 
     def close_capped_pass(self):
         self.book.pass_capped=True
         self.note('大月卡 · 已达本周经验上限，关闭侦探行令')
         self.home()
 
+    def claim_pass_tab(self,tab):
+        point=self.pass_page(tab)
+        if point is None or (point==dv.PASS_CAPPED and tab!='pass_tasks'):
+            raise roam.ReviewRequired('侦探行令未确认是否存在待领奖励，未继续操作')
+        if point==dv.PASS_CAPPED or point==():return point
+        try:
+            # Even a failed dispatch may already have sent mouse-down.
+            def verify(img):
+                fresh=dv.pass_reward(img,tab,self.reader)
+                if same_nav_point(point,fresh):return point
+            self.click(*point,page_check=verify)
+            self.note('侦探行令 · 已点击一键收取，等待奖励回执')
+            return self.pass_finish(tab)
+        except (RuntimeError,OSError) as exc:
+            if getattr(exc,'final',False) or self.stop.is_set():raise
+            raise roam.ReviewRequired('侦探行令领取后未能确认结果，请检查弹窗，未重复领取') from exc
+
+    def pass_track(self):
+        self.note('大月卡 · 侦探行令 · 核对行录等级奖励')
+        if self.claim_pass_tab('pass_track')==dv.PASS_CAPPED:
+            raise roam.ReviewRequired('侦探行令行录状态异常，未继续领取')
+
     def pass_finish(self,tab):
         # 纪事 can grant experience directly or show a level-up overlay.
         # 行录 can show 已获得. Never confirm a purchase or a choice dialog.
         if tab not in PASS:raise ValueError('未确认行令领取页')
-        confirmed=False
+        overlays=set()
+        views=(*PASS,'pass_up','got','pass_receipt')
         for _ in range(4):
-            state=self.page(*PASS,'pass_up','got','pass_receipt',timeout=11)
+            state=self._pass_view(*views,timeout=11)
+            kind=state[0] if isinstance(state,tuple) else state
+            if kind in overlays:raise roam.ReviewRequired('行令回执未关闭，未重复确认')
             if isinstance(state,tuple) and state[0]=='pass_receipt':
-                if confirmed:raise roam.ReviewRequired('行令回执未关闭，未重复确认')
                 point=state[1]
                 epoch,shape=self.epoch,self.shape
                 def receipt(img):
@@ -1283,39 +1679,44 @@ class Route:
                             max(abs(a-b) for a,b in zip(point,fresh))<=3):return fresh
                 fresh=receipt(self.frame())
                 if not fresh:raise roam.ReviewRequired('行令回执已变化，未点击确认')
-                self.click(*fresh,nav_check=receipt)
-                confirmed=True
+                self.note('侦探行令 · 已核对免费奖励回执，点击确认')
+                self.click(*fresh,nav_check=receipt,nav_label='侦探行令 · 确认奖励回执')
+                overlays.add(kind)
                 continue
             if state=='got':
                 self.click(640,661)
+                overlays.add(kind)
             elif state=='pass_up':
                 self.wait(1.2)
-                if self.page(*PASS,'pass_up','got','pass_receipt')=='pass_up':
+                if self._pass_view(*views)=='pass_up':
                     self.click(640,555)
+                    overlays.add(kind)
             else:
                 if state==tab:
                     def settled(img):
                         status=dv.pass_reward(img,tab,self.reader)
                         if status in ((),dv.PASS_CAPPED):return status
-                    if self.stable(settled,'侦探行令领取状态未刷新，不再重复点击',5)==dv.PASS_CAPPED:
+                    reason='侦探行令领取状态未刷新，不再重复点击'
+                    try:status=self.stable(settled,reason,5)
+                    except (ObservationTimeout,StaleFrame,CaptureUnavailable) as exc:
+                        raise roam.ReviewRequired(reason) from exc
+                    if status==dv.PASS_CAPPED:
                         return dv.PASS_CAPPED
                 elif tab!='pass_tasks':
-                    raise RuntimeError('行录页面已变化，请手动核对')
+                    raise roam.ReviewRequired('行录页面已变化，请手动核对')
                 self.free+=1
                 return
-        raise RuntimeError('侦探行令结算未结束')
+        raise roam.ReviewRequired('侦探行令结算未结束，未重复领取')
 
     def battle_pass(self):
         if self.book.pass_capped:return
         self.note('大月卡 · 侦探行令 · 核对纪事')
         self.menu('pass')
-        for tab in PASS:
-            if tab=='pass_track':self.note('大月卡 · 侦探行令 · 核对行录等级奖励')
-            point=self.pass_page(tab)
-            if point==dv.PASS_CAPPED:return self.close_capped_pass()
-            if point:
-                self.click(*point)
-                if self.pass_finish(tab)==dv.PASS_CAPPED:return self.close_capped_pass()
+        capped=self.claim_pass_tab('pass_tasks')==dv.PASS_CAPPED
+        if capped:
+            self.note('大月卡 · 侦探行令 · 已达本周经验上限，不再领取纪事，继续核对行录')
+        self.pass_track()
+        if capped:return self.close_capped_pass()
         self.home()
 
     def collect_tiers(self):
@@ -1418,7 +1819,8 @@ class Route:
                     return
 
     def setup(self,task='历练'):
-        if verified_this_run():
+        identity=vars(self).get('run_identity')
+        if verified_this_run(identity):
             self.note(task+' · 本次运行已核对简化模式，跳过重复检测')
             return
         self.note(task+' · 核对简化模式和战斗辅助')
@@ -1437,7 +1839,7 @@ class Route:
             frame=self.frame()
             step=setup.observe(frame,clock())
             if setup.ready:
-                remember_verified()
+                remember_verified(identity)
                 self.page('world')
                 self.note(task+' · 已退出战斗设置，确认回到大世界')
                 return
@@ -1460,7 +1862,8 @@ class Route:
 
     def select(self):
         plan=self.plan
-        self.note(f'历练 · {plan.group} / {dv.target_label(plan.name)} · 预算 {plan.budget} 点')
+        cap=f'按余额刷，保留体力 {plan.reserve} 点' if plan.by_balance else f'预算 {plan.budget} 点'
+        self.note(f'历练 · {plan.group} / {dv.target_label(plan.name)} · {cap}')
         # A switch must not re-enter the previous dungeon under the character.
         here=False if getattr(self,'switching',False) is True else approach_gate(self)
         self.switching=False
@@ -1484,7 +1887,7 @@ class Route:
         def read_list(img):
             return dv.training_choice(self.reader,img,plan.group,plan.name,plan.unit)
         try:
-            pt,available=self.stable(read_list,'分类或当前体力无法核对',same=dv.same_training_choice)
+            pt,available=nav_target(self,read_list,'分类或当前体力无法核对',same=dv.same_training_choice)
         except RuntimeError:
             try:
                 self.note('历练 · 未核对分类/体力：'+
@@ -1500,7 +1903,7 @@ class Route:
         self.note(f'历练 · 当前 {available} 点，本副本最多再消耗 {self.book.left} 点')
         def category_point(img):
             if dv.scene(img)=='training':return dv.category(self.reader,img,plan.group)
-        if pt:self.click(*pt,nav_check=category_point)
+        if pt:self.click(*pt,nav_check=category_point,wait_cursor=True)
         strip=plan.group=='行装整顿'
         def read_card(img):
             if dv.scene(img)!='training':return None
@@ -1516,11 +1919,12 @@ class Route:
             return dv.destination(self.reader,img,plan.name) or ('scroll_down',)
         limit=14 if strip else 5
         for index in range(limit+1):
-            target=self.stable(read_card,'副本列表未稳定',same=dv.same_training_point)
+            target=nav_target(self,read_card,'副本列表未稳定')
             if len(target)==2:break
             if index==limit:raise RuntimeError(f'滚动后未找到「{plan.name}」和对应的前往按钮')
-            self.send(target[0],(935,411),nav_check=lambda img,decision=target:(935,411) if read_card(img)==decision else None)
-        self.click(*target,nav_check=read_card)
+            self.send(target[0],(935,411),training_strip=strip,wait_cursor=True,
+                      nav_check=lambda img,decision=target:(935,411) if read_card(img)==decision else None)
+        self.click(*target,nav_check=read_card,wait_cursor=True)
         self.note(f'历练 · 已点击「{plan.name}」，等待核对副本详情或地图')
         evidence={}
         def destination(img):
@@ -1547,6 +1951,11 @@ class Route:
             if str(exc)!=reason:raise
             missing=evidence.get('wait','未连续两帧确认同一目标或识别耗时过长')
             if evidence.get('cost_ocr'):
+                # Export only fixed categories, never OCR fragments or screen text.
+                method='split' if evidence.get('fee_split') else 'line'
+                failure=('wrong_amount' if evidence.get('fee_mismatch') else
+                         'conflict' if evidence.get('conflict') else 'incomplete')
+                trace_ui('daily','map_fee',method+'_'+failure)
                 raise roam.ReviewRequired(f'历练 · {plan.name} · {missing}，未点击前往，请手动核对地图费用后继续') from exc
             raise RuntimeError(f'历练导航未通过核对 · {plan.name} · {missing}') from exc
         if dest[0]=='detail':
@@ -1555,7 +1964,7 @@ class Route:
             return True
         action='前往' if dest==(994,659) else '快速移动'
         self.note(f'历练 · 已核对{plan.name}，每份 {plan.unit} 点，点击{action}')
-        self.click(*dest,nav_check=lambda img:dv.travel(self.reader,img,plan))
+        self.click(*dest,nav_check=lambda img:dv.travel(self.reader,img,plan),wait_cursor=True)
         if dest==(994,659):
             self.confirm_pin()
             self.follow_pin=True
@@ -1644,12 +2053,19 @@ class Route:
             name,rank,fee,available,*quota=verified
             if name!=plan.name or fee!=plan.unit or available is None:
                 raise RuntimeError('副本或消耗不符，请核对')
-            if available<fee:raise RuntimeError('体力不足，未进本')
+            if plan.by_balance:
+                self.book.cap_to_balance(available)
+                if self.book.limit-self.book.confirmed<fee:
+                    self.note('体力不足一份，跳过历练')
+                    self.leave_detail()
+                    self.at_detail=False
+                    return False
+            elif available<fee:raise RuntimeError('体力不足，未进本')
             if weekly:
                 self.book.check_weekly(quota[0] if quota else None)
                 self.note(f'重案回顾 · 已核对本周可收取奖励次数 {self.book.weekly_remaining}/3')
                 if not self.book.weekly_remaining:
-                    if self.book.training or self.book.confirmed:
+                    if plan.by_balance or self.book.training or self.book.confirmed:
                         self.note('重案回顾 · 本周次数已用完，跳过剩余周本')
                         self.leave_detail()
                         self.at_detail=False
@@ -1703,6 +2119,7 @@ class Route:
             self.send('F')
 
     def battle(self,resume=''):
+        trace_ui('daily','phase','battle')
         job=getattr(self,'job',None)
         options=getattr(job,'rotation_plan',None)
         director=None
@@ -1710,12 +2127,20 @@ class Route:
                 and options and options.get('instances') and not getattr(job,'account_locked',False)):
             from rotation_driver import Director
             director=Director(options,job.assists.p.worker.journal,self.note)
+        self.battle_priority=PriorityFrame(clock) if self.plan.auto_combat else None
+        panel=getattr(getattr(job,'assists',None),'p',None)
+        journal=getattr(getattr(panel,'worker',None),'journal',None)
+        self.battle_hp=DefenseHP(journal) if self.plan.auto_combat and journal is not None else None
         try:
             return Route._battle(self,resume,director)
         finally:
-            if director:
-                director.reset()
-                self.attack.release()
+            self.battle_priority=None
+            try:
+                if director:director.reset()
+                if self.battle_hp:self.battle_hp.pause()
+            finally:
+                self.battle_hp=None
+                if self.plan.auto_combat:self.attack.release()
 
     def _battle(self,resume,director):
         auto=self.plan.auto_combat
@@ -1723,6 +2148,7 @@ class Route:
             self.note('历练 · 等待战斗界面，自动战斗已开启' if auto else '历练 · 请手动战斗，结束后将继续领奖')
         if auto:self.attack.end_battle()
         guard=Guard() if auto else None
+        hp=vars(self).get('battle_hp')
         mode_watch=SimpleModeWatch() if auto and not director and not self.plan.assume_combat else None
         cfg=dict(auto_combat=auto,background=self.plan.background,mouse_guard=self.plan.mouse_guard,
                  cursor_sync=self.plan.cursor_sync,
@@ -1743,6 +2169,15 @@ class Route:
         # while the entry camera hands off to this route.
         seen=2 if resume else 0
         last=started if resume else 0
+        book=vars(self).get('book')
+        rematch=book is not None and getattr(book,'rematch_pending',False) is True
+        if rematch and resume:book.rematch_pending=False
+        # A result can flicker out during the first post-click captures. The
+        # original route alone can use its remaining single retry, and only
+        # before the first combat HUD or a focus/geometry change.
+        rematch_check=vars(self).pop('_rematch_retry',None) if rematch and not resume else None
+        probe_at=started+1
+        matches=0
         if resume:weekly=weekly or self.book.weekly_trial or resume=='weekly_loot'
         reward=RewardApproach(weekly)
         epoch=self.epoch
@@ -1752,12 +2187,15 @@ class Route:
             now=clock()
             bg=permit and w.GetForegroundWindow()!=self.h
             switched=previous_bg!=bg
+            if hp and (switched or self.epoch!=epoch):hp.pause()
             if hold_watch and (switched or self.epoch!=epoch):hold_watch.reset()
             if self.epoch!=epoch:
+                rematch_check=None
                 epoch=self.epoch
                 if guard and not switched:guard.reset()
+                if director and not switched:director.interrupt(now)
                 reported_hold=False
-                if reward.missing_since is not None:
+                if reward.missing_since is not None or getattr(reward,'active',False):
                     reward.invalidate_view()
                 else:
                     reward=RewardApproach(weekly)
@@ -1773,25 +2211,48 @@ class Route:
                         self.note('历练 · 后台寻找奖励点' if bg else '历练 · 已切回前台寻找奖励点')
                     else:
                         self.note('历练 · 后台战斗' if bg else '历练 · 已切回前台')
+            # A modal suppresses the combat HUD. Intercept before either the
+            # attack hold or the unknown-frame reward search can send input.
+            if assist_prompt.panel(img,getattr(self,'shape',None)):
+                if director:director.interrupt(now)
+                if guard:guard.reset()
+                if hp:hp.pause()
+                if hold_watch:hold_watch.reset()
+                rematch_check=None
+                reported_hold=False
+                reward.dismiss_assist(self)
+                continue
+            sample_at=getattr(self,'stamp',now)
             if director:
+                director.background=bool(bg)
                 if switched:director.interrupt(now)
                 guard.audio_hint=director.audio(self.job.assists,self.h,self.stamp)
-                cue=guard.observe(img,now,self.plan.dodge_ms if self.plan.dodge else 0,
-                                  strip_override=self.defense_band,background=bg)
+                cue=guard.observe(img,sample_at,self.plan.dodge_ms if self.plan.dodge else 0,
+                                  strip_override=self.defense_band,background=bg,enabled=cfg)
                 if cue is None:
+                    if hp:hp.pause()
                     director.interrupt(now,lost=True)
+                    if guard.pending:
+                        self.attack.release()
+                        self.wait(.012)
+                        continue
                 elif hasattr(director.rotation,'hud_returned'):
                     director.rotation.hud_returned(now)
             else:
-                cue=guard.observe(img,now,prompts_only=True,strip_override=self.defense_band,background=bg) if auto else None
+                cue=guard.observe(img,sample_at,prompts_only=True,strip_override=self.defense_band,
+                                  background=bg,enabled=cfg) if auto else None
+                if hp and cue is None:hp.pause()
             if switched and not cue:continue  # Never advance the reward route on a handoff.
             fighting=cue is not None if auto else active(img)
             if fighting:
                 seen+=1
-                last=now
+                rematch_check=None
+                if seen==2 and rematch:book.rematch_pending=False
+                if not getattr(reward,'timed',False):last=now
                 reward.prior=None
                 reward.reset_scan_feedback()
                 if mode_watch and mode_watch.observe(img,now):
+                    forget_verified(vars(self).get('run_identity'))
                     self.note('历练 · 疑似未开启简化模式，请在游戏战斗设置中开启')
                 if seen==2:self.note('历练 · 自动循环（测试）' if director else
                                      '历练 · 自动战斗中 · 简化模式' if auto else '历练 · 手动战斗中')
@@ -1799,14 +2260,29 @@ class Route:
                     self.wait(.12)
                     continue
                 status,point,move=cue
+                if hp:
+                    evidence=guard.trace(hp.journal,self.stamp,clock(),bg,None) if guard.details else None
+                    if clock()-self.stamp<combat_frame_limit(move):
+                        hp.observe(img,self.stamp,evidence)
+                    else:
+                        hp.pause()
                 assists=getattr(getattr(self,'job',None),'assists',None)
                 if move in ('guard','dodge') and assists and not assists.allow(
                         img,move,self.plan.guard,self.plan.dodge,strip_override=self.defense_band,
                         repeat=guard.details.get('decision')=='repeat'):
+                    if hp:
+                        hp.journal.add('defense_skipped',move=move,reason='profile_disabled',
+                                       background=bool(bg),**guard.event_link())
                     move=''
                 valid=allowed if bg else self.valid
                 limit=combat_frame_limit(move)
                 reacting=move in ('guard','dodge') and getattr(self.plan,move)
+                def missed_defense():
+                    if hp and reacting:
+                        hp.journal.add('defense_skipped',move=move,reason='stale_frame',
+                                       age_ms=round((clock()-self.stamp)*1000),
+                                       background=bool(bg),**guard.event_link())
+                    guard.unsent_prompt(move)
                 retry_hold=False
                 if hold_watch:
                     if (bg and status=='战斗中' and not move and self.attack.posted
@@ -1814,17 +2290,28 @@ class Route:
                         retry_hold=hold_watch.observe(img,self.stamp)=='retry_hold'
                     else:
                         hold_watch.reset()
+                priority=vars(self).get('battle_priority')
                 if clock()-self.stamp<limit:
+                    recheck=None
+                    if priority and not getattr(self,'frame_adapter',None) and hasattr(self,'cam'):
+                        check_cfg=dict(cfg,prompts_only=not director)
+                        recheck=lambda:priority.check(self.cam,self.h,(self.h,self.epoch,not bg),
+                                                      self.shape,guard,check_cfg)
+                    if director and seen<2 and not reacting:
+                        self.attack.release()
+                        self.wait(priority.delay(self.stamp,.033) if priority else .033)
+                        continue
                     if director and seen>=2:
                         dispatch=background_input if bg else perform
                         if director.control(img,self.stamp,self.reader,self.attack,dispatch,self.h,cfg,
                                 lambda bg=bg,valid=valid:valid() and (w.GetForegroundWindow()!=self.h)==bg,
-                                self.shape,guard,move):
-                            self.wait(.033)
+                                self.shape,guard,move,recheck=recheck):
+                            self.wait(priority.delay(self.stamp,.033) if priority else .033)
                             continue
                     wait_repeat=(bg and not reacting and guard.details.get('decision')=='latched'
                                  and guard.bg_retries and guard.repeat_until>now)
-                    options=dict(cfg,wait_repeat=wait_repeat,recover_hold=retry_hold) if wait_repeat or retry_hold else cfg
+                    options=attack_options(cfg,guard,self.stamp,clock,recheck,reacting=reacting,
+                                           waiting=wait_repeat,retry=retry_hold)
                     holding=self.attack.update(self.h,bg,valid,self.shape,options,reaction=reacting,retry=retry_hold)
                     if retry_hold:
                         self.note('历练 · 角色区域静止，已重新投递后台普攻' if holding else '历练 · 后台普攻补按未发送')
@@ -1834,26 +2321,33 @@ class Route:
                     if reacting and clock()-self.stamp<limit:
                         dispatch=background_input if bg else perform
                         attempt=InputAttempt()
+                        attempt.on_time=lambda:0<=clock()-self.stamp<limit
                         age_ms=round((clock()-self.stamp)*1000)
                         sent=dispatch(self.h,move,Seen(status,move,point),dict(cfg,holding_attack=False,attempt=attempt),valid,self.shape)
                         guard.prompt_result(move,bg,sent)
+                        if hp:
+                            result='sent' if sent else ('unknown' if attempt.pressed else 'not_sent')
+                            row=hp.journal.add('input',move=move,label=status,background=bool(bg),
+                                               pressed=bool(attempt.pressed),result=result,
+                                               **guard.event_link(),**refusal(attempt))
+                            hp.dispatched(row,self.stamp,getattr(attempt,'pressed_at',None),img)
                         if not sent and not attempt.pressed:guard.unsent_prompt(move)
                         retry=guard.retry_label()
                         self.note('历练 · '+status+retry+f' · 取帧后 {age_ms}ms'+(' · 已发送' if sent else ' · 输入忙，跳过本次'))
                     elif reacting:
-                        guard.unsent_prompt(move)
+                        missed_defense()
                 else:
                     if director:director.interrupt(now)
-                    guard.unsent_prompt(move)
+                    missed_defense()
                     self.attack.release()
-                self.wait(.033)
+                self.wait(priority.delay(self.stamp,.033) if priority else .033)
                 continue
             # Simplified mode hides the entire HUD during ultimate animations.
             # Never start an attack here or carry it onto a known page.
             if hold_watch:hold_watch.reset()
             if (auto and not director and seen>=2 and not (weekly and dv.weekly_complete(img))
                     and not dv.navigation(img) and not dv.prompt(img,'take',self.reader)
-                    and clock()-self.stamp<.16
+                    and clock()-self.stamp<.16 and not combat_menu_visible(img)
                     and self.attack.sustain(self.h,bg,allowed if bg else self.valid,self.shape,cfg)):
                 self.wait(.05)
                 continue
@@ -1867,7 +2361,16 @@ class Route:
                 if dv.scene(img)=='claim':return
                 if not reward.weekly and dv.weekly_complete(img):reward=RewardApproach(True)
             if seen<2:
-                if now>started+45:raise RuntimeError('未进入战斗，已停止')
+                if now>started+45:
+                    if rematch:raise roam.ReviewRequired(REMATCH_REVIEW)
+                    raise RuntimeError('未进入战斗，已停止')
+                if rematch_check and probe_at<=now<=started+10:
+                    probe_at=now+.6
+                    matches=matches+1 if rematch_check(img) else 0
+                    if matches>=2:
+                        self.note('历练 · 重新确认上局结算页，补点一次「再来一次」')
+                        self.click(810,660,nav_check=rematch_check)
+                        rematch_check=None
                 self.wait(.12)
                 continue
             if reward.step(self,img,now-last):return
@@ -1930,6 +2433,7 @@ class Route:
         self.page('world',timeout=60)
 
     def payout(self,resumed=False,*,known=False):
+        trace_ui('daily','phase','payout')
         if self.book.weekly_trial:
             self.leave_weekly_trial()
             return False
@@ -2014,9 +2518,13 @@ class Route:
             return again
         if again:
             self.note(f'历练 · 预算剩余 {self.book.left} 点，选择「再来一次」')
+            epoch,shape=getattr(self,'epoch',None),getattr(self,'shape',None)
             def retry_point(img):
+                if getattr(self,'epoch',None)!=epoch or getattr(self,'shape',None)!=shape:return None
                 bill=dv.receipt(self.reader,img)
                 if bill and (bill==result or bill[0]==amount):return (810,660)
+            self.book.rematch_pending=True
+            self._rematch_retry=None
             self.click(810,660,nav_check=retry_point)
             # Delivery is not proof that the game consumed the button release.
             # Retry only on two fresh matching receipts, never on the claim page.
@@ -2028,7 +2536,9 @@ class Route:
                 self.note('历练 · 仍在同一结算页，补点一次「再来一次」')
                 self.click(810,660,nav_check=retry_point)
                 if still_on_result():
-                    raise RuntimeError('历练 · 「再来一次」未生效，本局已记账，将重新核对副本')
+                    self.book.rematch_pending=False
+                    raise roam.ReviewRequired('历练 · 「再来一次」未生效，本局已记账，请手动核对结算页')
+            else:self._rematch_retry=retry_point
         else:self.click(470,660)
         return again
 
@@ -2051,6 +2561,8 @@ class Route:
                 return 'world',False
             elif stage=='cafe_exit':
                 self.leave_cafe()
+            elif stage=='assist_prompt':
+                cancel_assist_prompt(self)
             elif stage=='pin':
                 # It may belong to an earlier target. Cancel only this exact free travel prompt.
                 self.click(526,427)
@@ -2059,6 +2571,9 @@ class Route:
                     def capped(img):
                         if dv.scene(img)=='pass_tasks':return dv.pass_weekly_cap(img,self.reader)
                     if self.stable(capped,'未能核对侦探行令纪事'):
+                        # Never re-claim 纪事 after the weekly cap. Check
+                        # unlocked 行录 rewards once from the same pass page.
+                        self.pass_track()
                         self.close_capped_pass()
                         return 'world',False
                 self.home()
@@ -2069,8 +2584,9 @@ class Route:
             elif stage=='detail':
                 verified=stable_detail(self,'无法核对当前历练详情')
                 name,_,fee,available=verified
-                if name==self.plan.name and fee==self.plan.unit and available is not None and available>=fee and self.book.left>=fee:
+                if name==self.plan.name and fee==self.plan.unit and available is not None:
                     self.book.cap_to_balance(available)
+                if name==self.plan.name and fee==self.plan.unit and available is not None and self.book.left>=fee:
                     self.at_detail=True
                     # Just verified on two fresh frames, with no intervening input.
                     with self.book.timing():
@@ -2107,7 +2623,7 @@ class Route:
         if hasattr(self,'job'):self.job.plan=self.plan
         self.at_detail=self.follow_pin=False
         self.switching=True
-        self.note(f'培养目标 · 切换至{self.plan.name} · 本副本上限 {self.plan.budget} 点'
+        self.note(f'培养目标 · 切换至{self.plan.name} · 本副本上限 {self.book.left} 点'
                   f' · 总预算剩余 {self.book.limit-self.book.confirmed} 点')
         return True
 
@@ -2116,11 +2632,24 @@ class Route:
             ledger=roam.resource_ledger(self)
             if self.book.pending or (ledger is not None and ledger.pending):
                 raise roam.ReviewRequired('上次日常账单待核对，未继续操作')
+            if self.book.rematch_pending:raise roam.ReviewRequired(REMATCH_REVIEW)
+            trace_ui('daily','phase','start_page')
             initial=self.page(*START_PAGES,timeout=16,starting=True)
+            if initial=='assist_prompt':
+                # A restart on the popup is not evidence of a battle, claim or
+                # world HUD. Re-identify the underlying page before any action.
+                cancel_assist_prompt(self)
+                initial=self.page(*(s for s in START_PAGES if s!='assist_prompt'),timeout=16,starting=True)
             if initial=='return_ui':
                 self.home()
                 initial='world'
             progress=self.book.training
+            if progress and progress.batch.game_goals and progress.game_scan is None:
+                from training_goal_scan import prepare_game_goals
+                try:progress=prepare_game_goals(self,initial)
+                except (RuntimeError,ValueError) as exc:
+                    raise roam.ReviewRequired('游戏培养目标未核实，未启动历练 · '+str(exc)) from exc
+                initial='world'
             scan=progress and progress.batch.auto_scan and progress.items
             if scan and progress.before is None:
                 from training_inventory import world_scan
@@ -2145,6 +2674,7 @@ class Route:
                 self.home()
                 initial='world'
             if initial in START_PAGES and initial not in ('world','menu','gate',*F2,'map','estate_city','estate_list'):
+                trace_ui('daily','phase','takeover')
                 initial,dispatched=self.takeover(initial)
             if self.plan.training and initial in ('world','menu','gate',*F2) and not self.book.left:
                 self.next_training()
@@ -2166,8 +2696,10 @@ class Route:
                     if self.plan.verify_combat:self.setup()
                     elif self.plan.auto_combat:self.note('历练 · 沿用游戏当前战斗设置，跳过核对和修改')
                 while True:
+                    trace_ui('daily','phase','select')
                     if self.select():
                         with self.book.timing():
+                            trace_ui('daily','phase','enter')
                             entered=self.enter()
                             while entered is not False:
                                 self.battle()
@@ -2189,6 +2721,16 @@ class Route:
                     _,review,report=progress.reconcile()
                     self.note('培养目标 · '+report)
                     if review:raise roam.ReviewRequired('历练后库存或掉落待核对，已暂停')
+            if (progress and progress.batch.game_goals and progress.claims
+                    and progress.game_after is None and not completed('training')):
+                from training_goal_scan import check_refresh, collect_game_goals, describe
+                try:
+                    latest=collect_game_goals(self,progress.batch.account_uid,expected=progress.game_scan)
+                    check_refresh(progress,latest)
+                    progress.game_after=latest
+                except (RuntimeError,ValueError) as exc:
+                    raise roam.ReviewRequired('培养目标 · 历练后未核实最新缺口，已保留账单 · '+str(exc)) from exc
+                self.note('培养目标 · 历练后剩余缺口\n'+describe(progress.game_after))
             if self.plan.budget:
                 roam.checkpoint(self,'training')
                 self.book.completed_steps.add('training')
@@ -2206,9 +2748,11 @@ class Route:
                 if initial in dv.ESTATE and not self.plan.estate:self.home()
                 for step,run in (('gifts',self.gifts),('pass',self.battle_pass),('stages',self.stages)):
                     if not completed(step):
+                        trace_ui('daily','phase',step)
                         run()
                         roam.checkpoint(self,step)
                         self.book.completed_steps.add(step)
+            trace_ui('daily','phase','complete')
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         finally:
             self.attack.release()
@@ -2231,16 +2775,20 @@ class Daily(Entry):
         super().__init__()
         self.name = '每日任务'
         self.warned_gates=set()
+        self.deferred_exit=None
         self.ledger=None
         self.attack=BasicAttack()
         self.plan=dv.Plan()
         self.close_assistant=False
         self.book=Ledger(self.plan)
 
-    def begin(self,plan,path,folder):
+    def begin(self,plan,path,folder,*,resume_identity=None):
         if self.thread and self.thread.is_alive():return False
+        if resume_identity and (plan.total_budget or plan.coffee or plan.consumable):return False
+        self.resume_identity=resume_identity
         self.plan=plan
         self.completed_identity=None
+        self.deferred_exit=None
         self.close_assistant=False
         self.book=Ledger(plan)
         self.warned_gates.clear()
@@ -2274,10 +2822,33 @@ class Daily(Entry):
     def finish(self,h,identity,result):
         self.completed_identity=self.run_identity
         if not self.plan.exit_after:return result
-        self.progress.emit('每日任务完成 · 3 秒后退出游戏、启动器和助手，F8 取消')
+        if self.plan.training is not None:
+            # TrainingGoals belongs to the UI thread. Retain the exact window
+            # identity until the final inventory and bill have been persisted.
+            self.deferred_exit=(h,identity,self.run_identity)
+            return result
+        return self._close_game(h,identity,self.run_identity,result)
+
+    def close_after_training(self,result):
+        target=self.deferred_exit
+        self.deferred_exit=None
+        if not target or self.stop.is_set():return False
+        def shutdown():
+            try:message=self._close_game(*target,result)
+            except Exception as exc:
+                message=result+' · 退出未完成（'+type(exc).__name__+'），已保留助手'
+            self.finished.emit(self.stopped() if self.stop.is_set() else message)
+        thread=threading.Thread(target=shutdown,name='SP-training-exit',daemon=True)
+        # closeEvent joins self.thread, which must always be a started worker.
+        thread.start()
+        self.thread=thread
+        return True
+
+    def _close_game(self,h,identity,expected,result):
+        self.progress.emit(f'每日任务完成 · 3 秒后退出游戏、启动器和助手，{hotkey_name()} 取消')
         def cancel(delay):
-            return self.stop.wait(delay) or down(0x77)
-        note=game_exit.close_client(h,identity,self.run_identity,getattr(self,'game_launcher_path',None),
+            return self.stop.wait(delay) or down(hotkey_vk())
+        note=game_exit.close_client(h,identity,expected,getattr(self,'game_launcher_path',None),
                                     cancel,self.progress.emit)
         if note:return result+' · '+note+'，已保留助手'
         self.close_assistant=True
@@ -2286,8 +2857,17 @@ class Daily(Entry):
     def loop(self,path,folder):
         if self.stop.is_set():return self.stopped()
         if self.book.pending or (self.ledger is not None and self.ledger.pending):
+            trace_ui('daily','phase','bill_pending')
             raise roam.ReviewRequired('上次日常账单待核对，未重新进入游戏或继续操作')
+        if self.book.rematch_pending:
+            trace_ui('daily','phase','rematch_pending')
+            raise roam.ReviewRequired(REMATCH_REVIEW)
+        # Entry.run resets the session when the worker starts. A no-spend
+        # resume must still go through Entry's original-client retry checks.
+        if original:=getattr(self,'resume_identity',None):self.run_identity=original
+        trace_ui('daily','phase','entry')
         msg=super().loop(path,folder)
+        trace_ui('daily','phase','entry_ready' if msg==READY else 'entry_incomplete')
         if msg!=READY:return msg
         if self.plan.launch_only and not self.plan.exit_after:
             self.completed_identity=self.run_identity
@@ -2310,7 +2890,7 @@ class Daily(Entry):
                 return '游戏窗口已变化，未转交每日任务'
             result=route.execute()
             return self.finish(h,route.identity,result)
-        except Exception as exc:
+        except Exception:
             if self.stop.is_set():return self.stopped()
             # Entry.run rechecks this run with the original account and ledger.
             raise

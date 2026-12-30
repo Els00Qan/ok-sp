@@ -52,7 +52,9 @@ def _weekly_score(v,img):
     scores=set()
     for scale in (2,3):
         area=rows(v,img,(35,190,159,248),scale)
-        if sum(t=='每周报酬' and abs(x-84)<15 and abs(y-209)<8 for t,x,y in area)!=1:continue
+        labels=[t for t,x,y in area if abs(y-209)<8 and
+                ((t=='每周报酬' and abs(x-84)<15) or (t=='WeeklyEarnings' and abs(x-102)<15))]
+        if len(labels)!=1:continue
         text=''.join(t for t,x,y in sorted(area,key=lambda w:w[1]) if abs(y-228)<9)
         value=WEEKLY_SCORE.fullmatch(text)
         if value:

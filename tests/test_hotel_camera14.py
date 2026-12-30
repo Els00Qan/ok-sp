@@ -153,6 +153,37 @@ class CameraFeedback(unittest.TestCase):
             self.assertEqual(observe(r,2.2,frame(1)).action,'turn_right')
 
 
+    def test_animated_lower_walls_do_not_prolong_unanswered_search(self):
+        for moving in (False,True):
+            with self.subTest(moving=moving),patch('hotel_route.doorway',return_value=None):
+                r=route()
+                sent=[]
+                for i in range(12):
+                    im=frame(i,shift=0)
+                    band=im if moving else im[208:525]
+                    band[:]=np.roll(band,30*(i//2),axis=1)
+                    t=i//2+.21*(i%2)+.1
+                    seen=observe(r,t,im)
+                    if seen.action:
+                        sent.append(seen.action)
+                        r.record(seen.action,t+.06)
+                    if r.recovery_reason:break
+                self.assertEqual(sent,['turn_right']*(6 if moving else 3))
+                self.assertEqual(bool(r.recovery_reason),not moving)
+                self.assertFalse(r.static_views or r.failed_scans)
+
+    def test_unanswered_turns_do_not_resume_when_strafe_is_unavailable(self):
+        for x,steps in ((1040,10),(1188,0)):
+            with self.subTest(x=x),patch('hotel_route.doorway',return_value=('normal',x,220)):
+                r=self.fresh()
+                r.stale_turns=2
+                r.align_steps=steps
+                for i in range(2):
+                    self.assertFalse(observe(r,.1+i*.21,frame(i,shift=0)).action)
+                self.assertIn('后台转向无响应',r.recovery_reason)
+                self.assertIsNone(r.pending)
+
+
 class NarrowLintel(unittest.TestCase):
     def approach(self):
         # Geometry of 14a frames 1893 and 1901. A reached marker at y=61

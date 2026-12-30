@@ -1,4 +1,4 @@
-"""Add the OK-SP package entry to the pinned PyAppify build, before compilation."""
+"""Add the SilverPinion launcher to the pinned PyAppify build, before compilation."""
 from pathlib import Path
 import sys
 
@@ -7,15 +7,18 @@ def prepare(action_dir):
     entry = Path(action_dir) / "dist/index.js"
     source = entry.read_text(encoding="utf-8")
     build = "await exec.exec('pnpm', ['tauri', 'build', '--no-bundle'], { cwd: buildDir });"
+    binary = "config.mainBinaryName = getMainBinaryName(appName);"
     cmd = "    if (admin) {\n        // Relaunch elevated via UAC"
-    if source.count(build) != 1 or source.count(cmd) != 1:
+    if any(source.count(hook) != 1 for hook in (build, binary, cmd)):
         raise RuntimeError("PyAppify action changed. Review the native launcher hooks.")
+    # Brand the window before React loads, keeping the package and binary IDs intact.
+    source = source.replace(binary, binary + "\n    config.app.windows[0].title = '发条雀 · SilverPinion';")
     # Keep the upstream build, NSIS stamping and package manifests on one EXE.
     source = source.replace(build, """for (const name of ['icon.ico', 'icon.png']) {
                 const original = fs.readFileSync(path.resolve('icons', name));
                 const embedded = fs.readFileSync(path.join(buildDir, 'src-tauri', 'icons', name));
                 if (!original.length || !original.equals(embedded)) {
-                    throw new Error('OK-SP launcher icon mismatch: ' + name);
+                    throw new Error('SilverPinion launcher icon mismatch: ' + name);
                 }
             }
             await exec.exec('git', ['-C', buildDir, 'apply',

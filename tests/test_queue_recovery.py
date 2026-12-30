@@ -485,6 +485,7 @@ class Flow(unittest.TestCase):
         p,q=self.p,self.q
         q.j.order=['daily','coffee','hotel','vine']
         q.j.paid=True
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         p.daily_budget.setValue(60)
         p.cafe_claim.setChecked(True)

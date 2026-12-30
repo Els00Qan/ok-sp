@@ -5,15 +5,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt,QRect,QSize
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication,QWidget
 import app
-from window_placement import initial_rect,placement
+from window_placement import WindowPlacement,initial_rect,placement
 
 
 class PlacementTests(unittest.TestCase):
     def test_reported_desktop(self):
         area=QRect(0,0,1920,1040)
-        self.assertEqual(initial_rect(area),QRect(350,47,1220,945))
+        self.assertEqual(initial_rect(area),QRect(350,120,1220,800))
         data=dict(screen='main',left=640,top=280,width=1220,height=945)
         self.assertEqual(placement(data,{'main':area},area,QSize(900,620)),QRect(640,95,1220,945))
         for area in [QRect(0,0,1280,680),QRect(-1152,0,1152,608),QRect(0,50,850,580)]:
@@ -29,6 +29,41 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(placement(dict(data,left=-80,top=-50,width=50),{},primary,minimum),QRect(0,40,900,680))
         for bad in (None,{},[],dict(data,width=True),dict(data,left='80'),dict(data,height=-1)):
             self.assertIsNone(placement(bad,screens,primary,minimum))
+
+    def test_work_area_changes_reduce_the_minimum_and_only_refit_once(self):
+        qt=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            panel=QWidget(None,Qt.FramelessWindowHint)
+            panel.setAttribute(Qt.WA_DontShowOnScreen)
+            panel.cfgpath=Path(folder)/'settings-standard.json'
+            panel.collapsed=True
+            panel.winId()
+            manager=WindowPlacement(panel)
+            panel.show()
+            qt.processEvents()
+            try:
+                small=QRect(-853,12,853,432)
+                with patch.object(panel,'screen') as screen:
+                    screen.return_value.name.return_value="secondary"
+                    screen.return_value.availableGeometry.return_value=small
+                    panel.setGeometry(-840,48,1220,800)
+                    manager.work_area_changed(small)
+                    manager.save()
+                    self.assertEqual(panel.minimumSize(),small.size())
+                    self.assertEqual(panel.geometry(),small)
+                    self.assertTrue(panel.collapsed)
+                    self.assertFalse(manager.fit_pending)
+                    large=QRect(0,0,1920,1032)
+                    screen.return_value.availableGeometry.return_value=large
+                    manager.work_area_changed(large)
+                    manager.save()
+                    self.assertEqual(panel.minimumSize(),QSize(900,620))
+                    self.assertTrue(large.contains(panel.geometry()))
+                    panel.move(-20,65)
+                    manager.save()
+                    self.assertEqual(panel.x(),-20)
+            finally:
+                panel.close()
 
     def test_reopen_normal_maximized_and_minimized(self):
         qt=QApplication.instance() or QApplication([])
@@ -48,6 +83,9 @@ class PlacementTests(unittest.TestCase):
                 area=p.screen().availableGeometry()
                 if area.width()<950 or area.height()<660:self.skipTest('screen smaller than panel')
                 self.assertEqual(p.geometry(),initial_rect(area))
+                self.assertLessEqual(p.height(),800)
+                p.resize(1220,950)
+                self.assertEqual(p.height(),950)
                 p.setGeometry(area.x()+23,area.y()+27,min(1150,area.width()-40),min(775,area.height()-40))
                 p.fold()
                 qt.processEvents()

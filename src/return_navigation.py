@@ -1,12 +1,15 @@
 """Bounded navigation back to a known HUD. Never used during normal task waits."""
+import re
 import time
 
 import cv2
 
 import daily_vision as dv
+import game_text
 import simple_combat
 from affairs import gray720, selection_page, service_screen, visible_point
 from combat import active
+from resilience import same_nav_point
 from screen import CaptureUnavailable, StaleFrame
 from vine_vision import match
 
@@ -34,6 +37,14 @@ def controls(g):
     return [('home', home), ('close', close), ('esc', esc)]
 
 
+_BLOCKED_ACTIONS = {'confirm','cancel','claim','claimall','collectall','claimreward',
+                    'claimrewards','skip&exit','skipandexit','forfeitrewards','purchase',
+                    'buy','spend','useitem','checkin','startchallenge','retry','rechallenge'}
+_QUESTION = re.compile(r'areyousure|doyouwantto|wouldyouliketo|cannotbeundone|'
+                       r'forfeit(?:the|your|all)?rewards?|skip(?:&|and)exit|'
+                       r'claimrewards?|itemsobtained|confirm(?:purchase|exit)|cancelconfirm')
+
+
 def _character_exit(g, reader):
     """Character sheets can hide the Esc legend. Only match UI labels, not prose."""
     rows = reader.words(g, 0, 0, 1280, 720, .84)
@@ -43,6 +54,15 @@ def _character_exit(g, reader):
            (text in ('确认','确定','取消','领取奖励','放弃奖励') or '是否' in text)
            for text,x,y in rows):
         return 'blocked'
+    # A dialog can leave the original heading and Home button visible.
+    # Check its central question and buttons before using those controls.
+    centre = [(s,x,y) for s,x,y in rows if 325 <= x <= 955 and 145 <= y <= 680]
+    if (any(game_text.token(s) in _BLOCKED_ACTIONS for s,_,_ in centre)
+            or _QUESTION.search(game_text.lines(centre))):
+        return 'blocked'
+    if any(game_text.token(text)=='characteridentity' and 85<=x<=155 and 23<=y<=43
+           for text,x,y in rows):
+        return 'character'
     sections = labels & {'身份','潜质','潜质突破','手法','行装','角色','角色信息','属性详情'}
     if '角色身份' in labels or (len(sections) >= 2 and sections & {'身份','潜质突破','角色信息'}):
         return 'character'
@@ -89,11 +109,20 @@ def _same_view(a, b):
     return (cv2.absdiff(a,b) > 32).mean() < .20
 
 
+def _same_target(previous, current):
+    # Only a named corner button can drift. Never exchange the Esc prompt
+    # and a character-sheet fallback, or match buttons by proximity alone.
+    if not previous or not current or previous[0] != current[0]:return False
+    if current[0] in ('home', 'close'):return same_nav_point(previous[1], current[1])
+    return previous == current
+
+
 def recover(grab, click, escape, pause, report, *, reader=None):
     """Confirm each action twice. A click callback rechecks after any cursor wait."""
     history = []
     last = None
     end = time.monotonic() + 14
+    grace = 6
 
     def read(attempts, img=None):
         try:
@@ -106,7 +135,12 @@ def recover(grab, click, escape, pause, report, *, reader=None):
 
     while time.monotonic() < end:
         target, view = read(history)
-        if not target or not last or last[0] != target or (
+        # Losing capture resets the pair. Extend only this read window,
+        # once for the whole return, and preserve the three-action history.
+        if view is None and grace:
+            end += grace
+            grace = 0
+        if not last or not _same_target(last[0],target) or (
                 target[0] not in ('world','menu') and not _same_view(last[1],view)):
             last = (target,view)
             pause(.13)
@@ -122,7 +156,7 @@ def recover(grab, click, escape, pause, report, *, reader=None):
         else:
             def recheck(img=None, *, expected=target, source=view, attempts=tuple(history)):
                 current, fresh = read(attempts, img)
-                return current == expected and _same_view(source,fresh)
+                return _same_target(expected,current) and _same_view(source,fresh)
             click(point, recheck)
         history.append((kind,view))
         last = None

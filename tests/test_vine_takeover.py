@@ -805,6 +805,41 @@ class ShopRecovery(TestCase):
         self.assertTrue(stopped.exception.final)
         self.assertEqual(b.clicks,[(802,646)])
 
+    def test_only_the_selected_offer_can_add_a_confirmed_cunning_bonus(self):
+        from vine_vision import shop_cunning
+        original=self.shop.copy()
+        for x,y in ((945,318),(585,466)):
+            x0,y0=x-185,y-48
+            patch=BANK['shop_cunning']
+            scene=original.copy()
+            scene[y0:y0+patch.shape[0],x0:x0+patch.shape[1]]=patch[:,:,None]
+            self.assertTrue(shop_cunning(scene,x,y))
+            self.assertFalse(shop_cunning(original,x,y))
+            self.assertFalse(shop_cunning(scene,585,318))
+            self.assertFalse(shop_cunning(scene,943,317))
+            scene[y0:y0+patch.shape[0],x0+25:x0+patch.shape[1]]=0
+            self.assertFalse(shop_cunning(scene,x,y))
+
+    def test_cunning_requires_two_reads_and_confirmed_balance_and_resets_next_game(self):
+        for stable in (True,False):
+            b=TimedRun(self.shop,self.shop,self.begin)
+            with (patch('vine.shop_pick',side_effect=[self.crown,self.crown,None]),
+                  patch('vine.shop_cunning',side_effect=[True,stable]),
+                  patch('vine.shop_funds',return_value=0)):
+                b.shop(self.shop)
+            self.assertEqual(b.cunning,{'储君之冠'} if stable else set())
+            self.assertEqual(b.clicks,[(945,318),(802,646)])
+            b.clear_deal()
+            self.assertFalse(b.cunning)
+
+    def test_empty_slot_without_a_balance_never_confirms_the_bonus(self):
+        b=TimedRun(self.shop,self.shop,self.begin)
+        b.v.words.return_value=[('曾无道具',823,302)]
+        with patch('vine.shop_pick',return_value=self.crown),patch('vine.shop_cunning',return_value=True):
+            b.shop(self.shop)
+        self.assertEqual(b.owned,{'储君之冠'})
+        self.assertFalse(b.cunning)
+
     def test_unconfirmed_purchase_does_not_repeat_or_end_game(self):
         for remaining in (5,3,None):
             b=TimedRun(self.shop,self.shop,self.begin,self.loss)
@@ -1103,6 +1138,18 @@ class Takeover(TestCase):
         names=('heir','run_mult','pair_mult','two_pair_mult')
         for j,k in enumerate(names):paste(g,BANK[k],208,109+42*j)
         self.assertEqual(informants(g),names)
+
+    def test_takeover_distinguishes_near_identical_suit_and_scoring_crowns(self):
+        for names in (('blood','coronation','heir','elite','pair_mult'),
+                      ('elite','heir','two_pair_mult','crown','coronation'),
+                      ('blood1','gold_moon','flush_mult','encore','straight_x3'),
+                      ('run_mult','wind4','two_pair_mult','gold_moon','flush_mult')):
+            g=canvas()
+            for j,k in enumerate(names):
+                t=BANK[k]
+                paste(g,t,226-t.shape[1]//2,125+42*j-t.shape[0]//2)
+            expected=tuple({'blood1':'blood','wind4':'wind'}.get(k,k) for k in names)
+            self.assertEqual(informants(g),expected)
 
     def test_selected_requires_a_raised_rank_not_just_brightness(self):
         g=canvas()

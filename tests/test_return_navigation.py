@@ -73,6 +73,51 @@ class ReturnNavigation(unittest.TestCase):
         nav.recover(transient,click,lambda:sent.append('bad'),Mock(),Mock())
         self.assertEqual(len(sent),3)
 
+    def test_named_corner_button_uses_latest_point_and_rechecks_the_page(self):
+        origin=screen('home')
+        shifted=screen('bright')
+        world_img=world()
+        # The two real home templates differ by 4 horizontal and 2 vertical pixels.
+        grab=Mock(side_effect=[origin,shifted,world_img,world_img])
+        click=Mock()
+        self.assertEqual(nav.recover(grab,click,Mock(),Mock(),Mock()),'world')
+        click.assert_called_once()
+        point,check=click.call_args.args
+        self.assertEqual(point,nav.observe(shifted)[1])
+        self.assertTrue(check(origin))
+        self.assertFalse(check(screen('close')))
+        nested=origin.copy()
+        nested[100:550,100:1000]=190
+        self.assertFalse(check(nested))
+        for protected in ('claim','result','got','pass_up','estate_report','detail'):
+            with patch.object(nav.dv,'navigation',return_value=protected):
+                self.assertFalse(check(origin))
+        self.assertFalse(nav._same_target(('home',point),('close',point)))
+        self.assertFalse(nav._same_target(('home',point),('home',(point[0]+6,point[1]))))
+        self.assertFalse(nav._same_target(('esc',()),('esc',(1,2))))
+
+    def test_capture_gap_starts_a_new_pair_without_repeating_previous_close(self):
+        one=screen('close')
+        grabbed=Mock(side_effect=[one,one,nav.CaptureUnavailable('黑帧'),one,one,
+                                  world(),nav.StaleFrame('过期'),world(),world()])
+        click,esc=Mock(),Mock()
+        clock=[0,1,2,13,14,15,16,17,18,19]
+        with patch.object(nav.time,'monotonic',side_effect=clock):
+            self.assertEqual(nav.recover(grabbed,click,esc,Mock(),Mock()),'world')
+        self.assertEqual(grabbed.call_count,9)
+        click.assert_called_once()
+        esc.assert_not_called()
+
+    def test_capture_grace_cannot_extend_itself_or_cross_an_unknown_screen(self):
+        grab=Mock(side_effect=nav.CaptureUnavailable('黑帧'))
+        click,esc=Mock(),Mock()
+        with patch.object(nav.time,'monotonic',side_effect=range(30)):
+            with self.assertRaises(nav.ReturnBlocked):
+                nav.recover(grab,click,esc,Mock(),Mock())
+        self.assertEqual(grab.call_count,19)
+        click.assert_not_called()
+        esc.assert_not_called()
+
     def test_nested_close_only_after_the_page_changes(self):
         one=screen('close')
         two=one.copy()
@@ -137,6 +182,21 @@ class ReturnNavigation(unittest.TestCase):
         reader.words.return_value=[('角色身份',115,40)]
         self.assertFalse(nav.available(screen('home'),'claim',reader=reader))
         self.assertFalse(nav.available(world(),reader=reader))
+
+    def test_english_character_sheet_yields_to_dialogs(self):
+        reader=Mock()
+        title=[('Character Identity',115,34)]
+        reader.words.return_value=title
+        self.assertEqual(nav.observe(screen('home','close'),'',reader=reader),('esc',()))
+        for dialog in [[('Claim Rewards',694,432)], [('Confirm',749,654)],
+                       [('Skip & Exit',432,658)], [('Are you',555,351),('sure?',611,352)],
+                       [('Purchase',703,426)], [('Cancel',519,433)], [('Check In',810,445)]]:
+            reader.words.return_value=title+dialog
+            self.assertIsNone(nav.observe(screen('home','close'),'',reader=reader),dialog)
+        reader.words.return_value=[('Character Identity',631,357)]
+        self.assertIsNone(nav.observe(screen(),'',reader=reader))
+        reader.words.return_value=title+[('Claims of theft were denied',501,303)]
+        self.assertEqual(nav.observe(screen(),'',reader=reader),('esc',()))
 
     def test_hotel_and_queue_recheck_before_travel(self):
         route=Mock()

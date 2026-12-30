@@ -1,14 +1,18 @@
 # Frequently asked questions
 
+[Install and set up SilverPinion](index.md) · [简体中文常见问题](../zh-CN/faq.md)
+
+SilverPinion (starting with `v1.0.0`) keeps the OK-SP executable, settings folders, update channels and OK-Manager task IDs. Check the [release history](https://github.com/Els00Qan/ok-sp/blob/main/CHANGELOG.md) for version details.
+
 ## How do I keep settings when upgrading?
 
-Close OK-SP and back up `settings-standard.json`. For v0.1.x, copy the file from `data/config/` to `data/apps/ok-sp/working/` in the new installation. More recent editions use the latter folder for both the old and new copies.
+Close SilverPinion and back up `settings-standard.json`. For v0.1.x, copy the file from `data/config/` to `data/apps/ok-sp/working/` in the new installation. More recent editions use the latter folder for both the old and new copies.
 
 A rollback automatically backs up each session's settings file. Back up plans, scripts, ledgers and session folders separately if you need them. Keep those backups private.
 
 ## How do I roll back or change the download source?
 
-For the full installer, manage versions in the native launcher. For HTTP and portable editions, stop all tasks, go to **About**, choose a compatible release from v0.2.15 onward and select **Roll Back**. OK-SP downloads and verifies the full package from GitHub and backs up settings under `runtime/rollback-backups/` in the working directory. Older versions may ignore newer preferences.
+For the full installer, manage versions in the native launcher. For HTTP and portable editions, stop all tasks, go to **About**, choose a compatible release from v0.2.15 onward and select **Roll Back**. SilverPinion downloads and verifies the full package from GitHub and backs up settings under `runtime/rollback-backups/` in the working directory. Older versions may ignore newer preferences.
 
 Go to **Settings → App Launcher → Version Management → Update Settings**. MirrorChyan can check for releases without a key. Downloads require a valid key. Leave the field blank to retain the stored key. If a download fails, you can select **Use GitHub Once**. **Manual HTTP proxy** requires an address and port, such as `http://127.0.0.1:7890`, without credentials or a path. It applies only to GitHub update checks and downloads.
 
@@ -24,21 +28,51 @@ For mouse isolation, switch to the default profile, exit the game and its offici
 
 The **Child Sessions** page also lets you create profiles and bind them to different game windows. Switching a profile does not change the signed-in account. Automatic phone-number rotation is disabled on the global client and for profiles with a bound UID.
 
-## How can I open OK-SP from OK-Manager?
+**Game Audio → Mute in Background** is on by default. Returning to the game, turning the option off or closing SilverPinion restores the previous mute state. If you previously turned this setting off, it stays off.
 
-Extract the entire portable ZIP. In [OK-Manager](https://github.com/ok-oldking/ok-manager/releases/latest), select **白银之城 ok-sp（Els00Qan）** and link the folder containing `ok-sp.exe`. Save your settings in that copy of OK-SP and exit before launching the task in Manager.
+## Why does the global client still ask me to sign in?
+
+SilverPinion can start the selected client. Sign in, complete verification and choose the server yourself. Check the region and executable in **Settings → Game Launcher**. After sign-in, SilverPinion looks for the complete **CLICK TO START** prompt on an unobstructed title screen before trying to enter the game.
+
+With Simplified Chinese selected on the Global client, SilverPinion recognizes the fixed **Asia** label when the full menu and version number are visible. It checks the complete prompt on two consecutive frames. In an active child session, if the same title screen still has no prompt after at least three seconds, SilverPinion can send one more mouse move to the game window without taking focus or moving your pointer.
+
+If Daily Tasks stays on the title screen, check the capture preview and confirm the correct game window is selected. When reporting a problem, include the version, region, last screen and relevant log lines. Hide your UID and sign-in details.
+
+## How do I use a shared rotation?
+
+Copy the complete JSON or Bilibili rotation link, then select **Combo scripts → Import from clipboard**. Check the party and actions, choose a new name and click **Import and select**. To start from a template, open **Rotation workshop**, choose four characters and select **Save as new and use**. The workshop reads local files and built-in templates. **Copy rotation JSON** copies the preview to your clipboard without uploading it. Choose **Combo scripts (beta)** in Auto Combat for the next task.
+
+## How do I restore the classic interface?
+
+Turn off **Liquid Glass** under **Settings → Software**. It is on by default. Both styles support **Dark**, **Light** and **Follow System** under **Theme**.
+
+## How do I resize the overlay and keep text legible?
+
+In **Settings → Overlay**, set the width between 260 and 720 pixels. The default is 360. Turn off **Fade text with background** to lower the background opacity while keeping the text fully visible.
+
+## How do I receive task updates in WeCom or QQ?
+
+External notifications are off by default. In **Notifications**, configure a channel and click **Save and enable**. A WeCom group bot needs the full webhook URL. For QQ, enable the local OneBot 11 HTTP server and enter its listening port, the friend or group ID and any required access token. SilverPinion connects to the QQ service only at `127.0.0.1`.
+
+You can enter the same channel details you use in OK-WW, OK-NTE or OK-AP. SilverPinion does not read settings from those apps. Messages include only the assistant name, task and result. Keep webhooks, tokens and settings files private.
+
+<a id="how-can-i-open-ok-sp-from-ok-manager"></a>
+
+## How can I open SilverPinion from OK-Manager?
+
+Extract the entire portable ZIP. In [OK-Manager](https://github.com/ok-oldking/ok-manager/releases/latest), select **白银之城 ok-sp（Els00Qan）** and link the folder containing `ok-sp.exe`. Save your settings in that copy of SilverPinion and exit before launching the task in Manager.
 
 - A standalone daily task skips Training by default. Enable both **Spend Energy by Budget** and **Use assistant energy settings in Manager** to use the saved cap when no budget is supplied. An explicit `--budget 0` always skips Training.
-- When OK-Manager runs Daily or Hilbert Hotel on its own, OK-SP closes the game and its official launcher after a successful run. Press F8 during the three-second countdown to cancel shutdown. Paused runs and unresolved charges leave the game open. This setting does not affect Coffee, Vine, saved queues or tasks started manually.
-- In that folder, run `.\ok-sp.exe -t 1 --check-config` in PowerShell to check the budget source without starting a task or changing the queue. Replace `1` with `3` for Hilbert Hotel or `5` for the saved queue.
-- Crimson Vine can spend Secret Clues even with a zero reward budget. Add `--no-shop` to a Crimson Vine or queue command to skip purchases and refreshes. This restriction survives restarts and manual recovery. Older queues without a saved shop setting also skip purchases and refreshes on resume. New runs and account rotations are unaffected.
+- When OK-Manager runs Daily or Hilbert's Hotel on its own, SilverPinion closes the game and its official launcher after a successful run. Press the start/stop shortcut (default F8) during the three-second countdown to cancel shutdown. Paused runs and unresolved charges leave the game open. This setting does not affect Coffee, Vine, saved queues or tasks started manually.
+- In that folder, run `.\ok-sp.exe -t 1 --check-config` in PowerShell to check the budget source without starting a task or changing the queue. Replace `1` with `3` for Hilbert's Hotel or `5` for the saved queue.
+- Scarlet Gambit can spend Secret Clues even with a zero reward budget. Add `--no-shop` to a Scarlet Gambit or queue command to skip purchases and refreshes. This restriction survives restarts and manual recovery. Older queues without a saved shop setting also skip purchases and refreshes on resume. New runs and account rotations are unaffected.
 - Manager may report `-1` after a cancellation or launch failure. Check the logs before retrying. Automatic recovery requires the same single task recorded by v0.2.28 or later, a zero budget on both attempts and a complete ledger with no authorized spending, deductions or pending charges. Keep the queue record for review.
 
 Scripts that need a result from the new `ok-sp.exe` launcher should use `-e`, `--exit`, `--headless` or `--check-config`. A completed task or successful configuration check returns `0`. Check the log for any nonzero result. Invalid arguments normally return `2`. Passing just `-t 1` opens the interactive interface. Wait for tasks to exit before updating or repairing files.
 
 ## Why does OK-Manager report an unfinished queue when scheduling is disabled?
 
-**Disabled** turns off timed starts. OK-Manager can still request a task, and OK-SP keeps unfinished work. If you see exit code `1`, check the last log lines for an unfinished queue. The code alone does not identify the cause.
+**Disabled** turns off timed starts. OK-Manager can still request a task, and SilverPinion keeps unfinished work. If you see exit code `1`, check the last log lines for an unfinished queue. The code alone does not identify the cause.
 
 1. Open the same installation from OK-Manager and scroll down in **Scheduled Tasks**. Newer builds also provide a shortcut at the top of the page.
 2. If **Resources & Ledger** shows a pending charge, review it as described below.
@@ -50,13 +84,13 @@ Progress saved in v0.2.27 needs a one-time manual review. A zero budget in the l
 
 Open **Scheduled Tasks → Resources & Ledger**. Compare the in-game balance, inventory and rewards before choosing **Confirm Deducted** or **Confirm Not Deducted**. Both only update the local ledger. Return to the overworld and use **Run & Recovery** to resume without spending or skip the reviewed task.
 
-If Crimson Vine defeat rewards were kept, automatic recovery stops even with a zero budget. Resolve the result in the game, then select **Skip Current After Review** under **Run & Recovery**. If other tasks remain, select **Resume Queue**.
+If Scarlet Gambit defeat rewards were kept, automatic recovery stops even with a zero budget. Resolve the result in the game, then select **Skip Current After Review** under **Run & Recovery**. If other tasks remain, select **Resume Queue**.
 
 ## Why did Daily Tasks skip my property income?
 
 Enable **Quick Dispatch** under **Daily Tasks**. It defaults to off. **Claim Daily Rewards** alone does not open City Property. Income becomes available when the top-left timer expires. Assistance rewards on the right and milestones below the timer are separate.
 
-If the badge still says **Available** after the run, include a screenshot of City Property, the log lines around **Quick Dispatch**, your OK-SP version and game resolution in your report. Hide your UID first.
+If the badge still says **Available** after the run, include a screenshot of City Property, the log lines around **Quick Dispatch**, your SilverPinion version and game resolution in your report. Hide your UID first.
 
 ## Why did the hotel stop repeating runs?
 
@@ -66,4 +100,4 @@ If the badge still says **Available** after the run, include a screenshot of Cit
 
 ## Where can I report a problem?
 
-[Open an issue](https://github.com/Els00Qan/ok-sp/issues/new) or join the [QQ feedback group 837651926](https://qm.qq.com/q/58wjnODNQI). Include your version, resolution, task and steps to reproduce. Hide account IDs, character names and personal paths in screenshots.
+[Open an issue](https://github.com/Els00Qan/ok-sp/issues/new) or join the [QQ feedback group 837651926](https://qm.qq.com/q/58wjnODNQI). Include your version, resolution, task and steps to reproduce. Hide account IDs, character names and personal paths in screenshots. [Report security and privacy concerns privately](https://github.com/Els00Qan/ok-sp/blob/main/SECURITY.md).

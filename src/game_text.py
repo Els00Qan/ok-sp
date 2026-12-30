@@ -13,7 +13,7 @@ def token(text):
 
 _MENU = {'agenda':'待办事项', 'to-dolist':'待办事项', 'todolist':'待办事项',
          'detectivepass':'侦探行令', "truthfinder'swarrant":'侦探行令',
-         'stageplan':'阶段计划', 'phaseplan':'阶段计划', 'cityevents':'城中大事',
+         'stageplan':'阶段计划', 'phaseplan':'阶段计划', 'cityevents':'城中大事', 'cityaffairs':'城中动向',
          'cityestate':'地产', 'cityestates':'地产', 'estate':'地产', 'property':'地产', 'inventory':'背包'}
 _TRAINING = {'training':'历练', "detective'sgauntlets":'历练',
              'dailyprep':'日常筹备', 'dailyroutine':'日常筹备', 'potentialexploration':'潜质探索',

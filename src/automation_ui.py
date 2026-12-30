@@ -4,19 +4,21 @@ from datetime import datetime
 import threading
 import time
 
-from PySide6.QtCore import QDateTime, Qt
-from PySide6.QtWidgets import QApplication, QDateTimeEdit, QLabel, QLineEdit, QMessageBox
+from PySide6.QtCore import QDateTime, Qt, QTimer
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QLineEdit, QMessageBox
 from qfluentwidgets import CheckBox, ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 
 import i18n
-from game_mute import GameMute
+import game_start
+from game_mute import DEFAULT_BACKGROUND_MUTE, GameMute
 from key_bindings import KeyBindings
 from panel_kit import Button, caption, label, layout, scroll, surface, toggle
 from patrol import Patrol
-from screen import is_game, win32process, w
+from screen import audio_target, is_game, win32process, w
 from sound_observer import SoundObserver
 from task_plan import TASKS, MODES, Journal, success
+from resilience import PAUSE_NOTICE
 from training_goals import TrainingGoals
 from server_profile import DEFAULT as DEFAULT_SERVER
 from combat_profiles import CombatProfiles
@@ -27,6 +29,7 @@ from notifications import Notifications
 from queue_handoff import Handoff
 from queue_ledger import RESOURCES, BY_BALANCE, VINE_LOSS_REVIEW
 from dev_tools import DeveloperTools
+from schedule_calendar import ScheduleDateTimeEdit
 
 
 def page(title):
@@ -70,9 +73,14 @@ class Audio:
         self.error=''
         self._details_raw=''
         self.stop=threading.Event()
-        self.silent=toggle(False,'后台静音')
-        box=card(body,'后台静音','自动保存当前会话的选择。只静音后台游戏，切回游戏或退出助手时恢复原有声音状态。')
+        self.silent=toggle(DEFAULT_BACKGROUND_MUTE,'后台静音')
+        box=card(body,'后台静音','游戏切到后台或最小化时静音，切回、关闭开关或退出助手时恢复原状。独立桌面预览失焦时也会静音。')
         row(box,self.silent,label('切到其他窗口时静音'))
+        self._audio_target=None
+        self._panel=None
+        self._focus_timer=QTimer(self.page)
+        self._focus_timer.setInterval(200)
+        self._focus_timer.timeout.connect(self._check_focus)
         box=card(body,'声音与战斗提示','仅在本会话的 runtime/automation/combat_audio.json 保存化解、闪避和对照样本的频谱特征与统计，不保存录音、不按键。关闭静音后再观察。')
         self.observe=toggle(False,'观察声音')
         row(box,self.observe,label('观察化解和闪避提示'),Button('secondary','清空声音样本',None,self.clear_samples))
@@ -84,6 +92,47 @@ class Audio:
     def _retranslate(self):
         if not _qt_is_valid(self.details):return
         self.details.setText(i18n.translate_event(self._details_raw))
+
+    def watch(self,panel):
+        """Keep the UI-thread CoreAudio proxies separate from capture and input."""
+        self._panel=panel
+        self.silent.checkedChanged.connect(self._mute_changed)
+        self._mute_changed(self.silent.isChecked())
+
+    def _local_audio(self):
+        p=self._panel
+        return (self.silent.isChecked() and p is not None and not p.config_check
+                and not p.child_mode and not p.child_control.active)
+
+    def _mute_changed(self,enabled):
+        if enabled:
+            self._focus_timer.start()
+            self._select_audio()
+        else:
+            self._focus_timer.stop()
+            self._audio_target=None
+            self.mute.update(0,False)
+
+    def _select_audio(self):
+        # Reuse the slow window refresh for discovery. A fast focus tick
+        # checks only the chosen HWND, process lifetime and session binding.
+        self._audio_target=audio_target() if self._local_audio() else None
+        self._check_focus()
+
+    def _check_focus(self):
+        target=self._audio_target
+        if not target or not self._local_audio() or audio_target(target[0])!=target:
+            self._audio_target=None
+            self.mute.update(0,False)
+            return
+        h,pid,_=target
+        foreground=w.GetForegroundWindow()
+        active=foreground==h
+        if foreground and not active:
+            # A dialog belonging to this game also counts as foreground.
+            try:active=win32process.GetWindowThreadProcessId(foreground)[1]==pid
+            except (w.error,OSError):pass
+        self.mute.update(pid,not active or w.IsIconic(h))
 
     def clear_samples(self):
         if QMessageBox.question(self.page,i18n.t('清空声音样本'),i18n.t('删除本会话的声音特征和统计？'),
@@ -101,11 +150,11 @@ class Audio:
 
     def tick(self,h):
         pid=0
-        if (self.silent.isChecked() or self.observe.isChecked()) and h and is_game(h):
+        self._select_audio()
+        wanted=self.observe.isChecked() and not self.silent.isChecked()
+        if wanted and h and is_game(h):
             try:pid=win32process.GetWindowThreadProcessId(h)[1]
             except Exception:pass
-        self.mute.tick(pid,self.silent.isChecked() and w.GetForegroundWindow()!=h)
-        wanted=self.observe.isChecked() and not self.silent.isChecked()
         if not wanted or not pid or self.observer.pid!=pid:
             self.stop.set()
         if self.thread and not self.thread.is_alive():
@@ -123,6 +172,9 @@ class Audio:
         self.details.setText(i18n.translate_event(self._details_raw))
 
     def close(self):
+        self._focus_timer.stop()
+        self._audio_target=None
+        self._panel=None
         self.stop.set()
         if self.thread:self.thread.join(1)
         self.mute.close()
@@ -162,12 +214,16 @@ class Suite:
         self.pause_after=False
         self.spending=False
         self.goals=TrainingGoals(p,workspace,server=self.server)
+        self.goals.attach_inline(p.training_holder,p.daily_review)
         self.bindings=KeyBindings(p,folder)
         self.profiles=CombatProfiles(p,folder)
         from role_policy import Policies
         from axis_page import AxisPage
         self.policies=Policies(folder)
         self.axis_page=AxisPage(self.policies)
+        self.axis_page.recording_allowed=lambda:not (
+            self.busy() or self.running or self.launching or p.child_mode or p.hotel_active
+            or getattr(p,'managed_task',False) or getattr(p,'executor',False))
         self.patrol=Patrol(p,folder/'routes')
         self.audio=Audio(folder)
         self.cooling=False
@@ -175,16 +231,16 @@ class Suite:
         p.worker.assists=p.daily.assists=self
         p.worker.portrait.connect(self.profiles.preview)
         p.worker.inventory.connect(self.goals.preview_inventory)
+        p.worker.game_goals.connect(self.goals.preview_game)
         p.worker.weekly_quota.connect(self.goals.preview_weekly)
         p.worker.objective.connect(self.progress)
         p.worker.hotel_retry.connect(self.hotel_recheck)
         p.daily.progress.connect(self.progress)
-        p.coffee.event.connect(self.progress)
+        p.coffee.progress.connect(self.progress)
         entries=[
             ('schedule','计划任务',Icon.CALENDAR,self.schedule()),
             ('sessions','子会话',Icon.FULL_SCREEN,self.sessions.page),
             ('notifications','通知',Icon.MESSAGE,self.notices.page),
-            ('training','培养目标',Icon.FLAG,self.goals.page),
             ('bindings','游戏按键',Icon.SETTING,self.bindings.page),
             ('profiles','角色方案',Icon.PEOPLE,self.profiles.page),
             ('axes','排轴',Icon.DOCUMENT,self.axis_page),
@@ -196,7 +252,7 @@ class Suite:
         self.rotation_ui=AccountQueue(self,row)
         for key,title,icon,area in entries:
             for field in area.findChildren(QLineEdit):
-                if type(field) is QLineEdit and not isinstance(field.parent(),QDateTimeEdit):
+                if type(field) is QLineEdit and not isinstance(field.parent(),QAbstractSpinBox):
                     field.setProperty('automation',True)
             p.pages[key]=area
             p.content.addWidget(area)
@@ -260,10 +316,9 @@ class Suite:
         for m in MODES:self.mode.addItem(i18n.t(m),userData=m)
         i18n.bind_combo(self.mode,[(m,m) for m in MODES])
         self.mode.setCurrentIndex(MODES.index(j.mode))
-        self.when=QDateTimeEdit(QDateTime(j.anchor))
+        self.when=ScheduleDateTimeEdit(QDateTime(j.anchor))
         self.when.setProperty('automation',True)
         self.when.setDisplayFormat('yyyy-MM-dd ddd HH:mm')
-        self.when.setCalendarPopup(True)
         self.when.setMinimumHeight(32)
         self.when.setMinimumWidth(232)
         row(fields,self.mode,self.when)
@@ -283,12 +338,12 @@ class Suite:
         self.rotate_at_time=toggle(bool(j.timed_rotation),'定时轮换账号')
         self.rotate_at_time.setEnabled(self.server.rotation_allowed)
         rotation_hint='到点执行「子会话」中的账号轮换，需要游戏已启动' if self.server.rotation_allowed else '国际服或绑定 UID 时不自动轮换账号'
-        row(fields,self.rotate_at_time,label(rotation_hint))
+        row(fields,self.rotate_at_time,label(rotation_hint,wrap=True))
         fields.addWidget(label('按本地时间执行，每周可多选，未勾选则沿用起始日期的星期。错过或忙碌时跳过。修改后需重新注册 Windows 定时启动。',13,ink='dim',wrap=True))
         from plan_tools import PlanTools
         self.plans=PlanTools(self,fields,row)
         self.paid=toggle(j.paid,'允许按任务设置消费')
-        row(fields,self.paid,label('允许按各任务设置消耗体力及补活跃物品'))
+        row(fields,self.paid,label('允许按各任务设置消耗体力及补活跃物品',wrap=True))
         self.skip_coffee=toggle(j.skip_coffee,'交接时跳过咖啡奖励')
         row(fields,self.skip_coffee,label('咖啡仅在本次无消费局直接交接时放弃奖励。跳过后无法补领。',13,wrap=True))
         self.skip_vine_loss=toggle(j.skip_vine_loss,'红藤失败后放弃奖励')
@@ -303,7 +358,7 @@ class Suite:
         self.charged=btn('已核实扣除',lambda:self.reconcile(True))
         self.uncharged=btn('已核实未扣除',lambda:self.reconcile(False))
         row(box,self.charged,self.uncharged)
-        box=card(body,'运行与恢复','F8 停止并保留队列。中断后先核对账单，继续时默认不消费。完成的任务和已记录的局数不会重跑。')
+        box=card(body,'运行与恢复','{hotkey} 停止并保留队列。中断后先核对账单，继续时默认不消费。完成的任务和已记录的局数不会重跑。')
         self.saved=label('',14,wrap=True,tr=False)
         self.state=label('',14,wrap=True,tr=False)
         box.addWidget(self.saved)
@@ -521,7 +576,9 @@ class Suite:
 
     def progress(self,message):
         if not self.running or not self.j.active:return
-        # Repeated waiting/status messages cannot keep a stalled task alive.
+        # Daily navigation shares its progress channel with PauseBackoff.
+        # Its attempt counter and changing error detail are not new observations.
+        if PAUSE_NOTICE in message or message.startswith('自动继续任务 · '):return
         text=message.split(' / ')[0]
         if text not in self.recent:
             self.recent.add(text)
@@ -549,8 +606,14 @@ class Suite:
     def resolve_command(self,args):
         # Freeze the requested daily cap before queue accounting. A zero
         # explicitly supplied by the caller always overrides the checkbox.
-        if not args or args.task!='daily' or hasattr(args,'budget_source'):return args
+        if not args or args.task!='daily':return args
+        if hasattr(args,'budget_source') and not getattr(args,'resume_no_spend',False):return args
         request=copy(args)
+        request.daily_reserve=0
+        if getattr(args,'resume_no_spend',False):
+            request.budget=0
+            request.budget_source='显式 --resume-no-spend 不消费续跑'
+            return request
         if args.budget_explicit:
             request.budget_source='命令行 --budget'
         elif args.exit and (problem:=self.p.manager_budget_problem()):
@@ -558,11 +621,17 @@ class Suite:
             request.budget_source=problem
         elif args.exit and self.p.manager_daily_budget.isChecked():
             request.budget=self.p.daily_limit()
+            if request.budget==BY_BALANCE:request.daily_reserve=self.p.daily_reserve.value()
             request.budget_source='管家沿用助手设置' if request.budget else '管家沿用助手设置，清体力已关闭'
         else:
             request.budget=0
             request.budget_source='管家默认，未指定预算' if args.exit else '命令行默认，未指定预算'
         return request
+
+    def daily_keep(self,budget):
+        if budget!=BY_BALANCE:return 0
+        if self.running:return self.run_daily_reserve
+        return self.p.daily_reserve.value()
 
     def daily_budget_source(self):
         if not self.running:return '助手设置'
@@ -577,7 +646,15 @@ class Suite:
             self.show_plan(self.p.config_warning)
             return False
         cli=self.resolve_command(cli)
-        resume=self.j.can_resume_managed(cli)
+        if problem:=self.coffee_budget_problem(cli):
+            self.show_plan(problem)
+            return False
+        resume_no_spend=bool(getattr(cli,'resume_no_spend',False)) if cli is not None else False
+        if resume_no_spend:
+            if problem:=self.daily_no_spend_problem():
+                self.show_plan(problem)
+                return False
+        resume=self.j.can_resume_managed(cli) or resume_no_spend
         if self.busy() or self.running or (self.j.pending and not resume) or self.j.blocked or self.j.accounts.pending:
             self.show_plan('已有任务或未完成的队列')
             return False
@@ -586,26 +663,35 @@ class Suite:
                 self.show_plan('多账号轮换请在独立桌面内运行')
                 return False
             return self.p.child_control.start('command' if cli else 'queue')
-        if rotation is None:
-            from game_start import before_queue
-            if before_queue(self,cli,spend):return True
+        # Check the target desktop before opening a new queue or ledger.
+        if game_start.missing_client(self.p):
+            from entry import RUNNING_REQUIRED
+            if cli is not None:self.command_result=RUNNING_REQUIRED
+            self.show_plan(RUNNING_REQUIRED)
+            return False
+        if rotation is None and game_start.before_queue(self,cli,spend):return True
         self.cli=cli
         single=cli.task if cli is not None and cli.task!='queue' else None
         no_shop=getattr(cli,'no_shop',False)
         if rotation is not None:
             if not self.server.rotation_allowed:return False
             if cli or not self.store(lambda:self.j.begin_rotation(rotation)):return False
+        elif resume_no_spend:
+            self.p.note('命令行 · 继续上次未完成的每日任务，保留原队列与账单，本次不消费')
         elif resume:
             if no_shop and not self.j.no_shop:
                 self.j.no_shop=True
                 if not self.store(self.j.save):return False
             self.p.note('管家 · 继续上次未完成的'+TASKS[single]+'，保留已核对进度，本次不消费')
         elif not self.store(lambda:self.j.begin(single,managed_free=bool(single and cli.exit and cli.budget==0),
-                                                no_shop=no_shop)):
+                                                no_shop=no_shop,
+                                                daily_budget=cli.budget if single=='daily' and cli is not None else None)):
             return False
-        self.spending=spend if rotation else self.j.paid and cli is None
+        self.spending=False if resume_no_spend else spend if rotation else self.j.paid and cli is None
         self.coffee_run=self.coffee_exit=None
         self.run_identity=None
+        if resume_no_spend:
+            self.run_identity=tuple(self.j.single_daily['identity'])
         self.recovering=resume and bool(self.j.active)
         self.resume_transfer=False
         self.running=True
@@ -627,6 +713,9 @@ class Suite:
                 self.interrupt('轮换方案无法应用 · '+str(exc))
                 return False
         self.budgets={k:self.caps(k,self.spending,self.cli) for k in self.j.pending}
+        self.run_daily_reserve=0
+        if self.budgets.get('daily',{}).get('energy')==BY_BALANCE:
+            self.run_daily_reserve=self.cli.daily_reserve if self.cli else self.p.daily_reserve.value()
         self.original_budgets=self.budgets.copy()
         return True
 
@@ -713,10 +802,23 @@ class Suite:
         if j.accounts.pending:return '有消费待核对，请到「计划任务 → 资源与账单」核实扣除情况'
         if not (j.pending or j.active):return ''
         if j.accounts.vine_loss_pending:return VINE_LOSS_REVIEW
+        if review:=j.accounts.coffee_review:return review
         if j.resumable_managed_task:
             return '管家单项未完成。用零预算（--budget 0）再次启动同一项可保留进度，无需清空队列。'
         if j.has_spending:
-            return '未完成的队列有消费记录或预算授权。请先核对「计划任务 → 资源与账单」，再到「运行与恢复」不消费续跑。'
+            rows=j.accounts.rows
+            if (j.pending==['daily'] and j.active=='daily' and not j.rotation and not j.exit_from
+                    and not j.extra and j.cycles.index==j.cycles.count==1 and not j.cycles.used
+                    and set(rows)=={'daily'} and rows['daily']['caps'].get('energy',0)
+                    and not any(rows['daily']['spent'].values())
+                    and not (j.single_daily and j.single_daily.get('identity'))):
+                return ('上次每日任务有预算授权，已核实消耗为 0。请核对「计划任务 → 资源与账单」和首次中断的运行报告，'
+                        '再到「运行与恢复」不消费续跑。确认放弃这次任务时可选「核对后跳过当前项」。')
+            hint='未完成的队列有消费记录或预算授权。请先核对「计划任务 → 资源与账单」，再到「运行与恢复」不消费续跑。'
+            if (j.single_daily and j.single_daily.get('identity') and j.pending==['daily']
+                    and j.active in ('','daily') and not j.rotation):
+                hint+=' 保留原游戏进程时，单次每日 CLI 可用 --resume-no-spend 显式不消费续跑。'
+            return hint
         if not j.active:
             return '队列仍有待执行项。请到「计划任务 → 运行与恢复」继续队列。确认放弃整轮时才选「清空待执行项」。'
         return '未完成的队列需手动处理。请到「计划任务 → 运行与恢复」继续队列或核对后跳过当前项。'
@@ -725,10 +827,11 @@ class Suite:
         """Reject impossible plans before begin() leaves an authorized dispatch."""
         from daily_vision import Plan, DEFAULT_GROUP, DEFAULT_NAME
         p,goals=self.p,self.run_goals
-        fixed=p.daily_group.currentData(),p.daily_name.currentData()
-        mixed=goals.enabled and p.daily_spend.isChecked()
+        fixed=p.fixed_daily_target()
+        mixed=goals.enabled and bool(args.budget)
         plan=Plan(launch=p.daily_launch.isChecked(),estate=args.dispatch or p.daily_estate.isChecked(),
                   rewards=p.daily_rewards.isChecked(),budget=args.budget,
+                  reserve=getattr(args,'daily_reserve',0),
                   group=DEFAULT_GROUP if mixed else fixed[0],name=DEFAULT_NAME if mixed else fixed[1],
                   tier=p.daily_tier.currentIndex())
         if plan.launch or plan.estate or plan.rewards or not (goals.enabled or goals.needs_recheck):return
@@ -736,18 +839,38 @@ class Suite:
         # without creating a reservation or changing the live goal model.
         preview=TrainingGoals(None,None,server=goals.server)
         preview.enabled,preview.needs_recheck=goals.enabled,goals.needs_recheck
+        preview.pending,preview.last_spent=goals.pending,goals.last_spent
+        preview.review_kind=goals.review_kind
         preview.role,preview.quota_week=goals.role,goals.quota_week
+        preview.game_goals=goals.game_goals
         preview.goals=[copy(goal) for goal in goals.goals]
         preview.apply(plan,fallback=fixed)
 
+    def coffee_budget_problem(self,args):
+        if not args or args.task!='coffee' or not args.budget:return ''
+        from affairs import COFFEE_ESTIMATE
+        mode=args.coffee_mode or self.p.cafe_mode.currentData()
+        # Three-order runs are a standalone option, never a managed dispatch.
+        if mode=='daily' and args.budget<COFFEE_ESTIMATE:
+            return f'咖啡日常营业领奖预算至少 {COFFEE_ESTIMATE} 点，未开局'
+        return ''
+
     def command_problem(self,args):
         if self.p.config_warning:return self.p.config_warning
-        if self.j.blocked or self.j.accounts.pending:return self.recovery_hint()
-        if self.running or self.busy():return '已有任务正在执行'
-        args=self.resolve_command(args)
-        if (self.j.pending or self.j.active) and not self.j.can_resume_managed(args):
-            note='「不启用」只关闭定时启动，未完成的队列仍会保留。' if self.j.mode=='不启用' else ''
-            return '上次队列 · '+'、'.join(TASKS[k] for k in self.j.pending)+' · '+note+self.recovery_hint()
+        resume_no_spend=bool(getattr(args,'resume_no_spend',False))
+        if resume_no_spend:
+            if self.running or self.busy():return '已有任务正在执行'
+            args=self.resolve_command(args)
+            if args.task!='daily':return '--resume-no-spend 仅适用于单次每日任务'
+            if problem:=self.daily_no_spend_problem():return problem
+        else:
+            if self.j.blocked or self.j.accounts.pending:return self.recovery_hint()
+            if self.running or self.busy():return '已有任务正在执行'
+            args=self.resolve_command(args)
+            if (self.j.pending or self.j.active) and not self.j.can_resume_managed(args):
+                note='「不启用」只关闭定时启动，未完成的队列仍会保留。' if self.j.mode=='不启用' else ''
+                return '上次队列 · '+'、'.join(TASKS[k] for k in self.j.pending)+' · '+note+self.recovery_hint()
+        if problem:=self.coffee_budget_problem(args):return problem
         order=self.j.order if args.task=='queue' else [args.task]
         if not order:return '请先在计划任务中选择任务'
         if 'daily' in order:
@@ -767,6 +890,13 @@ class Suite:
     def command(self,args):
         args=self.resolve_command(args)
         self.command_result=self.command_problem(args) or None
+        # A failed launch check must not turn a new budget into an interrupted
+        # paid queue. A previous queue always takes priority over this check.
+        if (not self.command_result and args.task=='daily' and args.exit and args.budget
+                and not args.check_config and getattr(self.p,'managed_task',False) and not self.p.child_mode
+                and not game_start.running_only(self.p)):
+            from entry import cold_start_problem
+            self.command_result=cold_start_problem(self.p.daily_launch.isChecked(),self.p.launcher_path,self.server) or None
         if self.command_result:
             self.p.note(self.command_result)
         elif not self.start(cli=args):
@@ -783,7 +913,14 @@ class Suite:
         if self.j.accounts.vine_loss_pending:
             self.show_plan(VINE_LOSS_REVIEW)
             return
+        if review:=self.j.accounts.coffee_review:
+            self.show_plan(review)
+            return
         if getattr(self.p,'child_mode',False):return self.p.child_control.start('resume')
+        if game_start.missing_client(self.p):
+            from entry import RUNNING_REQUIRED
+            self.show_plan(RUNNING_REQUIRED)
+            return
         if self.j.managed_free:
             self.j.managed_free=''
             if not self.store(self.j.save):return
@@ -816,6 +953,7 @@ class Suite:
         self.j.end_rotation()
         self.j.pending=[]
         self.j.managed_free=''
+        self.j.single_daily=None
         self.j.no_shop=False
         self.j.extra=[]
         self.j.active=self.j.exit_from=''
@@ -846,6 +984,10 @@ class Suite:
         self.ledger=None
         self.p.refresh_power()
         self.show_plan(reason)
+        # Handoff failures between tasks have no task-end callback.
+        if (reason!='队列已暂停' and not reason.startswith('已暂停 · ')
+                and not getattr(self.p,'managed_task',False)):
+            self.notices.publish('failure','已保存的任务队列',reason)
 
     def hotel_target(self):
         if self.j.pending and self.j.pending[0]=='hotel':
@@ -872,9 +1014,10 @@ class Suite:
                 return dict(mode=mode,rounds=None,reserve=p.cafe_reserve.value())
             return dict(mode=mode,rounds=1)
         if key=='vine':
+            from vine import VinePlan
             # Paid runs use the live balance or a CLI budget, not the unpaid round selector.
             return dict(mode=p.vine_mode.currentData(),
-                        rounds=None if caps.get('leisure') else (p.vine_rounds.value() or 1))
+                        rounds=None if caps.get('leisure') else (p.vine_rounds.value() or VinePlan.MAX_ROUNDS))
         return {}
 
     def coffee_context(self):
@@ -936,7 +1079,8 @@ class Suite:
                        and self.ledger and self.ledger.can_exit_vine_loss(text)
                        and (len(j.pending)>1 or j.cycles.index<j.cycles.count
                             or j.rotation and len(j.rotation['entries'])>1))
-        if stopped or self.stopping or j.accounts.pending or not (loss_exit or success(key,text)):
+        if (stopped or self.stopping or j.accounts.pending or j.accounts.coffee_review
+                or not (loss_exit or success(key,text))):
             self.interrupt('已暂停 · '+text)
             if self.j.accounts.pending:self.review_required()
             return
@@ -972,8 +1116,32 @@ class Suite:
         # an explicit resume, including when it appears between two tasks.
         identity=game_identity(h) if h else None
         if not identity:return False
-        if self.run_identity is None:self.run_identity=identity
-        return self.run_identity==identity
+        if self.run_identity is None:
+            self.run_identity=identity
+            self.remember_daily_identity(identity)
+        return not self.j.blocked and self.run_identity==identity
+
+    def remember_daily_identity(self,identity):
+        j=self.j
+        if (identity is None or j.blocked or not self.cli or self.cli.task!='daily'
+                or not j.single_daily or j.single_daily.get('identity') is not None
+                or j.pending!=['daily'] or j.active not in ('','daily')):return
+        try:j.record_daily_identity(identity)
+        except (OSError,ValueError):
+            j.blocked=True
+            self.p.note('队列记录异常 · 无法保存原游戏身份')
+
+    def daily_no_spend_problem(self):
+        j=self.j
+        if problem:=j.daily_no_spend_problem():return problem
+        original=tuple(j.single_daily['identity'])
+        handle=locate()
+        current=game_identity(handle) if handle else None
+        if not current:
+            return '无法核验原游戏身份：未找到唯一游戏窗口，请保持原游戏进程运行后重试；本次未续跑'
+        if tuple(current)!=original:
+            return '当前游戏窗口或进程与原队列记录不一致，无法核验同一原身份；本次未续跑'
+        return ''
 
     def transfer(self,h):
         # A running handoff has already consumed its one-shot authorization.
@@ -1061,13 +1229,17 @@ class Suite:
         with self.j.accounts.lock:self.j.accounts.current=None
         reason='游戏进程已变化' if changed else '游戏窗口已断开' if lost else '五分钟未识别到新进度'
         self.stop_reason=reason
-        self.p.note('队列暂停 · '+reason+'，保留进度，请核对画面后继续')
+        message='队列暂停 · '+reason+'，保留进度，请核对画面后继续'
+        task=TASKS.get(self.j.active,'已保存的任务队列')
+        self.p.note(message)
         self.p.power()
+        self.notices.publish('failure',task,message)
 
     def tick(self,h):
         self.audio.tick(h)
         idle=not self.busy() and not self.running
-        for key in ('training','bindings','profiles','axes','patrol'):
+        self.goals.set_editable(idle)
+        for key in ('bindings','profiles','axes','patrol'):
             self.p.pages[key].setEnabled(idle or (key=='patrol' and self.patrol.active))
         if not (getattr(self,'ready',False) or getattr(self.p,'executor',False)):return
         now=datetime.now()
@@ -1102,3 +1274,4 @@ class Suite:
         self.patrol.stop()
         self.rotation_ui.release()
         self.audio.close()
+        self.notices.push.close()

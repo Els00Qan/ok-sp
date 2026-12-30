@@ -2,6 +2,7 @@
 import re
 from itertools import combinations
 from vision import Seen
+from hotel_stats import parse_energy,valid_energy
 
 BOOKS=('莫戈街惨案','荒岛生存记','奉承与真心','灰姑娘','红舞鞋','银中剑','最后一叶')
 DROP_PAIRS={BOOKS[i]+' + '+BOOKS[j]:(i,j) for i,j in combinations(range(7),2)}
@@ -54,14 +55,26 @@ def price_page(v,img):
     for text,cx in [('放弃',411),('x60',577),('单倍领取',670),('x120',811),('双倍领取',904)]:
         if not any(t.lower().replace('×','x')==text and abs(x-cx)<=15 and abs(y-506)<=7
                    for t,x,y in rows):return None
-    amounts=[int(m[1]) for t,x,y in v.words(img,1136,24,1252,58,.83,2)
-             if (m:=re.fullmatch(r'(0|[1-9]\d{0,2})/240\+?',t)) and int(m[1])<=240]
-    return amounts[0] if len(amounts)==1 else None
+    def read(scale):
+        rows=v.words(img,1136,24,1252,58,.83,scale)
+        if len(rows)!=1:return
+        text,x,y=rows[0]
+        if 1136<=x<=1252 and 24<=y<=58:return parse_energy(text)
+    amount=read(2)
+    # Reconfirm a balance above the regeneration cap independently before
+    # proposing a debit. The normal two-frame and pre-press gates still apply.
+    if amount is not None and amount>240 and read(3)!=amount:return
+    return amount
 
 
 def optional_reward(v,img):
-    return any('消耗精力换取奖励' in t or '消耗错力换取奖励' in t
-               for t,_,_ in v.words(img,23,185,326,254,.74,2))
+    rows=v.words(img,23,185,326,254,.74,2)
+    if any('消耗精力换取奖励' in t or '消耗错力换取奖励' in t for t,_,_ in rows):return True
+    # At low resolution the middle characters can blend. The fragment only
+    # requests a tighter read of this row. It never authorizes an interaction.
+    return (any('可选' in t and t.endswith('换取奖励') and abs(y-222)<12 for t,_,y in rows)
+            and any(t=='（可选）消耗精力换取奖励' and abs(y-222)<12
+                    for t,_,y in v.words(img,48,208,301,243,.74,1.5)))
 
 
 def marker(v,img):
@@ -85,7 +98,7 @@ PREFIX='希尔伯特旅馆 · 住宿激励 · '
 def offer(cfg,spent,balance):
     cap=cfg.get('hotel_budget',60)
     if not all(cfg.get(k) is True for k in ('hotel','hotel_start','hotel_route','hotel_claim')):return 0
-    if type(cap)!=int or not 0<=cap<=240 or type(balance)!=int or not 0<=balance<=240:return 0
+    if type(cap)!=int or not 0<=cap<=240 or not valid_energy(balance):return 0
     available=min(cap-spent,balance)
     if available>=120 and cfg.get('hotel_double') is True:return 120
     return 60 if available>=60 else 0
@@ -132,7 +145,9 @@ class Chest:
     def final_room(self):
         return self.floor in ('8/8','12/12')
 
-    def interrupt(self):
+    def interrupt(self,*,keep_scan=False):
+        self.searching=False
+        if not keep_scan:self.scan_watch=None
         # Hotel interrupts inputs before resuming. The reason survives until
         # resume_path() or the next observation, never an old proposed action.
         self.last=self.pending=None
@@ -177,7 +192,7 @@ class Chest:
 
     def record(self,now):
         name,fee=self.pending
-        self.interrupt()
+        self.interrupt(keep_scan=name=='scan')
         self.at=now
         self.until=now+.28
         if name=='open':self.phase='open'
@@ -200,6 +215,7 @@ class Chest:
                 self.still_strafes=0
             if name=='bypass':self.bypasses+=1
         elif name=='scan':
+            self.scan_watch.pending=True
             self.scans+=1
             self.turns+=1
         elif name=='align':
@@ -207,8 +223,21 @@ class Chest:
             self.last_aim=self.aim
         else:self.turns+=1
 
+    def _scan(self,g,now):
+        from hotel_route import SearchSweep
+        if self.scan_watch is None:self.scan_watch=SearchSweep('right')
+        state=self.scan_watch.observe(g,now,self.until)
+        self.searching=state in ('scan','hold')
+        if state!='scan':
+            self.last=None
+            if state=='wait':return Seen(PREFIX+'等待画面更新')
+            if state=='retry':return self.stop('停止转向后仍未找到宝箱，未消耗精力',path=True)
+            return Seen(PREFIX+'镜头未动或回到原处，停止转向并复核宝箱位置')
+        return self.confirm('scan','寻找住宿激励','turn_right',(844,180))
+
     def observe(self,v,img,g,stage,cfg,now):
         from daily_vision import has
+        self.searching=False
         self.retry_kind=''
         self.halt=False
         self.pending=None
@@ -241,7 +270,8 @@ class Chest:
         if not active or stage not in ('doors','finish') or v is None:
             self.last=None
             return None
-        if self.floor is None and not optional_reward(v,img) and not chest_prompt(v,img):return None
+        new_search=self.floor is None
+        if new_search and not optional_reward(v,img) and not chest_prompt(v,img):return None
         if cfg.get('hotel_drops') and cfg['hotel_drops']!=self.pair:
             return self.stop('本局未核实指定掉落，请沿用游戏所选或从层级页启动')
         progress=''.join(t for t,_,_ in v.words(img,19,95,106,128,.75,2.5))
@@ -254,7 +284,7 @@ class Chest:
             return None
         if self.floor!=progress:
             self.reset_room()
-            if not optional_reward(v,img) and not chest_prompt(v,img):return None
+            if not new_search and not optional_reward(v,img) and not chest_prompt(v,img):return None
             self.floor=progress
         if self.search_started is None:
             self.at=now
@@ -285,7 +315,7 @@ class Chest:
                 if self.widen_steps>=40:return self.stop('未找到通关宝箱，请手动对准，未退房',path=True)
                 move='back' if self.widen_steps<14 else 'left' if self.widen_steps<24 else 'right'
                 return self.confirm('widen','调整位置寻找通关宝箱',move,(640,360))
-            return self.confirm('scan','寻找住宿激励','turn_right',(844,180))
+            return self._scan(g,now)
         self.scans=0
         x,y=target
         self.last_marker=target
@@ -295,6 +325,8 @@ class Chest:
             self.last_aim=None
             self.blocked_turns=self.blocked_turns+1 if abs(x-old)<8 else 0
         if abs(x-585)>(85 if cfg.get('background') and self.final_room else 56):
+            if self.blocked_turns>=2 and not cfg.get('background'):
+                return self.stop('宝箱位置未变，停止转向并重新定位',path=True)
             if cfg.get('background') and (self.final_room or self.blocked_turns>=2):
                 self.aim=x
                 if self.final_room and self.still_strafes>=2 and abs(x-self.strafe_x)<8:

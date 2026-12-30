@@ -32,7 +32,7 @@ jobs:
             arch: ''
 
     steps:
-      - uses: MirrorChyan/uploading-action@v1
+      - uses: MirrorChyan/uploading-action@0d792b7437b9e7266cbf8396528576dd9caf0922 # v1
         if: inputs.artifact == 'both' || inputs.artifact == matrix.artifact
         with:
           filetype: latest-release

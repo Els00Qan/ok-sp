@@ -5,7 +5,7 @@ from qfluentwidgets import FluentIcon as Icon
 
 from entry import (GLOBAL_LAUNCHER,LAUNCHER,LAUNCHER_FILES,discover,launcher_channel,
                    official,official_error)
-from panel_kit import Button,Glyph,caption,colors,label,layout,surface
+from panel_kit import Button,Glyph,caption,dialog_body,label,layout,surface
 import i18n
 
 
@@ -47,12 +47,15 @@ def show_path(p):
 class LauncherDialog(QDialog):
     def __init__(self,parent,candidate,first):
         super().__init__(parent)
-        i18n.bind_attr(self,'setWindowTitle','OK-SP  ·  游戏启动器')
+        i18n.bind_attr(self,'setWindowTitle','发条雀  ·  游戏启动器')
         self.setWindowFlag(Qt.WindowContextHelpButtonHint,False)
         self.setObjectName('gameLauncher')
-        self.setStyleSheet('#gameLauncher {background:'+colors()['canvas']+'}')
         self.setFixedWidth(542)
-        body=layout(self,margins=(23,22,23,18),gap=15)
+        room=self.screen().availableGeometry()
+        compact=room.height()<520
+        shell=layout(self,margins=(23,12,23,10) if compact else (23,22,23,18),gap=8 if compact else 15)
+        body=dialog_body(self,shell,360)
+        if body is not shell:self.resize(self.width(),room.height()-64)
         head=QHBoxLayout()
         head.addWidget(Glyph(Icon.GAME,'manual',23))
         head.addWidget(label('选择《白银之城》官方启动器',19,True),1)
@@ -60,7 +63,7 @@ class LauncherDialog(QDialog):
         body.addWidget(caption('国服和国际服均可选 Launcher.exe 或下方对应的版本程序。游戏内建议使用简体中文。英文仅支持部分登录、剧情和任务界面。'))
         card=surface()
         body.addWidget(card)
-        box=layout(card,margins=(15,13,15,14),gap=8)
+        box=layout(card,margins=(15,8,15,8) if compact else (15,13,15,14),gap=8)
         row=QHBoxLayout()
         self.source=label('',14,True)
         row.addWidget(self.source,1)
@@ -81,7 +84,7 @@ class LauncherDialog(QDialog):
         self.confirm=Button('go','确认位置',Icon.ACCEPT,self.save)
         buttons.addWidget(self.later)
         buttons.addWidget(self.confirm)
-        body.addLayout(buttons)
+        shell.addLayout(buttons)
         for item in self.findChildren(Button):item.setAutoDefault(False)
         detected=first or candidate!=getattr(parent,'launcher_path','')
         self.set_candidate(candidate,'检测到启动器' if detected else '当前启动器')
@@ -120,7 +123,7 @@ class LauncherDialog(QDialog):
 
 
 def choose_launcher(p,first=False):
-    if p.brewing or p.entering or (first and p.launcher_setup_done):return
+    if p.brewing or p.entering or (first and (p.launcher_setup_done or p.running_game_only.isChecked())):return
     candidate=p.launcher_candidate if first else current_path(p.launcher_path)
     dialog=LauncherDialog(p,candidate,first)
     resume=p.timer.isActive() and not (p.running or p.worker.preparing)

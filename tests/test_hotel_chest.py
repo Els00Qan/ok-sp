@@ -5,7 +5,22 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hotel import Hotel
-from hotel_chest import DROP_PAIRS
+from hotel_chest import DROP_PAIRS, optional_reward
+
+
+class OptionalHint(unittest.TestCase):
+    def test_blurred_hint_needs_exact_second_read_in_the_optional_row(self):
+        reader=Mock()
+        blur=[('（可选）消托描力换取奖励',136,222)]
+        for row,expected in (([('（可选）消耗精力换取奖励',136,222)],True),
+                             ([('（可选）消托描力换取奖励',136,222)],False),
+                             ([('购买精力换取奖励',136,222)],False),([],False)):
+            reader.words.side_effect=[blur,row]
+            self.assertEqual(optional_reward(reader,None),expected)
+        reader.words.reset_mock()
+        reader.words.side_effect=[[('精力不足',136,222)]]
+        self.assertFalse(optional_reward(reader,None))
+        reader.words.assert_called_once()
 
 
 class ChestPathRetry(unittest.TestCase):
@@ -42,6 +57,104 @@ class ChestPathRetry(unittest.TestCase):
         self.assertIsNone(self.chest.last)
         self.assertIsNone(self.chest.pending)
         self.assertEqual(self.chest.payment(decision),0)
+
+    def test_missing_chest_does_not_scan_a_static_room_until_timeout(self):
+        self.marker.return_value=None
+        self.reader.words.return_value=[('6/12',61,110)]
+        self.img[:]=np.random.default_rng(7).integers(30,170,self.img.shape,dtype=np.uint8)
+        for i in range(2):
+            self.assertFalse(self.frame(i,'doors').action)
+            self.assertEqual(self.frame(i+.3,'doors').action,'turn_right')
+            self.chest.record(i+.3)
+        for now in (2.,2.4,3.,3.8):
+            held=self.frame(now,'doors')
+            self.assertFalse(held.action or self.chest.pending or self.chest.halt)
+            self.assertIn('停止转向',held.label)
+        self.assertEqual((self.chest.turns,self.chest.spent,self.chest.done),(2,60,{'5/12'}))
+        self.marker.return_value=(582,201)
+        self.assertFalse(self.frame(4.,'doors').action)
+        self.assertEqual(self.frame(4.3,'doors').action,'near')
+
+    def test_frozen_chest_caption_in_foreground_stops_alignment(self):
+        self.cfg['background']=False
+        self.move(0.,'turn_left')
+        self.move(1.,'turn_left')
+        self.paused(self.frame(2.))
+
+    def test_chest_scans_only_measure_sent_turns_with_lighting_changes(self):
+        self.marker.return_value=None
+        self.reader.words.return_value=[('6/12',61,110)]
+        wall=np.random.default_rng(7).integers(30,170,self.img.shape,dtype=np.uint8)
+        self.img[:]=wall
+        self.assertFalse(self.frame(0.,'doors').action)
+        for i in range(1,5):
+            self.img[:]=wall+8*(i%2)
+            self.assertEqual(self.frame(i,'doors').action,'turn_right')
+        self.assertEqual(self.chest.turns,0)
+        for i in range(5,10):
+            self.img[:]=np.roll(wall,-88*i,axis=1)
+            self.assertEqual(self.frame(i,'doors').action,'turn_right')
+            self.chest.record(i)
+            self.img[:]=np.roll(wall,-88*(i+1),axis=1)
+            self.assertFalse(self.frame(i+.4,'doors').action)
+
+    def test_slow_room_samples_keep_only_scan_evidence_not_pending_input(self):
+        self.marker.return_value=None
+        self.reader.words.return_value=[('6/12',61,110)]
+        self.img[:]=np.random.default_rng(7).integers(30,170,self.img.shape,dtype=np.uint8)
+        self.hotel.route.background=True
+        def see(t):
+            return self.hotel.observe(self.img,False,self.reader,self.cfg,t)
+        with patch('hotel.room',return_value='doors'),patch('hotel.door_objective',return_value=False):
+            for i in (0.,3.):
+                self.assertFalse(see(i).action)
+                self.assertFalse(see(i+1.35).action)
+                seen=see(i+1.65)
+                self.assertEqual(seen.action,'turn_right')
+                self.hotel.record(seen,i+1.65)
+            held=see(6.)
+            self.assertIn('停止转向',held.label)
+            self.assertFalse(held.action or self.chest.pending or self.hotel.recovery.phase)
+            # A genuine gap or interruption discards even suppressive evidence.
+            self.assertFalse(see(8.2).action)
+            self.assertEqual(see(8.5).action,'turn_right')
+            self.hotel.interrupt()
+            self.assertIsNone(self.chest.scan_watch)
+
+    def test_chest_scan_stops_on_a_return_but_keeps_polling_for_the_prompt(self):
+        from tests.test_hotel_sweep33 import texture
+        self.marker.return_value=None
+        self.reader.words.return_value=[('6/12',61,110)]
+        wall=texture(40)
+        for i in range(8):
+            self.img[:]=np.roll(wall,-160*i,axis=1)[:,:,None]
+            self.assertFalse(self.frame(i,'doors').action)
+            self.assertEqual(self.frame(i+.3,'doors').action,'turn_right')
+            self.chest.record(i+.3)
+            # A delayed copy of the outgoing image is not a failed turn.
+            self.assertFalse(self.frame(i+.62,'doors').action)
+        self.img[:]=wall[:,:,None]
+        self.assertIn('停止转向',self.frame(8.,'doors').label)
+        self.assertFalse(self.frame(8.3,'doors').action)
+        self.chest_prompt.return_value=True
+        self.assertFalse(self.frame(9.,'doors').action)
+        self.assertEqual(self.frame(9.3,'doors').action,'F')
+        self.assertEqual(self.chest.spent,60)
+
+    def test_stalled_scan_retries_navigation_without_paying_or_saving(self):
+        self.marker.return_value=None
+        self.reader.words.return_value=[('6/12',61,110)]
+        self.img[:]=np.random.default_rng(7).integers(30,170,self.img.shape,dtype=np.uint8)
+        for i in range(2):
+            self.assertFalse(self.frame(i,'doors').action)
+            self.assertEqual(self.frame(i+.3,'doors').action,'turn_right')
+            self.chest.record(i+.3)
+        self.assertIn('停止转向',self.frame(2.,'doors').label)
+        self.paused(self.frame(18.,'doors'))
+        self.assertTrue(self.chest.resume_path())
+        self.assertFalse(self.frame(19.,'doors').action)
+        self.assertEqual(self.frame(19.3,'doors').action,'turn_right')
+        self.assertEqual((self.chest.spent,self.chest.done),(60,{'5/12'}))
 
     def test_timeout_restarts_from_fresh_frames_preserving_stay_and_previous_debit(self):
         self.move(1,'left')

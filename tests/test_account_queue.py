@@ -175,6 +175,30 @@ class Panel(unittest.TestCase):
             show.assert_called_once()
         with self.assertRaises(ValueError):ui.account_goals('../bad')
 
+    def test_independent_goals_remain_reachable_when_resized(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QScrollArea
+        ui = self.q.rotation_ui
+        ui.entries = [dict(phone=A, uid=U, name='方案')]
+        ui.rebuild(0)
+        checked = []
+        def inspect(dialog):
+            dialog.setAttribute(Qt.WA_DontShowOnScreen)
+            dialog.show()
+            for width in (980, 1, 780, 1):
+                dialog.resize(width, 1)
+                for _ in range(4):
+                    QApplication.processEvents()
+                scroll = dialog.findChild(QScrollArea, 'scroll')
+                self.assertIsNotNone(scroll)
+                self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                self.assertGreater(scroll.viewport().height(), 140)
+                checked.append(width)
+            dialog.close()
+        with patch('account_queue.QDialog.exec', inspect):
+            ui.edit_goals()
+        self.assertEqual(checked, [980, 1, 780, 1])
+
     def test_stop_scan_does_not_start_assistant(self):
         self.p.worker.inventory_scanning=True
         version=self.p.worker.version
@@ -237,6 +261,22 @@ class Panel(unittest.TestCase):
             self.assertEqual((job.account['phone'],job.account['uid']),(phone,uid))
             q.transfer(42)
 
+    def test_fixed_weekly_budget_uses_rotated_uid_not_main_goal_mode(self):
+        q,p=self.q,self.p
+        p.daily_group.setCurrentIndex(p.daily_group.findData('培养目标'))
+        self.assertTrue(q.goals.enabled)
+        plan=q.plans.snapshot()
+        plan.update(daily='告别与焚毁',budget=210)
+        plan['widgets'].update(daily_spend=True,daily_by_balance=False)
+        self.assertTrue(q.start(rotation=[target(plan)],spend=True))
+        self.transfer(A,U)
+        self.assertFalse(q.run_goals.enabled)
+        self.assertEqual(self.daily.call_args.args[0].budget,180)
+        p.entry_done('日常结束 · 共领奖 0 次')
+        self.assertFalse(q.running)
+        self.assertEqual(p.daily_group.currentData(),'培养目标')
+        self.assertTrue(q.goals.enabled)
+
     def test_two_plans_restore_ui_and_no_unverified_dispatch(self):
         q,p=self.q,self.p
         p.daily_rewards.setChecked(True)
@@ -244,6 +284,7 @@ class Panel(unittest.TestCase):
         plan=q.plans.snapshot()
         second=q.plans.snapshot()
         second['widgets']['daily_spend']=True
+        second['widgets']['daily_by_balance']=False
         second['budget']=60
         entries=[target(plan),target(second,B,V)]
         original=p.cfgpath.read_bytes()

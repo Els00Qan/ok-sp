@@ -22,6 +22,22 @@ class ClientWindows(unittest.TestCase):
         self.proc.create_time.return_value=100
         self.session=self.enterContext(patch.object(screen.win32ts,'ProcessIdToSessionId',return_value=3))
 
+    def test_minimized_is_audio_only_and_respects_binding_and_session(self):
+        self.w.IsIconic.return_value=True
+        self.assertFalse(screen.locate())
+        self.assertFalse(screen.is_game(1))
+        self.assertEqual(screen.audio_target(),(1,11,100))
+        self.handles.append(2)
+        self.assertIsNone(screen.audio_target())
+        screen.bind_game((2,12,100))
+        self.assertEqual(screen.audio_target(),(2,12,100))
+        self.assertFalse(screen.locate())
+        self.session.side_effect=lambda pid:8 if pid==12 else 3
+        self.assertIsNone(screen.audio_target())
+        self.session.side_effect=None
+        self.proc.create_time.return_value=200
+        self.assertIsNone(screen.audio_target())
+
     def test_bound_window_in_parent_session_is_rejected_without_adopting_other_client(self):
         self.handles.append(2)
         self.session.side_effect=lambda pid:8 if pid==12 else 3

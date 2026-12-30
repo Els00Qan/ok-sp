@@ -342,6 +342,40 @@ class FinalPress(WindowFixture):
                 self.assertFalse(self.buttons())
                 self.assertFalse(self.locked)
 
+    def test_motion_during_first_card_read_waits_before_repositioning(self):
+        self.b.mouse_guard=True
+        self.b.raw()
+        seen=[]
+        def entry():
+            self.assertFalse(self.locked)
+            self.assertFalse(self.buttons())
+            self.move.assert_not_called()
+            seen.append(self.win.GetCursorPos())
+            if len(seen)==1:self.win.GetCursorPos.return_value=(68,72)
+            return True
+        self.b.vine_press_check=check=Mock(return_value=True)
+        self.b.click(self.point,entry_check=entry)
+        self.assertGreaterEqual(len(seen),4)
+        self.assertEqual(seen[-2:],[(68,72)]*2)
+        self.assertEqual(self.win.GetCursorPos(),(68,72))
+        check.assert_called_once()
+        self.assertEqual(len(self.buttons()),2)
+        self.assertFalse(self.locked)
+
+    def test_hand_change_while_waiting_for_user_keeps_cursor_and_cancels(self):
+        self.b.mouse_guard=True
+        self.b.raw()
+        def entry():
+            if self.win.GetCursorPos()==(68,72):return False
+            self.win.GetCursorPos.return_value=(68,72)
+            return True
+        self.b.vine_press_check=check=Mock(return_value=True)
+        self.assertFalse(self.b.click(self.point,entry_check=entry))
+        self.assertEqual(self.win.GetCursorPos(),(68,72))
+        check.assert_not_called()
+        self.move.assert_not_called()
+        self.assertFalse(self.buttons())
+
     def test_user_motion_while_unlocked_leaves_user_cursor_and_does_not_reposition(self):
         self.b.mouse_guard=True
         self.b.raw()

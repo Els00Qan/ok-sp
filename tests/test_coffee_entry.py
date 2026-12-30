@@ -66,6 +66,58 @@ class CoffeeEntry(unittest.TestCase):
         self.b.interact.assert_called_once_with('menu')
         self.b.click.assert_not_called()
 
+    def test_matching_navigation_label_tolerates_small_ocr_drift_only(self):
+        self.b.grab.return_value=canvas()
+        observations=[('map',(1050,622)),('affairs',(1050,622)),('map',(1052,623)),
+                      ('map',(1075,623)),('map',(1079,618))]
+        with patch('affairs.cafe_entry',side_effect=observations):
+            name,_=self.task.wait({'map','affairs'},4,'入口')
+        self.assertEqual(name,'map')
+        self.assertEqual(self.task.entry_point,(1079,618))
+        self.assertEqual(self.b.grab.call_count,len(observations))
+        self.b.click.assert_not_called()
+
+    def test_one_late_destination_only_buys_observation_not_an_action(self):
+        from affairs import CafePageTimeout
+        self.b.grab.return_value=canvas()
+        with patch('affairs.time.monotonic',side_effect=[0.,.01,2.]),patch('affairs.cafe_entry',return_value=('map',(1100,620))):
+            with self.assertRaises(CafePageTimeout) as missed:
+                self.task.wait({'map'},1,'地图')
+        self.assertTrue(missed.exception.candidate)
+        self.b.click.assert_not_called()
+        self.assertIsNone(getattr(self.task,'entry_point',None))
+
+    def test_quick_exit_a_late_glimpse_recovers_only_from_a_fresh_pair(self):
+        from affairs import CafePageTimeout
+        missed=CafePageTimeout('等待结算')
+        glimpse=CafePageTimeout('结算过渡')
+        glimpse.candidate=True
+        self.task.wait=Mock(side_effect=[missed,missed,missed,glimpse,('claim',None)])
+        result=self.task.wait_progress({'claim'},6,'结算',quick_exit=True)
+        self.assertEqual(result,('claim',None))
+        self.assertEqual(self.task.wait.call_count,5)
+        self.b.click.assert_not_called()
+        self.b.interact.assert_not_called()
+
+    def test_flicker_does_not_create_unbounded_quick_exit_retries(self):
+        from affairs import CafePageTimeout
+        glimpse=CafePageTimeout('不稳定')
+        glimpse.candidate=True
+        self.task.wait=Mock(side_effect=glimpse)
+        with self.assertRaisesRegex(core.AbortRequested,'未重复点击或领奖'):
+            self.task.wait_progress({'claim'},6,'结算',quick_exit=True)
+        self.assertEqual(self.task.wait.call_count,6)
+        self.b.click.assert_not_called()
+
+    def test_after_claim_retry_honors_stop(self):
+        from affairs import CafePageTimeout
+        self.task.wait=Mock(side_effect=CafePageTimeout('等待菜单'))
+        self.b.stop.wait.return_value=True
+        with self.assertRaisesRegex(core.AbortRequested,'已停止'):
+            self.task.wait_progress({'daily'},6,'菜单',after_claim=True)
+        self.assertEqual(self.task.wait.call_count,1)
+        self.b.click.assert_not_called()
+
     def test_daily_hub_requires_home_and_recognized_destination(self):
         import daily,daily_vision as dv
         city=canvas()

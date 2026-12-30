@@ -62,6 +62,14 @@ class WeeklyQuota(TestCase):
             r.enter()
         r.click.assert_not_called()
 
+    def test_balance_mode_leaves_exhausted_boss_without_a_trial(self):
+        r=self.route(dv.Plan(group='重案回顾',name='告别与焚毁',budget=dv.BY_BALANCE))
+        with patch('daily.dv.weekly_remaining',return_value=0):
+            self.assertFalse(r.enter())
+        r.leave_detail.assert_called_once()
+        r.click.assert_not_called()
+        self.assertFalse(r.book.weekly_trial)
+
     def test_explicit_boss_can_attempt_once_without_claim(self):
         r=self.route(dv.Plan(group='重案回顾',name='告别与焚毁',budget=120))
         with patch('daily.dv.weekly_remaining',return_value=0):r.enter()

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 import unicodedata
+from weakref import ReferenceType
 
 import cv2
 import numpy as np
@@ -19,13 +20,52 @@ class LoginView:
     incomplete: bool = False
 
 
+class UIDConflict(RuntimeError):
+    """A later crop must not overrule contradictory complete account reads."""
+    final=True
+
+
+@dataclass(frozen=True,eq=False,repr=False)
+class UIDFrame:
+    owner: ReferenceType
+    task: ReferenceType
+    region: np.ndarray
+    width: int
+    height: int
+
+
+def uid_box(width,height,digits):
+    right=143+max(0,digits-10)*12
+    return round(8*width/1280),round(686*height/720),round(right*width/1280),height
+
+
+def _uid_text(rows,low,high):
+    text=''.join(s for s,x,y in sorted(rows,key=lambda row:row[1]) if low<=y<=high)
+    match=re.fullmatch(r'UID[:：]?([0-9]+)',text,re.I)
+    return match[1] if match else ''
+
+
 def read_uid(img,reader,*,digits=10):
     """1280x720 task frame, before preview redaction. Never log OCR text."""
+    box=uid_box(1280,720,digits)
     for scale in (3,4):
-        rows=reader.words(img,8,686,143+max(0,digits-10)*12,720,.82,scale)
-        text=''.join(s for s,x,y in sorted(rows,key=lambda row:row[1]) if 698<=y<=715)
-        match=re.fullmatch(r'UID[:：]?([0-9]+)',text,re.I)
-        if match and len(match[1])==digits:return match[1]
+        value=_uid_text(reader.words(img,*box,.82,scale),698,715)
+        if len(value)==digits:return value
+
+    # Downsampling loses the small white strokes on bright backgrounds.
+    # Only the Vision instance that captured this exact frame has its crop.
+    source=getattr(reader,'_uid_frame',None)
+    if (not isinstance(source,UIDFrame) or source.owner() is not reader
+            or img is None or source.task() is not img or not 8<=digits<=12):return ''
+    left,top,right,bottom=uid_box(source.width,source.height,digits)
+    strip=source.region[:,:right-left]
+    low=round(698*source.height/720)-top
+    high=round(715*source.height/720)-top
+    first,second=(_uid_text(reader.words(strip,0,0,right-left,bottom-top,.82,scale),low,high)
+                  for scale in (2,3))
+    if first and second and first!=second and len(first)==len(second)==digits:
+        raise UIDConflict('两次核对 UID 不一致，已停止，请确认当前账号')
+    if source is reader._uid_frame and first==second and len(first)==digits:return first
     return ''
 
 

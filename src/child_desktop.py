@@ -1,16 +1,20 @@
 """Local Windows child desktop, standalone or attached to the main assistant."""
+import json
+import os
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout,
-                               QLabel, QMessageBox, QPushButton, QVBoxLayout, QGridLayout, QGroupBox)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QMessageBox, QPushButton, QVBoxLayout, QGridLayout, QGroupBox)
 from shiboken6 import isValid as _qt_is_valid
 
 import child_startup
 import i18n
+from game_mute import DEFAULT_BACKGROUND_MUTE, GameMute, background_mute_setting
 
 SIZES=((1920,1080),(1280,720))
+PREVIEW_AUDIO_MS=700
 
 
 def configure_control(rdp,mstsc,width,height):
@@ -76,7 +80,7 @@ def _prepare(panel,api):
     view=prepare_viewer()
     if not api.is_enabled():
         if not api.is_elevated():
-            raise RuntimeError('首次启用 Windows 子会话需要管理员权限。请用管理员身份打开 OK-SP 后再试。')
+            raise RuntimeError('首次启用 Windows 子会话需要管理员权限。请以管理员身份运行发条雀后再试。')
         if QMessageBox.question(panel,i18n.t('启用 Windows 子会话？'),
                 i18n.t('此操作会为本机启用 Windows 子会话，关闭助手后仍然有效。不会修改远程桌面证书或保存密码。是否启用？'),
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return None
@@ -98,12 +102,12 @@ def request_desktop(panel):
         if not _prepare(panel,windows()):return
     except Exception as exc:
         QMessageBox.warning(panel,i18n.t('独立桌面不可用'),
-                            i18n.t('请检查 Windows 远程桌面组件和 OK-SP 运行依赖。')+'\n'+i18n.translate_event(str(exc)))
+                            i18n.t('请检查 Windows 远程桌面组件和发条雀的运行依赖。')+'\n'+i18n.translate_event(str(exc)))
         return
     if QMessageBox.question(panel,i18n.t('切换到独立桌面（测试）？'),
-            i18n.t('将关闭当前助手，打开本机独立桌面。请在里面重新打开 OK-SP 和游戏。\n'
+            i18n.t('将关闭当前助手，打开本机独立桌面。请在里面重新打开发条雀和游戏。\n'
                    '已打开的游戏不会转移，也不会被关闭。请先自行退出主桌面的游戏。\n'
-                   '切换后请在独立桌面内使用 F8 停止任务。'),
+                   '切换后请在独立桌面内使用 {hotkey} 停止任务。'),
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
     if not can_switch(panel):
         QMessageBox.information(panel,i18n.t('暂时无法切换'),i18n.t('任务状态已变化，请停止任务后再试。'))
@@ -114,42 +118,65 @@ def request_desktop(panel):
 
 class Desktop(QDialog):
     """Viewer only. Game detection and all input run inside the child Windows session."""
-    def __init__(self,view,settings=None,host=None):
+    def __init__(self,view,settings=None,host=None,*,background_mute=DEFAULT_BACKGROUND_MUTE):
         super().__init__()
         self.host=host
+        self.background_mute=background_mute
+        self.audio=None
+        self.audio_timer=QTimer(self)
+        self.audio_timer.setInterval(PREVIEW_AUDIO_MS)
+        self.audio_timer.timeout.connect(self.update_audio)
+        QApplication.instance().aboutToQuit.connect(self.release_audio)
         self.authenticated=False
         self._state_spec=('尚未连接',{})
         self._cleanup_spec=('',{})
-        i18n.bind_attr(self,'setWindowTitle','OK-SP · 独立桌面（测试）')
+        i18n.bind_attr(self,'setWindowTitle','发条雀 · 独立桌面（测试）')
         self.setWindowFlags(Qt.Window|Qt.WindowMinMaxButtonsHint|Qt.WindowCloseButtonHint)
-        self.resize(1060,690)
+        from panel_kit import Wrapped, layout, scroll, split_row
+        room=self.screen().availableGeometry()
+        self.setMinimumHeight(min(235,room.height()-64))
+        self.resize(min(1060,room.width()-32),min(690,room.height()-64))
         root=QVBoxLayout(self)
-        bar=QHBoxLayout()
-        root.addLayout(bar)
-        self.state=QLabel()
+        # Keep sign-in / cleanup feedback together. At narrow widths the
+        # connection controls move below it, leaving the preview accessible.
+        bar,controls=split_row(root,6)
+        self.state=Wrapped()
+        self.state.setMinimumWidth(160)
+        self.state.setWordWrap(True)
         bar.addWidget(self.state,1)
         self.resolution=QComboBox()
         self.resolution.addItems([f'{w} × {h}' for w,h in SIZES])
-        bar.addWidget(self.resolution)
+        self.resolution.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        text_width=max(self.resolution.fontMetrics().horizontalAdvance(self.resolution.itemText(i))
+                       for i in range(self.resolution.count()))
+        # Reserve the popup arrow, both style margins and the focus frame.
+        self.resolution.setMinimumWidth(max(text_width+64,self.resolution.minimumSizeHint().width()))
+        controls.addWidget(self.resolution)
         self.observe=QCheckBox()
         i18n.bind_attr(self.observe,'setText','仅观看')
-        bar.addWidget(self.observe)
+        controls.addWidget(self.observe)
         self.connect_button=QPushButton()
         i18n.bind_attr(self.connect_button,'setText','连接本机子会话')
         self.connect_button.clicked.connect(self.start)
-        bar.addWidget(self.connect_button)
-        self.intro=QLabel()
+        controls.addWidget(self.connect_button)
+        self.intro=Wrapped()
         if host:
             i18n.bind_attr(self.intro,'setText','在主助手开始任务时会自动连接，也可在此提前选择分辨率并登录。')
-            i18n.bind_attr(self.observe,'setToolTip','取消勾选可在预览中操作游戏或确认 Windows 提示。主助手按 F8 停止任务。')
+            i18n.bind_attr(self.observe,'setToolTip','取消勾选可在预览中操作游戏或确认 Windows 提示。主助手按 {hotkey} 停止任务。')
         else:
             i18n.bind_attr(self.intro,'setText','使用独立桌面\n\n选择分辨率后，点击右上角「连接本机子会话」。\n'
-                                                 '按照 Windows 提示登录，然后在此桌面重新打开 OK-SP 和游戏。\n'
+                                                 '按照 Windows 提示登录，然后在此桌面重新打开发条雀和游戏。\n'
                                                  '开始任务后可勾选「仅观看」，避免无意操作游戏。')
-            i18n.bind_attr(self.observe,'setToolTip','阻止本窗口向独立桌面传入键鼠。手动操作或按 F8 前请取消勾选。')
+            i18n.bind_attr(self.observe,'setToolTip','阻止本窗口向独立桌面传入键鼠。手动操作或按 {hotkey} 前请取消勾选。')
         self.intro.setAlignment(Qt.AlignCenter)
         self.intro.setWordWrap(True)
-        root.addWidget(self.intro,1)
+        # The viewer can be resized after login or reconnect. Only the
+        # setup instructions and optional cleanup choices should scroll.
+        self.setup_scroll=scroll()
+        self.setup_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        root.addWidget(self.setup_scroll,1)
+        setup=layout(self.setup_scroll.widget(),margins=(0,0,10,0),gap=6)
+        setup.addWidget(self.intro,1)
         self.settings=settings
         saved=child_startup.load_selection(settings) if settings else []
         self.choices={}
@@ -165,17 +192,20 @@ class Desktop(QDialog):
             box.setChecked(name in saved)
             grid.addWidget(box,i//3,i%3)
             self.choices[name]=box
-        warning=QLabel()
+        warning=Wrapped()
         i18n.bind_attr(warning,'setText','登录后 3 分钟内会强制结束勾选的程序，包括期间手动打开的同名程序。'
                                         '程序可能短暂出现，未保存的内容可能丢失。重连时跳过，主桌面启动项保持不变。')
         warning.setWordWrap(True)
         grid.addWidget(warning,grid.rowCount(),0,1,3)
-        root.addWidget(self.options)
+        setup.addWidget(self.options)
         self.cleanup=None
         self.cleanup_timer=QTimer(self)
         self.cleanup_timer.setInterval(2000)
         self.cleanup_timer.timeout.connect(self.scan_startup)
-        self.cleanup_status=QLabel()
+        self.cleanup_status=Wrapped()
+        self.cleanup_status.setWordWrap(True)
+        self.cleanup_status.setMinimumWidth(140)
+        self.cleanup_status.hide()
         bar.addWidget(self.cleanup_status)
         self.cancel_cleanup=QPushButton()
         i18n.bind_attr(self.cancel_cleanup,'setText','停止清理')
@@ -185,14 +215,17 @@ class Desktop(QDialog):
         self.view=view(self)
         self.view.hide()
         root.addWidget(self.view,1)
-        hint=QLabel()
+        hint=Wrapped()
         if host:
-            i18n.bind_attr(hint,'setText','请在主助手控制任务，按 F8 停止。需要手动操作游戏时取消「仅观看」。'
+            i18n.bind_attr(hint,'setText','请在主助手控制任务，按 {hotkey} 停止。需要手动操作游戏时取消「仅观看」。'
                                           '可最小化此预览，请勿最小化游戏。')
         else:
-            i18n.bind_attr(hint,'setText','在此桌面打开 OK-SP 和游戏，保持游戏窗口可见。切回主桌面即可使用自己的鼠标。'
+            i18n.bind_attr(hint,'setText','在此桌面打开发条雀和游戏，保持游戏窗口可见。切回主桌面即可使用自己的鼠标。'
                                           '结束时先在此停止任务，退出游戏和助手，再从 Windows 开始菜单注销此桌面。')
         hint.setWordWrap(True)
+        # Let the layout raise the window minimum for wider system fonts.
+        margins=root.contentsMargins()
+        hint.setMinimumWidth(min(570,room.width()-32)-margins.left()-margins.right())
         root.addWidget(hint)
         self.view.connected.connect(self.connected)
         self.view.login_complete.connect(self.logged_in)
@@ -212,6 +245,7 @@ class Desktop(QDialog):
         self._cleanup_spec=(text,kwargs)
         if _qt_is_valid(self.cleanup_status):
             self.cleanup_status.setText(i18n.t(text,**kwargs) if text else '')
+            self.cleanup_status.setVisible(bool(text))
 
     def _retranslate(self):
         if not _qt_is_valid(self):return
@@ -220,8 +254,10 @@ class Desktop(QDialog):
 
     def set_active(self,active):
         self.active=active
+        if not active:self.release_audio()
         self.connect_button.setEnabled(not active)
         self.resolution.setEnabled(not active)
+        self.setup_scroll.setVisible(not active)
         self.options.setVisible(not active)
         self.intro.setVisible(not active)
         self.view.setVisible(active)
@@ -229,6 +265,25 @@ class Desktop(QDialog):
     def connected(self):
         self.set_active(True)
         self._set_state('已连接 · 等待 Windows 登录')
+        if self.audio is None:self.audio=GameMute()
+        self.audio_timer.start()
+        self.update_audio()
+
+    def update_audio(self):
+        # Child audio is rendered by our local RDP control, not by the
+        # remote game PID. Only touch this viewer's own audio sessions.
+        if self.audio is None:return
+        pref=getattr(self.host.panel.suite,'audio',None) if self.host else None
+        follow_focus=pref.silent.isChecked() if pref else self.background_mute
+        shown=self.isVisible() and self.view.isVisible() and not self.isMinimized()
+        audible=shown and (not follow_focus or self.isActiveWindow())
+        self.audio.update(os.getpid(),not audible,interval=PREVIEW_AUDIO_MS/1000)
+
+    def release_audio(self):
+        self.audio_timer.stop()
+        if self.audio is not None:
+            self.audio.close()
+            self.audio=None
 
     def logged_in(self):
         if not self.active:return
@@ -236,7 +291,7 @@ class Desktop(QDialog):
         if self.host:
             self.observe.setChecked(True)
             self._set_state('已登录 · 请在主助手控制任务')
-        else:self._set_state('已登录 · 请在此桌面打开 OK-SP 和游戏')
+        else:self._set_state('已登录 · 请在此桌面打开发条雀和游戏')
         if self.active and self.cleanup and self.cleanup.begin():
             self.cancel_cleanup.show()
             self.cleanup_timer.start()
@@ -309,6 +364,7 @@ class Desktop(QDialog):
             event.ignore()
             return
         self.stop_cleanup()
+        self.release_audio()
         event.accept()
         if self.host:
             host=self.host
@@ -414,6 +470,7 @@ class _Host:
     def release(self):
         dialog,self.dialog=self.dialog,None
         if dialog:
+            dialog.release_audio()
             dialog.host=None
             dialog.stop_cleanup()
             dialog.hide()
@@ -479,22 +536,35 @@ def offer_reconnect(runtime,app_lock):
     except (OSError,ImportError,TypeError,ValueError):
         return False
     if QMessageBox.question(None,i18n.t('重新连接独立桌面？'),
-            i18n.t('OK-SP 正在 Windows 子会话中运行。要打开独立桌面窗口吗？'),
+            i18n.t('发条雀正在 Windows 子会话中运行。要打开独立桌面窗口吗？'),
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
         show_desktop(runtime)
     return True
 
 
-def show_desktop(runtime,app_lock=None):
+def show_desktop(runtime,app_lock=None,*,background_mute=None):
     lock=view_lock(runtime)
     if not lock.tryLock(0):
         QMessageBox.information(None,i18n.t('独立桌面'),i18n.t('请切换到已经打开的独立桌面窗口。'))
         return
     try:
         if app_lock is not None:app_lock.unlock()
-        dialog=Desktop(prepare_viewer(),Path(runtime).parent/'settings-child-desktop.json')
+        if background_mute is None:
+            # Reconnecting from a fresh process skips the main panel.
+            from key_bindings import FILE, read_bindings
+            from key_catalog import set_hotkey
+            set_hotkey(read_bindings(Path(runtime)/'automation'/FILE)['assistant'])
+            try:
+                saved=json.loads((Path(runtime).parent/'settings-standard.json').read_text('utf8'))
+            except FileNotFoundError:saved={}
+            except (OSError,ValueError):saved=None
+            background_mute=background_mute_setting(saved)
+        dialog=Desktop(prepare_viewer(),Path(runtime).parent/'settings-child-desktop.json',
+                       background_mute=background_mute)
         try:dialog.exec()
-        finally:dialog.view.dispose()
+        finally:
+            dialog.release_audio()
+            dialog.view.dispose()
     except Exception as exc:
         QMessageBox.warning(None,i18n.t('独立桌面不可用'),i18n.translate_event(str(exc)))
     finally:lock.unlock()

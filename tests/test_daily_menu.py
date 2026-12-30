@@ -252,8 +252,8 @@ class DailyMenu(unittest.TestCase):
         with patch('daily.dv.travel',return_value=(1087,658)) as travel:
             r.execute()
         self.assertEqual([c.args[1] for c in travel.call_args_list],['map_a','map_b'])
-        self.assertEqual(self.results(),['verified','sent','list'])
-        self.assertEqual(self.log.snapshot()[-1]['step'],'map_return')
+        self.assertEqual(self.results(),['start_page','verified','sent','list','select','complete'])
+        self.assertEqual([r['step'] for r in self.log.snapshot() if r['result']=='list'],['map_return'])
         self.assertEqual(r.page.call_args.args,('world','menu',*daily.F2))
         self.bg.assert_called_once()
         self.assertEqual(self.bg.call_args.args[1],'menu')
@@ -265,7 +265,7 @@ class DailyMenu(unittest.TestCase):
         with (patch('daily.dv.travel',side_effect=[(1087,658),None]),
               self.assertRaises(daily.ObservationTimeout)):
             r.execute()
-        self.assertEqual(self.results(),[])
+        self.assertEqual(self.results(),['start_page'])
         self.bg.assert_not_called()
         self.fg.assert_not_called()
         r.select.assert_not_called()
@@ -276,7 +276,7 @@ class DailyMenu(unittest.TestCase):
         with (patch('daily.dv.travel',return_value=(1087,658)),
               self.assertRaises(daily.roam.ReviewRequired)):
             r.execute()
-        self.assertEqual(self.results(),['verified','sent','unconfirmed'])
+        self.assertEqual(self.results(),['start_page','verified','sent','unconfirmed'])
         self.bg.assert_called_once()
         r.select.assert_not_called()
         r.click.assert_not_called()

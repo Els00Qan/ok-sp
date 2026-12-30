@@ -21,7 +21,7 @@ from shiboken6 import isValid as _qt_is_valid
 import i18n
 from config_store import atomic_write_text
 from silver_match import ROLES, portrait_hint
-from panel_kit import Button, caption, label, layout, rule, scroll, surface, toggle
+from panel_kit import split_row, Button, caption, label, layout, rule, scroll, surface, toggle
 
 FILE='combat_profiles.json'
 PORTRAIT_SLICE=(slice(513,556),slice(109,151))
@@ -552,18 +552,15 @@ class CombatProfiles(QObject):
         body.addWidget(capture)
         box=layout(capture,margins=(14,12,14,12),gap=10)
         box.addWidget(label('截取主控头像',14,True))
-        row=layout(None,True,gap=14)
-        box.addLayout(row)
+        row,details=split_row(box,14)
         self.preview_label=QLabel()
         i18n.bind_attr(self.preview_label,'setText','尚未截取主控头像')
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setFixedSize(168,172)
-        self.preview_label.setStyleSheet(
-            'background:#101016;color:#abb9c8;border-radius:6px;'
-            'font:13px "Microsoft YaHei UI"')
+        self.preview_label.setProperty('preview', True)
         row.addWidget(self.preview_label)
         side=layout(None,gap=8)
-        row.addLayout(side,1)
+        details.addLayout(side,1)
         top_row=layout(None,True,gap=8)
         side.addLayout(top_row)
         self.probe_button=Button('go','截取主控头像',Icon.CAMERA,self.probe,36)

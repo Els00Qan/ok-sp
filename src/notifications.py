@@ -1,19 +1,19 @@
-"""Local notification switches and recent records for the desktop panel.
-
-This module never calls the system tray, toast APIs or the network. The host
-uses the boolean returned by publish() to decide whether to show a real alert.
-"""
+"""Local records and opt-in delivery of fixed task results, with shared alert limits."""
 from pathlib import Path
 import json
 import re
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLineEdit, QWidget
+from qfluentwidgets import ComboBox
 import shiboken6
 
 from config_store import atomic_write_text
-from panel_kit import caption, label, layout, rule, scroll, surface, toggle
+from diagnostics import redact_delivery
+from task_plan import success
+from notification_push import CHANNELS, CHOICES, DEFAULTS as FIELD_DEFAULTS, DESKTOP, FIELD_LABELS, FIELDS, PushChannels
+from panel_kit import Button, caption, label, layout, rule, scroll, surface, toggle
 import i18n
 
 FILE='notifications.json'
@@ -39,7 +39,7 @@ _LABELED=re.compile(
 
 def redact(text):
     """Remove account names, phone numbers, emails and similar private values."""
-    value=str(text or '')
+    value=redact_delivery(text or '')
     value=_EMAIL.sub('***',value)
     value=_PHONE.sub('***',value)
     value=_IDCARD.sub('***',value)
@@ -67,18 +67,22 @@ def read_notifications(path):
     raw_records=data.get('records',data.get('recent',[]))
     if not isinstance(raw_records,list):
         return settings,records
+    now=time.time()
     for raw in raw_records:
         if not isinstance(raw,dict) or raw.get('kind') not in KINDS:
             continue
         stamp=raw.get('stamp')
-        if isinstance(stamp,bool) or not isinstance(stamp,(int,float)):
+        # Reject NaN, infinities, unrepresentable integers and future dates
+        # before localtime() or deduplication can use a damaged record.
+        if type(stamp) not in (int,float) or not 0<stamp<=now:
             stamp=0.0
         count=raw.get('count',1)
         if type(count) is not int or count<1:
             count=1
         shown=raw.get('time')
-        if not isinstance(shown,str) or not shown:
-            shown=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(stamp)) if stamp else ''
+        if not isinstance(shown,str) or not re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d',shown):
+            try:shown=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(stamp)) if stamp else ''
+            except (OSError,OverflowError,ValueError):shown=''
         records.append(dict(kind=raw['kind'],title=redact(raw.get('title','')),
                             text=redact(raw.get('text','')),time=shown,
                             stamp=float(stamp),count=count))
@@ -94,11 +98,127 @@ def write_notifications(path,settings,records):
     atomic_write_text(path,json.dumps(data,ensure_ascii=False,indent=2))
 
 
+class PushRow(QWidget):
+    """A blank editor. Saved addresses and tokens are never put back on screen."""
+    def __init__(self,push,channel,title):
+        super().__init__()
+        self.push=push
+        self.channel=channel
+        self.fields={}
+        box=layout(self,margins=(0,3,0,3),gap=6)
+        controls=layout(None,True,gap=8)
+        controls.addWidget(label(title,14,True,wrap=True))
+        self.status=caption('',tr=False)
+        controls.addWidget(self.status,1)
+        self.edit=Button('secondary','配置',slot=self.configure)
+        self.remove=Button('secondary','停用并删除',slot=self.disable)
+        controls.addWidget(self.edit)
+        controls.addWidget(self.remove)
+        box.addLayout(controls)
+        self.editor=QWidget()
+        editor=layout(self.editor,gap=6)
+        self.consent=None
+        if channel=='onebot':
+            editor.addWidget(caption('仅连接 127.0.0.1。请填写本机 OneBot 11 正向 HTTP 服务的实际端口。'))
+        if channel=='smtp':
+            editor.addWidget(caption('如需登录，请同时填写用户名和密码并开启 TLS。端口 465 使用隐式 TLS。'))
+        if channel in DESKTOP:
+            editor.addWidget(caption('会切换聊天窗口、使用剪贴板并可能清空未发送的草稿。请使用唯一昵称，避免同名误发。'))
+            line=layout(None,True,gap=8)
+            self.consent=toggle(False,'允许操作聊天窗口')
+            line.addWidget(self.consent)
+            line.addWidget(label('允许操作聊天窗口',13,True),1)
+            editor.addLayout(line)
+        for key in FIELDS[channel]:
+            self.field(editor,key)
+        controls=layout(None,True,gap=8)
+        controls.addStretch(1)
+        controls.addWidget(Button('go','保存并启用',slot=self.enable))
+        editor.addLayout(controls)
+        self.editor.hide()
+        box.addWidget(self.editor)
+        self.refresh()
+        push.finished.connect(self.result)
+
+    def field(self,editor,key):
+        hint=FIELD_LABELS[key]
+        default=FIELD_DEFAULTS[key]
+        choices=CHOICES.get(key)
+        line=layout(None,True,gap=8)
+        line.addWidget(label(hint,13,wrap=True),2)
+        if choices:
+            field=ComboBox()
+            i18n.bind_combo(field,choices)
+            field.setCurrentIndex(field.findData(default))
+        else:
+            field=QLineEdit()
+            field.setMaxLength(1024)
+            if default:
+                field.setText(str(default))
+            else:
+                field.setEchoMode(QLineEdit.Password)
+            i18n.bind_attr(field,'setPlaceholderText',hint)
+        field.setMinimumHeight(32)
+        i18n.bind_attr(field,'setAccessibleName',hint)
+        self.fields[key]=field
+        line.addWidget(field,3)
+        editor.addLayout(line)
+
+    def refresh(self,hint=''):
+        active=self.push.enabled(self.channel)
+        self.remove.setEnabled(active)
+        i18n.bind_attr(self.status,'setText',hint or ('已启用' if active else '未启用'))
+
+    def finish(self):
+        for key,field in self.fields.items():
+            default=FIELD_DEFAULTS[key]
+            if isinstance(field,ComboBox):
+                field.setCurrentIndex(field.findData(default))
+            else:
+                field.setText(str(default))
+        if self.consent is not None:
+            self.consent.setChecked(False)
+        self.editor.hide()
+        i18n.bind_attr(self.edit,'setText','配置')
+        self.refresh()
+
+    def configure(self):
+        if self.editor.isHidden():
+            self.editor.show()
+            i18n.bind_attr(self.edit,'setText','取消')
+        else:self.finish()
+
+    def enable(self):
+        consent=self.consent is not None and self.consent.isChecked()
+        if self.consent is not None and not consent:
+            self.refresh('请先确认允许操作聊天窗口。')
+            return
+        values={key:field.currentData() if isinstance(field,ComboBox) else field.text()
+                for key,field in self.fields.items()}
+        try:
+            self.push.save(self.channel,values,desktop_confirmed=consent)
+        except ValueError:
+            self.refresh('格式有误，原配置未更改。')
+        except Exception:
+            self.refresh('保存失败，原配置未更改。')
+        else:self.finish()
+
+    def disable(self):
+        try:self.push.save(self.channel,None)
+        except OSError:self.refresh('删除失败，请检查文件权限。')
+        else:self.finish()
+
+    def result(self,channel,revision,ok):
+        if channel==self.channel and revision==self.push.revision[channel]:
+            self.refresh('最近一次推送成功' if ok else '推送失败，请检查配置或网络。')
+
+
 class Notifications:
     """Notification switches and recent records backed by folder/notifications.json."""
     def __init__(self,panel,folder:Path):
         self.panel=panel
         self.folder=Path(folder) if folder is not None else None
+        self.push=PushChannels(self.folder)
         self.settings=dict(DEFAULTS)
         self.records=[]
         self.toggles={}
@@ -141,13 +261,15 @@ class Notifications:
         # Retry exhaustion is a failure even if the last reason mentions manual action.
         if '连续重试' in text and ('仍失败' in text or '已暂停' in text):
             return 'failure'
-        if '手动' in text:
+        if text.startswith(('培养目标需核对','首通推进 · 余额或预算不足')) or '手动' in text:
             return 'manual'
+        if text.endswith('，已保留助手'):
+            return 'failure'
         if text.startswith(('日常结束 ·','已进入大世界 · 任务完成','队列已完成')):
             return 'success'
         if '已退房并返回大世界' in text:
             return 'success'
-        if re.match(r'已(?:完成|核对) [1-9]\d* 局',text) and '失败' not in text:
+        if success('coffee',text):
             return 'success'
         if text.startswith(('已达到开局次数','没有后续已解锁角色',
                             '已用完体力预算','空闲行程剩余')) and '失败' not in text:
@@ -204,7 +326,7 @@ class Notifications:
         for record in reversed(candidate):
             if (record['kind']==kind and record['title']==clean_title
                     and record['text']==clean_text):
-                if now-record['stamp']<DEDUPE_SECONDS:
+                if record['stamp'] and 0<=now-record['stamp']<DEDUPE_SECONDS:
                     record['count']=record.get('count',1)+1
                     record['stamp']=now
                     record['time']=shown
@@ -214,7 +336,8 @@ class Notifications:
                     self._refresh()
                     return False
                 break
-        if now-self._last_alert.get(kind,-DEDUPE_SECONDS)<RATE_SECONDS:
+        last=self._last_alert.get(kind)
+        if last and 0<=now-last<RATE_SECONDS:
             return False
         candidate.append(dict(kind=kind,title=clean_title,text=clean_text,
                               time=shown,stamp=now,count=1))
@@ -224,6 +347,7 @@ class Notifications:
         self.records=candidate
         self._last_alert[kind]=now
         self._refresh()
+        self.push.publish(kind,clean_title)
         return True
 
     def _write(self,settings,records):
@@ -296,8 +420,8 @@ class Notifications:
         notice=surface('inset')
         body.addWidget(notice)
         notice_box=layout(notice,margins=(14,12,14,12),gap=8)
-        notice_box.addWidget(label('只记录本地通知，不调用系统提醒。',13,True,wrap=True))
-        notice_box.addWidget(caption('实际系统提醒由主程序接管；账号、手机号、邮箱等隐私信息会先隐藏。'))
+        notice_box.addWidget(label('分类开关同时控制本机提醒和已启用的推送。',13,True,wrap=True))
+        notice_box.addWidget(caption('最近通知保存在本机。相同通知在五分钟内合并，同类提醒至少间隔 30 秒。'))
         body.addWidget(label('分类提醒',15,True))
         rows=surface('inset')
         body.addWidget(rows)
@@ -317,12 +441,20 @@ class Notifications:
             self.toggles[kind]=switch
             line.addWidget(switch,0,Qt.AlignVCenter)
             rows_box.addWidget(holder)
+        body.addWidget(label('任务推送（默认关闭）',15,True))
+        push_panel=surface('inset')
+        body.addWidget(push_panel)
+        channels=layout(push_panel,margins=(14,12,14,12),gap=8)
+        channels.addWidget(caption('仅推送任务名和结果。配置由当前 Windows 用户加密保存，保存时不发送消息。'))
+        for key,(_,_,title) in CHANNELS.items():
+            rule(channels)
+            channels.addWidget(PushRow(self.push,key,title))
         self.hint_label=label('最近通知',15,True)
         body.addWidget(self.hint_label)
         records_panel=surface('inset')
         body.addWidget(records_panel)
         self.records_box=layout(records_panel,margins=(12,6,12,6),gap=0)
-        self.status_label=caption('通知仅保存在本机。')
+        self.status_label=caption('通知记录仅保存在本机。')
         body.addWidget(self.status_label)
         i18n.on_change(self._i18n_cb)
         self._refresh()

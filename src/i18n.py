@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 import weakref
+from key_catalog import hotkey_name
 
 try:
     from shiboken6 import isValid as _qt_is_valid
@@ -111,6 +112,7 @@ def _format_safe(template: str, fallback: str, kwargs: dict[str, Any]) -> str:
 
 def t(text: str, **kwargs: Any) -> str:
     """Translate an exact source string key, optionally formatting kwargs."""
+    if '{hotkey}' in text:kwargs.setdefault('hotkey',hotkey_name())
     if _language == DEFAULT_LANGUAGE:
         return _format_safe(text, text, kwargs)
     _load_catalog()
@@ -147,14 +149,86 @@ _SHORT_RUN_FIELDS = (
 )
 
 
+def combat_text(text: str) -> str:
+    """Localize the short fields of a combat event, keeping the journal canonical."""
+    if not text or _language == DEFAULT_LANGUAGE:
+        return text
+    _load_catalog()
+    return '\n'.join(' · '.join(_combat_field(f) for f in row.split(' · '))
+                     for row in text.split('\n'))
+
+
+def _combat_field(value: str) -> str:
+    if value in _strings:
+        return _strings[value]
+    if not re.search('[一-龥]', value):
+        return value
+    if '、' in value:
+        return ', '.join(_combat_field(part) for part in value.split('、'))
+    if ' → ' in value:
+        return ' → '.join(_combat_field(part) for part in value.split(' → '))
+    match = re.fullmatch(r'([^，]+)先铺垫，保留([^，]+)绝技', value)
+    if match:
+        return t('{support}先铺垫，保留{carry}绝技', support=t(match[1]), carry=t(match[2]))
+    match = re.fullmatch(r'已确认 ([1-4]) 号位力竭，其余队友继续循环', value)
+    if match:
+        return t('已确认 {n} 号位力竭，其余队友继续循环', n=match[1])
+    match = re.fullmatch(r'衔接第 ([2-3]) 段', value)
+    if match:
+        return t('衔接第 {n} 段', n=match[1])
+    if value.startswith('计划 '):
+        return t('计划 {next}', next=_combat_field(value[3:]))
+    if value.startswith(('依据','合并')):
+        return t(value[:2]) + ' ' + t(value[2:])
+    if value.endswith('接力') and not value.endswith('，输出接力'):
+        return t('{name}接力', name=_combat_field(value[:-2]))
+    # Numeric fields never change how the underlying evidence is interpreted.
+    match = re.fullmatch(r'([1-4])号位(.*)', value)
+    if match:
+        rest = _combat_field(match[2].lstrip()) if match[2] else ''
+        return (t('{n}号位', n=match[1])+' '+rest).strip()
+    if len(value)>2 and value[0] in '1234' and value[1]=='号':
+        return t('{n}号{name}', n=value[0], name=t(value[2:]))
+    if value.startswith(('E ', 'Q ', 'holdE ')):
+        key, _, detail = value.partition(' ')
+        return key+' '+_combat_field(detail)
+    if '，' in value:
+        return ', '.join(_combat_field(part) for part in value.split('，'))
+    if '＋' in value:
+        return ' + '.join(_combat_field(part) for part in value.split('＋'))
+    if value.endswith('步骤') and len(value)>2:
+        return t('{stage}步骤', stage=t(value[:-2]))
+    fields = value.split(' ')
+    if len(fields)>1 and fields[0] in _strings:
+        return ' '.join((_strings[fields[0]], *(_combat_field(f) for f in fields[1:])))
+    return value
+
+
 def translate_event(text: str) -> str:
     """Translate a worker status/event message via exact lookup then regex rules."""
+    if text and '{hotkey}' in text:return t(text)
     if not text or _language == DEFAULT_LANGUAGE:
         return text
     _load_catalog()
     exact = _strings.get(text)
     if exact is not None:
         return exact
+    # Worker logs already contain the actual shortcut. Look up only known
+    # templates so user names and unrelated game keys are never substituted.
+    key=hotkey_name()
+    if key in text:
+        template=text.replace(key,'{hotkey}')
+        if template in _strings:return t(template)
+    if text.startswith(('自动循环 · ', '本地打轴 · ')):
+        return combat_text(text)
+    if text.startswith('历练暂停 · 上次消耗待核对 · '):
+        return ' · '.join(translate_event(part) for part in text.split(' · '))
+    saved=re.fullmatch(r'已保存：(.+) → (.+)。请确认游戏键位一致。',text)
+    if saved:
+        return t('已保存：{action} → {key}。请确认游戏键位一致。',action=t(saved[1]),key=saved[2])
+    taken=re.fullmatch(r'(.+) 已被「(.+)」使用',text)
+    if taken:
+        return t('{key} 已被「{action}」使用',key=taken[1],action=t(taken[2]))
     # Worker adds the capture method and viewport around an otherwise
     # translatable event. Keep the method, dimensions and OCR target intact.
     status = re.fullmatch(r'(后台|前台)(运行|仅识别) · ([^·\n]+) · (.+) / (\d+ × \d+)(?: · (已去黑边|上下适配|左右适配))?', text)
@@ -162,6 +236,32 @@ def translate_event(text: str) -> str:
         mode, state, method, event, size, fit = status.groups()
         suffix = ' · ' + t(fit) if fit else ''
         return f'{t(mode)} · {t(state)} · {method} · {translate_event(event)} / {size}{suffix}'
+    if text.startswith(('培养目标 · 读取游戏缺口\n','培养目标 · 历练后剩余缺口\n')) or re.match(
+            r'^[^·\n]+ · (当前危情等级|全部等级)\n',text):
+        def goal_field(field):
+            count=re.fullmatch(r'本周可领 ([0-3])/3 次',field)
+            if count:return t('本周可领 {n}/3 次',n=count[1])
+            values=[]
+            for part in field.split('、'):
+                item,mul,amount=part.partition(' × ')
+                values.append(t(item)+mul+amount)
+            return ', '.join(values)
+        return '\n'.join(t(line) if line in _strings else
+                         ' · '.join(goal_field(field) for field in line.split(' · '))
+                         for line in text.splitlines())
+    if text.startswith(('已暂停 · 培养目标需核对','已暂停 · 已结束 ','已暂停 · 上局营业失败',
+                        '已暂停 · 旧咖啡记录')):
+        status, _, detail = text.partition(' · ')
+        return t(status) + ' · ' + translate_event(detail)
+    if re.match(r'^(?:已(?:完成|核对) [1-9]\d* 局|已结束 [1-9]\d* 局，其中营业失败 \d+ 局) · ', text):
+        return ' · '.join(translate_event(part) for part in text.split(' · '))
+    for prefix in ('培养目标需核对','请核对库存和账单','游戏培养目标未核实，未启动历练','培养目标 · 历练后未核实最新缺口，已保留账单','培养目标读取已停止'):
+        if text.startswith(prefix+' · '):
+            return t(prefix)+' · '+translate_event(text[len(prefix)+3:])
+    if text.startswith('首通推进 · 第 '):
+        stage=re.fullmatch(r'首通推进 · 第 ([1-7])/7 关「([^」]+)」',text)
+        if stage:
+            return t('首通推进 · 第 {n}/7 关「{name}」',n=stage[1],name=t(stage[2]))
     hotel = '希尔伯特旅馆 · '
     if text.startswith(hotel):
         part = text[len(hotel):]
@@ -283,6 +383,14 @@ def on_change(callback: Callable[[], Any]) -> Callable[[], Any]:
     if not found:
         _callbacks.append(ref)
     return callback
+
+
+def refresh_hotkey() -> None:
+    """Refresh shortcut captions without changing the language or other controls."""
+    for obj,entries in list(_bindings.items()):
+        for key,(kind,text,kwargs) in list(entries.items()):
+            if '{hotkey}' in text and _is_valid(obj):
+                _apply_binding(obj,key,kind,text,kwargs)
 
 
 def _notify_all() -> None:

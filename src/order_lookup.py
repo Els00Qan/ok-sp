@@ -133,12 +133,16 @@ def _stored(step):
 
 
 class OrderLookup:
-    def __init__(self,config):
+    def __init__(self,config,*,use_live=True):
         self.config=config
+        self.use_live=use_live
         self.steps=[step for step in config.steps if step.action=='match_and_advance']
         self.slots=list(config.target_slots)
         self.items={candidate.name:(step,candidate) for step in self.steps for candidate in step.candidates}
-        self.templates={step.name:stored for step in self.steps if (stored:=_stored(step))}
+        # Early lessons cover a subset of the ingredients with padlocks. Do
+        # not learn those overlays as artwork or overwrite a later run's cache.
+        load=_stored if use_live else _seeds
+        self.templates={step.name:stored for step in self.steps if (stored:=load(step))}
         self.panel_seen={}    # step name -> thumbnail of the panel in the previous frame
         self.page_since={}    # step name -> when this page was first seen
         self.empty_seen={}    # slot index -> thumbnails seen while the slot was empty
@@ -293,7 +297,7 @@ class OrderLookup:
         self.order=None
         lab=cv2.cvtColor(frame,cv2.COLOR_BGR2LAB).astype(np.float32)
         named=self._name(gray,lab,flat,feats)
-        if named is None and any(step.name in LIVE for step in self.steps):
+        if named is None and self.use_live and any(step.name in LIVE for step in self.steps):
             # Live templates cut from a half-drawn page name nothing. The shipped ones
             # are the baseline, so fall back to them instead of staying blind.
             seeds={step.name:found for step in self.steps if (found:=_seeds(step))}
@@ -410,7 +414,7 @@ class OrderLookup:
         feats=[cv2.resize(crop,FEAT,interpolation=cv2.INTER_AREA).astype(float) for crop in inners]
         flat=[float(crop.std())<EMPTY_STD for crop in inners]
         self.page_since.setdefault(step.name,time.monotonic())
-        self._cache(gray,frame,step)
+        if self.use_live:self._cache(gray,frame,step)
         settled=self.previous is not None and all(
             # A slot empty in both frames is background noise and says nothing about movement.
             self.ncc(a,b)>=SETTLE_TH or (was_empty and now_empty)

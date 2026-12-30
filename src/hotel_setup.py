@@ -1,11 +1,13 @@
 """Verified pre-stay choices. All points here refer to the 1280 x 720 viewport."""
 import unicodedata
+import game_text
 import cv2
 import numpy as np
 from hotel_route import match
 
 ROMAN=('', 'I','II','III','IV','V')
 TIERS=('辉煌岁月层级','窃语与秘辛层级','摩登时代层级')
+EN_TIERS={'tiersofglory':TIERS[0], 'tiersofhardship':TIERS[1], 'tiersofmodernity':TIERS[2]}
 TEAMS=('首个可用推荐','推荐队伍 1','推荐队伍 2','推荐队伍 3','手动编队')
 
 
@@ -48,20 +50,50 @@ def names(v,img,rect,scale=2):
     return [unicodedata.normalize('NFKC',s) for s,_,_ in v.words(img,*rect,.75,scale)]
 
 
+def hotel_title(text):
+    """Exact venue name in the Agenda, interaction prompt and lobby."""
+    return text=='希尔伯特旅馆' or game_text.token(text).replace('’',"'")=="hilbert'shotel"
+
+
+def _titles(v,img,scale=2):
+    return ['希尔伯特旅馆' if hotel_title(t) else t
+            for t in names(v,img,(20,14,282,74),scale)]
+
+
 def header(v,img):
-    text=names(v,img,(20,14,282,74))
+    text=_titles(v,img)
     # At 1080p the second pass often restores 伯 in the title. Require
     # an exact read, and never discard a contradictory tier.
     if '希尔伯特旅馆' not in text and ('希尔怕特旅馆' in text or any(t in TIERS for t in text)):
-        check=names(v,img,(20,14,282,74),1.5)
+        check=_titles(v,img,1.5)
         if any(t in TIERS and t not in check for t in text):return []
         text=check
     return text if '希尔伯特旅馆' in text else []
 
 
+def _english_level(v,img,titles):
+    # English rank lettering has a different origin from the Chinese gold
+    # stems. Verify the number on two separate labels and the selected tab.
+    if len(titles)!=2:return None
+    tier=EN_TIERS.get(game_text.token(titles[1]))
+    if not tier or titles[0]!='希尔伯特旅馆':return None
+    info=names(v,img,(932,58,1190,123),1.5)
+    if len(info)!=2 or EN_TIERS.get(game_text.token(info[0]))!=tier:return None
+    ranks={'difficulty'+s.lower():i for i,s in enumerate(ROMAN) if i}
+    rank=ranks.get(game_text.token(info[1]))
+    if not rank or not difficulty_point(img,rank):return None
+    glow=[img[670:679,x-8:x+12].mean() for x in range(110,871,190)]
+    if glow[rank-1]<=max(glow[:rank-1]+glow[rank:])+4:return None
+    x=110+(rank-1)*190
+    bottom=names(v,img,(x-38,635,x+74,672))
+    if len(bottom)==1 and ranks.get(game_text.token(bottom[0]))==rank:return tier,rank
+
+
 def level_info(v,img):
     titles=header(v,img)
     if not titles:return None
+    if any(game_text.token(t) in EN_TIERS for t in titles):
+        return _english_level(v,img,titles)
     info=names(v,img,(932,58,1190,123))
     tiers=[t for t in titles if t in TIERS and t in info]
     labels=[t[2:] for t in info if t.startswith('难度')]
@@ -91,7 +123,28 @@ def tier_target(v,img,tier):
     if header(v,img)!=['希尔伯特旅馆'] or tier not in TIERS:return None
     rows=v.words(img,682,497,1275,690,.75,2)
     hits=[(x,y) for s,x,y in rows if s==tier]
-    if len(hits)==1:return hits[0]
+    english=[(EN_TIERS[game_text.token(t)],x,y) for t,x,y in rows if game_text.token(t) in EN_TIERS]
+    if not english:
+        if hits:return hits[0] if len(hits)==1 else None
+        # A shifted lobby can clip captions. Require all three keys in order.
+        wide=v.words(img,386,285,1280,720,.75,1.5)
+        points={}
+        for name,x,y in wide:
+            if game_text.token(name) in EN_TIERS or name in points:return None
+            if name in TIERS:points[name]=(x,y)
+        if len(points)!=3:return None
+        a,b,c=(points[name] for name in TIERS)
+        if all(90<=q[0]-p[0]<=360 and 30<=p[1]-q[1]<=150
+               for p,q in ((a,b),(b,c))):
+            return points[tier]
+        return None
+    # At the start of the slide animation the first caption can appear
+    # under the second key. Require the settled set of nameplates.
+    if hits or len(english)!=3 or game_text.risk(rows):return None
+    for name,(u,w) in zip(TIERS,((816,657),(1022,606),(1179,539))):
+        group=[(x,y) for label,x,y in english if label==name]
+        if len(group)!=1 or abs(group[0][0]-u)>30 or abs(group[0][1]-w)>30:return None
+    return next((x,y) for label,x,y in english if label==tier)
 
 
 def difficulty_point(img,rank):
@@ -144,7 +197,7 @@ def configurable_drops(v,img):
     # next to the two books opens the seven-item selector.
     arrow=img[315:347,1166:1199]
     return (arrow.std(axis=(0,1)).mean()>12 and
-            '住宿激励' in names(v,img,(943,265,1093,304)))
+            any(t in ('住宿激励','Check-InIncentives') for t in names(v,img,(943,265,1093,304))))
 
 
 class StaySetup:
@@ -154,14 +207,17 @@ class StaySetup:
         self.current_level=None
         self.faces=[]
         self.reason=''
+        self.incomplete=False
 
-    def block(self,reason):
+    def block(self,reason,*,incomplete=False):
         self.reason=reason
+        self.incomplete=incomplete
         return None
 
     def choose(self,v,img,g,cfg,sent,drops):
         from hotel_chest import drop_dialog,choose_drops
         self.reason=''
+        self.incomplete=False
         self.current_level=None
         target=cfg.get('hotel_level','')
         rank=cfg.get('hotel_difficulty',0)
@@ -180,7 +236,7 @@ class StaySetup:
             if any(k.startswith('应用推荐队伍') for k in sent):
                 return self.block('推荐列表仍在，请手动核对阵容')
             row=recommended_row(v,img,g,team)
-            if row is None:return self.block('没有符合设置的可用推荐队伍，未入住')
+            if row is None:return self.block('没有符合设置的可用推荐队伍，未入住',incomplete=True)
             self.faces=portraits(img,row)
             return f'应用推荐队伍 {row+1}',(803,264+102*row)
         if match(g,'roster') and match(g,'partners'):
@@ -200,18 +256,32 @@ class StaySetup:
             return self.block('关卡或难度发生变化，已取消入住')
         if rank and current!=rank:
             p=difficulty_point(img,rank)
-            if not p:return self.block(f'{tier} · 难度 {ROMAN[rank]} 未解锁或无法确认，未入住')
+            if not p:return self.block(f'{tier} · 难度 {ROMAN[rank]} 未解锁或无法确认，未入住',incomplete=True)
             return '选择难度 '+ROMAN[rank],p
         self.context=info
-        buttons=[(s,(x,y)) for s,x,y in v.words(img,705,590,1275,702,.90,1.5)
+        controls=v.words(img,705,590,1275,702,.90,1.5)
+        buttons=[(s,(x,y)) for s,x,y in controls
                  if s in ('登记入住','续订客房','配置阵容') and 750<x<1240 and 610<y<685]
+        if any(game_text.token(s)=='checkin' for s,_,_ in controls):
+            # Saved rooms, pricing and other primary actions must never
+            # inherit the English empty-save button's authority.
+            # Some scales include the right end of the selected difficulty
+            # caption, already verified in level_info on the same frame.
+            if len(controls)==3:
+                controls=[(s,x,y) for s,x,y in controls
+                          if not (s==ROMAN[current] and abs(x-720)<12 and abs(y-655)<8)]
+            if len(controls)!=2 or buttons or game_text.risk(controls):return None
+            if not any(game_text.token(s)=='maincharacter' and abs(x-993)<16 and abs(y-618)<9
+                       for s,x,y in controls):return None
+            buttons=[('登记入住',(x,y)) for s,x,y in controls if game_text.token(s)=='checkin'
+                     and abs(x-1093)<24 and abs(y-659)<10]
         if len(buttons)!=1:return None
         action,point=buttons[0]
         if action=='续订客房':
             if drops:return self.block('续订客房无法更换通关奖励')
             return action,point
         if drops and '确认通关奖励' not in sent and not configurable_drops(v,img):
-            return self.block('当前难度未显示可选通关奖励，请沿用游戏所选')
+            return self.block('当前难度未显示可选通关奖励，请沿用游戏所选',incomplete=True)
         if self.faces and not team_matches(img,self.faces):
             return self.block('主控或协战与推荐队伍不符，未入住')
         if action=='配置阵容':

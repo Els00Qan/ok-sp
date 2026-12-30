@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Callable
 from mouse_guard import gesture as mouse_gesture
+from key_catalog import EXTENDED_VKS, hotkey_vk
 from viewport import client_point, physical_shape
 import logging
 import time
@@ -13,7 +14,7 @@ import win32con as wc
 import win32process
 from screen import u, w, is_game
 
-DEFAULTS=dict(background=True, talk=True, skip=False, combat_replay=False,
+DEFAULTS=dict(background=True, talk=True, skip=False, combat_replay=False, auto_execute=False,
               auto_combat=False, assume_combat=False, combat_background=True, guard=True, dodge=True, dodge_ms=200, hold=1150,
               quest=False, navigate=True, quest_fight=False, onboarding=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_grapple=False, hotel_return=True, hotel_click_ms=100,
@@ -146,7 +147,7 @@ VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('2')
          'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 # Only the verified team driver and the single-fight diagnostic can issue these.
-for _key,_scan in zip('1234EQ',(2,3,4,5,0x12,0x10)):
+for _key,_scan in zip('123456EQ',(2,3,4,5,6,7,0x12,0x10)):
     SCANS['trial_'+_key]=_scan
     VIRTUAL['trial_'+_key]=ord(_key)
 SCANS['trial_holdE']=SCANS['trial_E']
@@ -158,6 +159,26 @@ DURATION['trial_holdE']=.52
 COMBO_KEYS={'W':'walk','A':'left','S':'back','D':'right','SPACE':'Space',
             'SHIFT':'dodge','F':'F',**{k:'trial_'+k for k in 'EQ1234'}}
 COMBO_EDGES={'trial_down','trial_up','trial_mdown','trial_mup','trial_rdown','trial_rup'}
+
+
+def _combat_busy(*,except_vk=None):
+    # Only use this in the foreground. Typing in another application is not
+    # a request to move a character. Posted edges never set the physical state.
+    keys=(1,2,4,9,16,17,18,27,49,50,51,52,53,54,69,81,91,92,
+          *(VIRTUAL[k] for k in ('walk','left','back','right','F','Space','dodge')))
+    return any(down(k) for k in keys if k!=except_vk)
+
+
+@dataclass(eq=False)
+class _ComboEdge:
+    h:int
+    owner:tuple
+    up:tuple
+    stop:threading.Event
+    retry:bool=False
+    notified:bool=False
+    lifted:bool=False
+    attempt:object=None
 
 
 class ComboHolds:
@@ -172,34 +193,70 @@ class ComboHolds:
 
     def release(self,label=None,expected=None):
         with self._lock:
+            complete=True
             for key in tuple(self._pending) if label is None else (label,):
                 item=self._pending.get(key)
                 if item is None or expected is not None and expected is not item:continue
-                h,owner,up,stop=item
-                if same_target(h,owner):
-                    try:w.PostMessage(h,*up)
-                    except Exception:
+                try:
+                    if not item.lifted:
+                        _post_up(item.h,item.owner,item.up)
+                        item.lifted=True
+                        if isinstance(item.attempt, InputAttempt):
+                            item.attempt.released_at=time.monotonic()
+                    if item.notified:
+                        _end_mouse_notification(item.h,item.owner)
+                except Exception:
+                    if not item.retry:
                         log.exception('出招表松键失败')
-                        continue
+                    item.retry=True
+                    complete=False
+                    continue
                 self._pending.pop(key)
-                stop.set()
+                item.stop.set()
+            return complete
 
-    def press(self,label,h,owner,press,up,valid,span,attempt):
+    def retry_release(self):
+        """Repair failed key-ups without truncating another live timed hold."""
+        with self._lock:
+            complete=True
+            for key,item in tuple(self._pending.items()):
+                if item.retry and not self.release(key,item):complete=False
+            return complete
+
+    def press(self,label,h,owner,press,up,valid,span,attempt,*,notify=False):
         stop=threading.Event()
-        item=(h,owner,up,stop)
+        item=_ComboEdge(h,owner,up,stop,attempt=attempt)
         def watch():
             try:
                 while True:
                     remaining=deadline-time.monotonic()
-                    if remaining<=0 or stop.wait(min(.04,remaining)) or not valid():break
-            finally:self.release(label,item)
+                    if remaining<=0 or stop.wait(min(.04,remaining)) or item.retry or not valid():break
+            except Exception:
+                log.exception('出招表持键检查失败')
+            finally:
+                # The director may already have been stopped or replaced.
+                # A late watchdog can only lift its own generation of the key.
+                for _ in range(3):
+                    if self.release(label,item) or stop.wait(.04):break
         with self._lock:
-            if label in self._pending or not valid():return False
-            w.PostMessage(h,*press)
+            if not self.retry_release():return _refuse(attempt,'release_pending')
+            if label in self._pending:return _refuse(attempt,'already_held')
+            if any((p.h,p.owner)!=(h,owner) or p.up[:2]==up[:2] for p in self._pending.values()):
+                return _refuse(attempt,'hold_conflict')
+            if not valid() or not _on_time(attempt):return False
+            if notify:
+                if not _post_automatic_mouse(h,owner,press,attempt,valid):return False
+                item.notified=True
+            else:
+                w.PostMessage(h,*press)
             self._pending[label]=item
-            if attempt is not None:attempt.pressed=True
-            deadline=time.monotonic()+span
-            try:threading.Thread(target=watch,daemon=True,name='combo-release').start()
+            try:
+                _mark_pressed(attempt)
+                deadline=time.monotonic()+span
+                if not valid():
+                    self.release(label,item)
+                    return False
+                threading.Thread(target=watch,daemon=True,name='combo-release').start()
             except Exception:
                 self.release(label,item)
                 raise
@@ -207,31 +264,73 @@ class ComboHolds:
 
 
 def _combo_edge(h,move,seen,cfg,allowed,shape,*,background):
-    plan=cfg.get('team_rotation')
     holds=cfg.get('combo_holds')
-    if (not isinstance(holds,ComboHolds) or seen.action!=move
-            or not isinstance(plan,dict) or plan.get('roster') is not True
-            or background and not background_combat(cfg)):
-        return False
+    attempt=cfg.get('attempt')
+    if not isinstance(holds,ComboHolds):return _refuse(attempt,'invalid_action')
     edge,sep,key=move.partition(':')
     mouse=edge in ('trial_mdown','trial_mup','trial_rdown','trial_rup')
-    if mouse and sep or not mouse and key not in COMBO_KEYS:return False
+    if seen.action!=move or mouse and sep or not mouse and key not in COMBO_KEYS:
+        holds.release()
+        return _refuse(attempt,'invalid_action')
     label=('R' if edge.startswith('trial_r') else 'L') if mouse else key
     if edge.endswith('up'):
-        # No matching down means no edge. Never release a player's own key.
-        holds.release(label)
-        return True
-    span=cfg.get('combo_seconds',10.)
-    if type(span) not in (float,int) or not 0<=span<=10:return False
-    height,width=physical_shape(shape)
+        # Losing authorization must not strand an earlier press. The stored
+        # owner and message, never a new binding or target, define this edge.
+        return holds.release(label) or _refuse(attempt,'release_pending')
+    try:
+        ok=_combo_press(h,label,mouse,cfg,allowed,shape,background,holds)
+    except Exception:
+        holds.release()
+        raise
+    if not ok:holds.release()
+    return ok
+
+
+def _edge_authorized(plan, cfg, label, span):
+    if not isinstance(plan,dict):return False
+    if plan.get('roster') is True:return True
+    # Automatic rotation is not a script. Only two bounded, role-specific
+    # holds can be requested. Never authorize movement, Q or a right click.
+    if (plan.get('free_rotation') is not True or not isinstance(plan.get('plans'),dict)
+            or not plan['plans'] or not all(isinstance(p,dict) and p.get('adaptive') is True
+                                          for p in plan['plans'].values())
+            or type(span) not in (float,int)):
+        return False
+    actor=cfg.get('automatic_hold_actor')
+    # Only the three-stage loading gesture can outlast a short charge.
+    # It also needs continuous on-field verification in safe() below.
+    if label=='L' and actor=='1509' and cfg.get('automatic_loading') is True:
+        return .10<=span<=4.80
+    if not .10<=span<=.70:return False
+    return ((label=='E' and actor in ('1001','1002','1006','1013','1016')) or
+            (label=='L' and actor in ('1011','1013','1014','1501','1504','1505','1509')))
+
+
+def _combo_press(h,label,mouse,cfg,allowed,shape,background,holds):
+    plan=cfg.get('team_rotation')
     attempt=cfg.get('attempt')
-    if not allowed() or not is_game(h):return False
+    span=cfg.get('combo_seconds',10.)
+    if (not rotation_allowed('trial_down',cfg) or not _edge_authorized(plan,cfg,label,span)
+            or background and not background_combat(cfg)):
+        return _refuse(attempt,'disabled')
+    if type(span) not in (float,int) or not 0<=span<=10:return _refuse(attempt,'invalid_duration')
+    height,width=physical_shape(shape)
+    if not allowed():return _refuse(attempt,'not_allowed')
+    if not is_game(h):return _refuse(attempt,'invalid_target')
     owner=win32process.GetWindowThreadProcessId(h)
     def safe():
-        return (allowed() and same_target(h,owner) and not w.IsIconic(h)
-                and mode_matches(h,background,attempt) and not down(wc.VK_F8)
-                and w.GetClientRect(h)==(0,0,width,height)
-                and (background or not any(down(k) for k in (17,18,91,92))))
+        if not _combat_ready(h,owner,background,attempt,'trial_down',cfg,allowed,width,height,rotation=True):
+            return False
+        if cfg.get('team_rotation') is not plan or not _edge_authorized(plan,cfg,label,span):
+            return _refuse(attempt,'disabled')
+        if plan.get('free_rotation') is True and span>.70:
+            stamp=getattr(attempt,'holder_at',None)
+            if stamp is None or not 0<=time.monotonic()-stamp<=.45:
+                return _refuse(attempt,'not_allowed')
+        if not background and (_combat_busy() or down(vk)
+                or w.GetCursorInfo()[0]==1 and w.WindowFromPoint(w.GetCursorPos())==h):
+            return _refuse(attempt,'manual_input')
+        return True
     if mouse:
         pos=((height//2)<<16)|(width//2)
         if label=='L':
@@ -243,13 +342,17 @@ def _combo_edge(h,move,seen,cfg,allowed,shape,*,background):
             press=(wc.WM_RBUTTONDOWN,wc.MK_RBUTTON,pos)
             release=(wc.WM_RBUTTONUP,0,pos)
     else:
-        binding=COMBO_KEYS[key]
-        vk=VIRTUAL[binding]
-        flags=(SCANS[binding]<<16)|1|(int(extended_key(vk))<<24)
+        binding=COMBO_KEYS[label]
+        scan,vk=SCANS[binding],VIRTUAL[binding]
+        flags=(scan<<16)|1|(int(extended_key(vk))<<24)
         press=(wc.WM_KEYDOWN,vk,flags)
         release=(wc.WM_KEYUP,vk,flags|0xC0000000)
-    if down(vk):return False
-    return holds.press(label,h,owner,press,release,safe,max(.01,span),attempt)
+    if not safe() or not _check_before_press(attempt,h,safe):return False
+    if not mouse and (scan,vk)!=(SCANS[binding],VIRTUAL[binding]):
+        return _refuse(attempt,'binding_changed')
+    if down(vk):return _refuse(attempt,'manual_input')
+    return holds.press(label,h,owner,press,release,safe,max(.01,span),attempt,
+                       notify=bool(background and mouse and _automatic_mouse(cfg)))
 
 
 def rotation_allowed(move,cfg):
@@ -258,6 +361,19 @@ def rotation_allowed(move,cfg):
              and (cfg.get('team_rotation') or cfg.get('weekly_trial'))
              and not cfg.get('hotel')
              and not any(cfg.get(k) for k in ('daily_nav','prepare_combat','managed_task'))))
+
+
+def _combat_pulse(move,cfg):
+    return (move.startswith('trial_') or move in ('attack','guard','dodge')
+            or move in ('F','left','right') and cfg.get('verified_battle'))
+
+
+def _rotation_pulse(move,cfg):
+    # Snapshot the authorization required by the original proposal. A
+    # revoked rotation cannot become an ordinary quest tap during recheck.
+    return bool(move.startswith('trial_') or (move in ('attack','F') and cfg.get('verified_battle')
+                and (cfg.get('team_rotation') or cfg.get('weekly_trial'))))
+
 
 COFFEE_SETTLE=.100
 # Leave room for the 96 ms button press and scheduler jitter inside the 200 ms guard.
@@ -276,6 +392,7 @@ def stay_delay(cfg):
 
 
 def duration(move,cfg,default):
+    if move=='attack' and cfg.get('rotation_tap') and cfg.get('verified_battle'):return .035
     # A normal approach pulse stops short of the transition plane.
     if move=='walk' and cfg.get('hotel') and cfg.get('hotel_route') and cfg.get('hotel_cross'):return 1.08
     if move=='click' and cfg.get('stay_click'):return STAY_PRESS
@@ -283,7 +400,7 @@ def duration(move,cfg,default):
     if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
     return cfg['hold']/1000 if move=='hold' else DURATION.get(move,default)
 def extended_key(vk):
-    return vk in (wc.VK_UP,wc.VK_DOWN,wc.VK_LEFT,wc.VK_RIGHT)
+    return vk in EXTENDED_VKS
 
 def card_key(point):
     # Only the verified columns can override the default middle shortcut.
@@ -296,9 +413,10 @@ def card_key(point):
     return vk
 
 
-def send(key,up,*,vk=None):
+def send(key,up,*,vk=None,binding=None):
     if key in SCANS:
-        scan=SCANS[key] if vk is None else win32api.MapVirtualKey(vk,0)
+        if binding is not None:scan,vk=binding
+        else:scan=SCANS[key] if vk is None else win32api.MapVirtualKey(vk,0)
         flags=8 | (2 if up else 0) | int(extended_key(VIRTUAL[key] if vk is None else vk))
         inp=Input(1,Event(key=Key(0,scan,flags,0,0)))
     elif key=='lock_on':
@@ -321,9 +439,26 @@ def background_combat(cfg):
 
 def same_target(h,owner):
     try:
-        return w.IsWindow(h) and win32process.GetWindowThreadProcessId(h)==owner
+        return bool(w.IsWindow(h)) and win32process.GetWindowThreadProcessId(h)==owner
     except Exception:
-        return False
+        return None
+
+
+def _post_up(h,owner,up):
+    # A failed lookup is not evidence that the original process disappeared.
+    # A closed or reused HWND, in contrast, must never get the old edge.
+    live=same_target(h,owner)
+    if live is None:raise RuntimeError('松键时无法核对原游戏窗口')
+    if live:w.PostMessage(h,*up)
+
+
+def _finish_pulse(lift):
+    # Retry a transient rejection immediately. Never enqueue a delayed
+    # desktop up which might belong to a later physical press by the player.
+    try:lift()
+    except Exception:
+        log.warning('按键释放被拒绝，立即重试',exc_info=True)
+        lift()
 
 def _attack_app_state(h,owner,active):
     # The client filters background mouse input by app state. Do not change
@@ -337,6 +472,37 @@ def _attack_app_state(h,owner,active):
     if w.GetForegroundWindow()!=fg or not same_target(h,owner):return False
     w.PostMessage(h,wc.WM_ACTIVATEAPP,int(active),tid)
     return True
+
+
+def _automatic_mouse(cfg):
+    plan=cfg.get('team_rotation')
+    return (isinstance(plan,dict) and plan.get('free_rotation') is True
+            and cfg.get('assume_combat') and not cfg.get('holding_attack')
+            and background_combat(cfg) and rotation_allowed('trial_down',cfg))
+
+
+def _end_mouse_notification(h,owner):
+    # A real foreground transition takes ownership. Never deactivate a
+    # newly focused game or a different client reusing the same window.
+    if (not _attack_app_state(h,owner,False) and w.GetForegroundWindow()!=h
+            and same_target(h,owner) is not False):
+        raise RuntimeError('后台鼠标操作结束时无法核对原游戏窗口')
+
+
+def _post_automatic_mouse(h,owner,press,attempt,valid):
+    # Same client-side notification as sustained attacks. This is a
+    # bounded gesture, not a focus change. Do not sleep through a parry.
+    if not _attack_app_state(h,owner,True):
+        return _refuse(attempt,'target_changed')
+    posted=False
+    try:
+        if not valid() or not _on_time(attempt):return False
+        w.PostMessage(h,*press)
+        posted=True
+        if isinstance(attempt,InputAttempt):attempt.mouse_notified=True
+        return True
+    finally:
+        if not posted:_finish_pulse(lambda:_end_mouse_notification(h,owner))
 
 
 @contextmanager
@@ -359,14 +525,25 @@ class BasicAttack:
         self.mouse_guard=False
         self.posted=None
         self.posted_covered=False
+        self._posted_down=False
+        self._left_seen=False
+        self._middle=None
+        self._notified=None
+        self._release_failed=False
+        self._generation=0
+        self._checking=False
         self.hits=0
+        self._candidate=None
+        self._candidate_at=0.
         self.lock=threading.RLock()
         self.last=self.last_combat=0.
         self.locked=None
         self.last_route=None
+        self._last_size=None
         self.resume_target=None
         self.refreshes=0
         self.refresh_at=0.
+        self._refresh_target=None
         self.defend_until=0.
 
     def end_battle(self):
@@ -376,246 +553,358 @@ class BasicAttack:
             self.release()
             self.locked=None
             self.last_route=None
+            self._last_size=None
+            self._refresh_target=None
 
     def lock_on(self,h,owner,pos=None):
-        if self.locked==(h,owner):return
+        if self.locked==(h,owner):return True
         if pos is None:
             send('lock_on',False)
         else:
-            if not same_target(h,owner):return
+            if not same_target(h,owner):return False
             w.PostMessage(h,wc.WM_MBUTTONDOWN,wc.MK_MBUTTON,pos)
+        self._middle=(h,owner,pos)
         self.locked=(h,owner)
         try:
-            time.sleep(.045)
+            current,_=self._unlocked(time.sleep,.045)
         finally:
+            self._lift_middle()
+        return current
+
+    def _lift_middle(self):
+        if self._middle:
+            h,owner,pos=self._middle
             if pos is None:send('lock_on',True)
-            elif same_target(h,owner):w.PostMessage(h,wc.WM_MBUTTONUP,0,pos)
+            else:_post_up(h,owner,(wc.WM_MBUTTONUP,0,pos))
+            self._middle=None
+
+    def _lift_attack(self):
+        # A paused background app notification and a pressed mouse button
+        # are separate obligations. Clear each only after its own successful up.
+        if self._posted_down:
+            h,owner,pos=self.posted
+            _post_up(h,owner,(wc.WM_LBUTTONUP,0,pos))
+            self._posted_down=False
+        if self.held:
+            if not self._left_seen or down(wc.VK_LBUTTON):send('attack',True)
+            self.held=None
+        self._left_seen=False
+
+    def _clear_candidate(self):
+        self.resume_target=None
+        self._candidate=None
+        self.hits=0
 
     def release(self):
         with self.lock:
-            suspended=bool(self.defend_until)
+            self._generation+=1
             self.defend_until=0.
-            self.resume_target=None
-            self.hits=0
+            self._clear_candidate()
             self.refreshes=0
             self.refresh_at=0.
-            if self.posted:
-                h,owner,pos=self.posted
-                covered=self.posted_covered
+            try:
+                self._lift_middle()
+                self._lift_attack()
                 self.posted=None
                 self.posted_covered=False
-                if same_target(h,owner):
-                    try:
-                        if not suspended:w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
-                    finally:
-                        if not covered:_attack_app_state(h,owner,False)
-            if not self.held:return
-            send('attack',True)
-            self.held=None
+                if self._notified:
+                    h,owner=self._notified
+                    if (not _attack_app_state(h,owner,False) and w.GetForegroundWindow()!=h
+                            and same_target(h,owner) is not False):
+                        self._release_failed=True
+                        return False
+                    self._notified=None
+            except Exception:
+                if not self._release_failed:log.exception('普攻松键失败，等待重试')
+                self._release_failed=True
+                return False
+            self._release_failed=False
+            return True
+
+    def _manual(self,*,covered=False):
+        # A posted hold does not own any physical button. For SendInput only
+        # our own left-down is exempt. A visible game cursor can mean a menu.
+        return (_combat_busy(except_vk=wc.VK_LBUTTON if self.held else None)
+                or not covered and w.GetCursorInfo()[0]==1)
+
+    def _posted_valid(self,h,bg,shape,cfg):
+        target,owner,_=self.posted
+        return (target==h and bg!=self.posted_covered and background_combat(cfg)
+                and same_target(h,owner) and physical_shape(shape)==self._last_size
+                and not w.IsIconic(h) and (w.GetForegroundWindow()!=h)==bg
+                and w.GetClientRect(h)==(0,0,self._last_size[1],self._last_size[0])
+                and (bg or w.WindowFromPoint(w.GetCursorPos())!=h and not self._manual(covered=True)))
 
     def watch(self):
-        # The independent UI timer keeps polling even if the next WGC frame stalls.
+        # The UI timer keeps polling even if capture or a preflight stalls.
         with self.lock:
-            if not (self.held or self.posted):return
-            if down(wc.VK_F8):
+            if self._release_failed:
                 self.release()
-            elif self.held and self.held[0]!=w.GetForegroundWindow():
-                self.release()
-            elif self.held and not down(wc.VK_LBUTTON):
-                # A physical click can release our foreground SendInput hold.
-                # Don't send a second up or resume until fresh combat frames.
-                self.held=None
-                self.hits=0
-            elif self.posted:
-                h,owner,_=self.posted
-                if not same_target(h,owner) or (w.GetForegroundWindow()==h)!=self.posted_covered or w.IsIconic(h):
+                return
+            if not (self.held or self.posted or self._middle or self._notified):return
+            try:
+                if down(hotkey_vk()):
                     self.release()
-            if time.monotonic()-self.last>.32 and (self.posted or self.held):
-                # A slow background capture must still lift the button. Retain
-                # only the identity, never a press or a stale frame.
-                target=self.posted if not self.posted_covered else None
+                    return
+                if self.held:
+                    h,owner,width,height=self.held
+                    if w.GetForegroundWindow()!=h:
+                        self.release()
+                        return
+                    if not down(wc.VK_LBUTTON):
+                        # A physical click already released our SendInput hold.
+                        self.held=None
+                        self.release()
+                        return
+                    self._left_seen=True
+                    if (not same_target(h,owner) or w.IsIconic(h) or self._manual()
+                            or w.GetClientRect(h)!=(0,0,width,height)
+                            or w.WindowFromPoint(w.GetCursorPos())!=h):
+                        self.release()
+                        return
+                elif self.posted:
+                    h,owner,_=self.posted
+                    if (not same_target(h,owner) or w.IsIconic(h)
+                            or (w.GetForegroundWindow()==h)!=self.posted_covered
+                            or w.GetClientRect(h)!=(0,0,self._last_size[1],self._last_size[0])
+                            or self.posted_covered and (w.WindowFromPoint(w.GetCursorPos())==h
+                                                        or self._manual(covered=True))):
+                        self.release()
+                        return
+                if time.monotonic()-self.last>.32:
+                    target=self.posted if self._posted_down and not self.posted_covered else None
+                    if self.release():self.resume_target=target
+            except Exception:
                 self.release()
-                self.resume_target=target
+                log.exception('普攻持键检查失败')
+
+    @contextmanager
+    def _frame(self):
+        with self.lock:
+            try:
+                yield
+            except Exception:
+                self.release()
+                raise
 
     def sustain(self,h,bg,allowed,shape,cfg):
         """Bridge skill animations only for an existing hold on a live frame."""
-        with self.lock:
+        with self._frame():
             self.mouse_guard=bool(cfg and cfg.get('mouse_guard'))
             now=time.monotonic()
-            if self.defend_until or now-self.last_combat>5 or down(wc.VK_ESCAPE):return False
-            if bg or self.posted_covered:
-                if not self.posted or not background_combat(cfg):return False
+            if (self._release_failed or not allowed() or down(hotkey_vk()) or down(wc.VK_ESCAPE)
+                    or cfg and (cfg.get('auto_combat') is False or cfg.get('wait_repeat'))):
+                self.release()
+                return False
+            if self.defend_until or self._checking or now-self.last_combat>5:return False
+            if self.posted:
+                if not self._posted_valid(h,bg,shape,cfg) or not self._posted_down:
+                    self.release()
+                    return False
                 ok=self._background(h,allowed,shape,covered=not bg)
             else:
-                if not self.held or w.GetCursorInfo()[0]:return False
+                if not self.held:return False
                 ok=self._update(h,bg,allowed,shape)
             if ok:self.last=now
             return ok
 
     def update(self,h,bg,allowed,shape,cfg=None,*,retry=False,reaction=False):
-        with self.lock:
+        with self._frame():
             self.mouse_guard=bool(cfg and cfg.get('mouse_guard'))
             now=time.monotonic()
-            if reaction:
-                # Lift only our own press. Keep the background app notification
-                # paired until release(), so the game still accepts the defense.
-                if self.held:
-                    self.release()
-                if self.posted and not self.defend_until:
-                    target,owner,pos=self.posted
-                    if not same_target(target,owner):
-                        self.release()
-                        return False
-                    w.PostMessage(target,wc.WM_LBUTTONUP,0,pos)
-                self.defend_until=now+.12
+            waiting=bool(cfg and cfg.get('wait_repeat'))
+            if self._release_failed:
+                self.release()
                 return False
-            if bg and cfg and cfg.get('wait_repeat'):
-                # Keep the button up while Guard checks whether to follow up.
-                # Do not bypass the watchdog, or start a hold on this frame.
+            if reaction or waiting:
+                # Always lift before asking for a fresh HUD or dispatching a
+                # defense. A latched warning cannot start or refresh a hold.
+                self._generation+=1
+                self._clear_candidate()
+                self._lift_attack()
+                if self.posted and (not allowed() or down(hotkey_vk())
+                                    or not self._posted_valid(h,bg,shape,cfg)):
+                    self.release()
+                    return False
+                if reaction:self.defend_until=now+.12
+                elif not self.defend_until:self.defend_until=now
+                return False
+            if self._checking:return False
+            if (not allowed() or down(hotkey_vk()) or cfg and cfg.get('auto_combat') is False
+                    or self.defend_until and self.posted and not self._posted_valid(h,bg,shape,cfg)):
+                self.release()
                 return False
             if self.defend_until and now<self.defend_until:return False
             if not self.posted:self.defend_until=0.
-            if retry and bg and self.posted and not self.posted_covered:
-                # Preserve only the validated target. The ordinary resume
-                # checks below still require the same HWND, owner and size.
+            if retry and bg and self._posted_down and not self.posted_covered:
+                # Preserve only the validated target. Ordinary checks still
+                # require the same HWND, owner, route and exact client size.
                 target=self.posted
-                self.release()
+                if not self.release():return False
                 self.resume_target=target
             covered=(not bg and background_combat(cfg) and w.GetForegroundWindow()==h
                      and w.WindowFromPoint(w.GetCursorPos())!=h)
             route=(bg,covered)
             resume,self.resume_target=self.resume_target,None
-            if (resume and bg and background_combat(cfg) and now-self.last_combat<.75
-                    and resume[:2]==self.locked and resume[0]==h and same_target(*self.locked)):
-                height,width=physical_shape(shape)
-                center=((height//2)<<16)|(width//2)
-                if resume[2]==center:self.hits=1
-            # watch() or the worker may already have lifted the old button.
-            # Only hand off on a newly confirmed combat frame for the same game.
-            if self.last_route is not None and route!=self.last_route:
-                self.release()
+            handoff=self.last_route is not None and route!=self.last_route
+            if handoff:
+                if not self.release():return False
                 self.last_route=None
-                if (background_combat(cfg) and now-self.last_combat<.75 and self.locked
-                        and self.locked[0]==h and same_target(*self.locked)):
-                    self.hits=1
+            if ((handoff or resume and bg and resume[:2]==self.locked)
+                    and background_combat(cfg) and 0<=now-self.last_combat<.75
+                    and self.locked and self.locked[0]==h and same_target(*self.locked)
+                    and self._last_size==physical_shape(shape)):
+                self.hits=1
             self.last=self.last_combat=now
+            check=cfg.get('attack_recheck') if cfg else None
+            on_time=cfg.get('attack_on_time') if cfg else None
+            def permitted():
+                return (allowed() and (not cfg or cfg.get('auto_combat',True) and not cfg.get('wait_repeat'))
+                        and (not (bg or covered) or background_combat(cfg)))
             if bg or covered:
                 if self.held or not background_combat(cfg):
                     self.release()
                     return False
-                ok=self._background(h,allowed,shape,covered=covered,fresh=True)
+                ok=self._background(h,permitted,shape,covered=covered,fresh=True,check=check,on_time=on_time)
                 if ok and retry and cfg and cfg.get('recover_hold'):
                     self.refreshes=BACKGROUND_REFRESH_LIMIT
             elif self.posted:
                 self.release()
                 return False
             else:
-                ok=self._update(h,bg,allowed,shape)
-            if ok:self.last_route=route
+                ok=self._update(h,bg,permitted,shape,check=check,on_time=on_time)
+            if ok:
+                self.last_route=route
+                self._last_size=physical_shape(shape)
             return ok
 
-    def _background(self,h,allowed,shape,covered=False,fresh=False):
-        # A separate window message pair. Never move, activate or inject desktop input.
-        def changed():
-            return ((w.GetForegroundWindow()==h)!=covered or
-                    (covered and (w.WindowFromPoint(w.GetCursorPos())==h or
-                                  any(down(k) for k in (1,2,4,16,17,18,91,92)))))
-        if (not allowed() or not is_game(h) or down(wc.VK_F8) or w.IsIconic(h) or changed()
-                or (self.posted and self.posted_covered!=covered)):
-            self.release()
-            return False
-        _,_,width,height=w.GetClientRect(h)
-        owner=win32process.GetWindowThreadProcessId(h)
-        pos=((height//2)<<16)|(width//2)
-        if (height,width)!=physical_shape(shape) or (self.posted and self.posted!=(h,owner,pos)):
-            self.release()
-            return False
-        def ready():
-            return (allowed() and not down(wc.VK_F8) and same_target(h,owner)
-                    and not w.IsIconic(h) and not changed()
-                    and w.GetClientRect(h)==(0,0,width,height))
-        if self.posted:
-            if self.defend_until:
-                # Only a fresh, validated HUD can resume. Never re-lock or
-                # restart the attack from the key-up callback or a timer.
-                if not fresh:return False
-                with mouse_gesture(h,self.mouse_guard,foreground=covered):
-                    if not ready():
-                        self.release()
-                        return False
-                    w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
-                self.defend_until=0.
-                self.refresh_at=time.monotonic()
-                self.refreshes=0
-                return True
-            # Posting a button-down doesn't confirm the game accepted it.
-            # Retry only on confirmed battle frames, never during sustain.
-            if fresh and not covered and self.refreshes<BACKGROUND_REFRESH_LIMIT:
-                now=time.monotonic()
-                if now-self.refresh_at>=BACKGROUND_REFRESH_INTERVAL:
-                    with mouse_gesture(h,self.mouse_guard):
-                        if not ready():
-                            self.release()
-                            return False
-                        w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
-                    self.refreshes+=1
-                    self.refresh_at=now
-            return True
+    def _confirmed(self,identity):
+        # Do not splice a frame from an old process, window size or input
+        # route onto the first combat frame of a different one.
+        if self._candidate is not None and (identity!=self._candidate
+                or not 0<=self.last-self._candidate_at<.75):
+            self.hits=0
+        self._candidate=identity
+        self._candidate_at=self.last
         self.hits+=1
-        if self.hits<2:return False
-        if not allowed() or not same_target(h,owner) or changed() or w.IsIconic(h):
-            self.release()
-            return False
-        notified=False
+        return self.hits>=2
+
+    def _unlocked(self,operation,*args):
+        # Activation, lock-on and capture may take longer than the watchdog.
+        # A stop can always release its own input and invalidate this frame.
+        generation=self._generation
+        self._checking=True
+        self.lock.release()
         try:
-            if not covered:
-                notified=_attack_app_state(h,owner,True)
-                if not notified:return False
-                time.sleep(.065)
+            result=operation(*args)
+        finally:
+            self.lock.acquire()
+            self._checking=False
+        return generation==self._generation,result
+
+    def _press(self,h,owner,size,ready,check,on_time,*,pos=None,covered=False):
+        foreground=pos is None or covered
+        with ExitStack() as protection:
+            locking=self.locked!=(h,owner)
+            if locking:
+                protection.enter_context(mouse_gesture(h,self.mouse_guard,foreground=foreground))
+                if not ready() or on_time and not on_time():return False
+                if not self.lock_on(h,owner,pos):return False
+            if check is not None:
+                protection.close()
                 if not ready():return False
-            with mouse_gesture(h,self.mouse_guard,foreground=covered):
-                if self.mouse_guard and not ready():return False
-                self.lock_on(h,owner,pos)
-                if not ready():return False
+                current,blocked=self._unlocked(check)
+                if not current or blocked:return False
+            if not locking or check is not None:
+                protection.enter_context(mouse_gesture(h,self.mouse_guard,foreground=foreground))
+            if not ready() or on_time and not on_time():return False
+            if pos is None:
+                send('attack',False)
+                self.held=(h,owner,size[1],size[0])
+                self._left_seen=down(wc.VK_LBUTTON)
+            else:
                 w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
                 self.posted=(h,owner,pos)
                 self.posted_covered=covered
-            self.refreshes=0
-            self.refresh_at=time.monotonic()
-            return True
-        finally:
-            if not self.posted:
-                self.hits=0
-                if notified:_attack_app_state(h,owner,False)
+                self._posted_down=True
+            return ready()
 
-    def _update(self,h,bg,allowed,shape):
-        if (bg or not allowed() or not is_game(h) or down(wc.VK_F8) or
-            any(down(k) for k in (2,4,16,17,18,91,92)) or w.GetForegroundWindow()!=h or w.IsIconic(h)):
+    def _background(self,h,allowed,shape,covered=False,fresh=False,check=None,on_time=None):
+        # Never move the pointer, take focus or inject desktop input.
+        height,width=size=physical_shape(shape)
+        if not allowed() or not is_game(h):
             self.release()
             return False
-        _,_,width,height=w.GetClientRect(h)
-        identity=(h,win32process.GetWindowThreadProcessId(h),width,height)
-        if (height,width)!=physical_shape(shape) or (self.held and identity!=self.held):
+        owner=win32process.GetWindowThreadProcessId(h)
+        pos=((height//2)<<16)|(width//2)
+        def ready():
+            return (allowed() and not down(hotkey_vk()) and same_target(h,owner)
+                    and not w.IsIconic(h) and (w.GetForegroundWindow()==h)==covered
+                    and w.GetClientRect(h)==(0,0,width,height)
+                    and (not covered or w.WindowFromPoint(w.GetCursorPos())!=h
+                         and not self._manual(covered=True)))
+        if (not ready() or self.posted and (self.posted_covered!=covered
+                or self.posted!=(h,owner,pos) or self._last_size!=size)):
             self.release()
             return False
-        if w.WindowFromPoint(w.GetCursorPos())!=h:
-            self.release()
-            return False
-        if self.held:return True
-        self.hits+=1
-        if self.hits<2 or down(1) or not allowed():return False
-        if w.GetForegroundWindow()!=h:return False
-        with mouse_gesture(h,self.mouse_guard,foreground=True):
-            if self.mouse_guard and (not allowed() or down(wc.VK_F8) or w.GetForegroundWindow()!=h
-                    or w.WindowFromPoint(w.GetCursorPos())!=h or down(1) or down(4)):return False
-            self.lock_on(h,identity[1])
-            if (not allowed() or not same_target(h,identity[1]) or w.GetForegroundWindow()!=h or w.IsIconic(h)
-                    or w.GetClientRect(h)!=(0,0,width,height) or w.WindowFromPoint(w.GetCursorPos())!=h
-                    or any(down(k) for k in (wc.VK_F8,1,2,4,16,17,18,91,92))):
+        if self.posted:
+            if not fresh:return self._posted_down
+            resuming=not self._posted_down
+            if not resuming and (covered or self.refreshes>=BACKGROUND_REFRESH_LIMIT
+                    or time.monotonic()-self.refresh_at<BACKGROUND_REFRESH_INTERVAL):
+                return True
+            if not self._press(h,owner,size,ready,check,on_time,pos=pos,covered=covered):
                 self.release()
                 return False
-            send('attack',False)
-            self.held=identity
+            self.defend_until=0.
+            self.refresh_at=time.monotonic()
+            # A defense should not restart a burst of rapid left-downs.
+            self.refreshes=BACKGROUND_REFRESH_LIMIT if resuming else self.refreshes+1
+            return True
+        if not self._confirmed((h,owner,size,covered)):return False
+        if not covered:
+            if not ready() or not _attack_app_state(h,owner,True):
+                self.release()
+                return False
+            self._notified=(h,owner)
+            current,_=self._unlocked(time.sleep,.065)
+            if not current:
+                self.release()
+                return False
+        if not self._press(h,owner,size,ready,check,on_time,pos=pos,covered=covered):
+            self.release()
+            return False
+        self.refreshes=BACKGROUND_REFRESH_LIMIT if self._refresh_target==(h,owner) else 0
+        if not covered:self._refresh_target=(h,owner)
+        self.refresh_at=time.monotonic()
+        return True
+
+    def _update(self,h,bg,allowed,shape,check=None,on_time=None):
+        if bg or not allowed() or not is_game(h):
+            self.release()
+            return False
+        height,width=size=physical_shape(shape)
+        owner=win32process.GetWindowThreadProcessId(h)
+        identity=(h,owner,width,height)
+        def ready():
+            return (allowed() and not down(hotkey_vk()) and same_target(h,owner)
+                    and w.GetForegroundWindow()==h and not w.IsIconic(h)
+                    and w.GetClientRect(h)==(0,0,width,height)
+                    and w.WindowFromPoint(w.GetCursorPos())==h and not self._manual())
+        if not ready() or self.held and identity!=self.held:
+            self.release()
+            return False
+        if self.held:
+            if down(wc.VK_LBUTTON):self._left_seen=True
+            elif self._left_seen:
+                self.held=None
+                self.release()
+                return False
+            return True
+        if not self._confirmed(identity):return False
+        if not self._press(h,owner,size,ready,check,on_time):
+            self.release()
+            return False
         return True
 
 @dataclass
@@ -631,6 +920,43 @@ class InputAttempt:
     # key pulse. Loading time and the subsequent WGC wait are not movement.
     move_ms:float=0.
     before_press:Callable[[],bool]|None=None
+    pressed_at:float|None=None
+    refused_by:str=''
+    on_time:Callable[[],bool]|None=None
+    during_press:Callable[[],None]|None=None
+    mouse_notified:bool=False
+    holder_at:float|None=None
+    released_at:float|None=None
+
+    def sample_once(self):
+        # The callback submits a read-only frame request. It must never wait
+        # for a frame or send input. A missed sample cannot cancel key-up.
+        sample, self.during_press = self.during_press, None
+        if sample is not None:
+            try:sample()
+            except Exception:
+                log.debug('Combat pulse sample unavailable',exc_info=True)
+
+
+def _refuse(attempt,reason):
+    """Keep the first failed check, including an interruption after down."""
+    if isinstance(attempt,InputAttempt) and not attempt.refused_by:
+        attempt.refused_by=reason
+    return False
+
+
+def _on_time(attempt):
+    """Final clock-only check after mouse protection is re-established."""
+    return (not isinstance(attempt,InputAttempt) or attempt.on_time is None
+            or attempt.on_time() or _refuse(attempt,'stale_frame'))
+
+
+def _mark_pressed(attempt):
+    """A later cancellation must preserve the first down, including its time."""
+    if attempt is None:return
+    attempt.pressed=True
+    if isinstance(attempt,InputAttempt) and attempt.pressed_at is None:
+        attempt.pressed_at=time.monotonic()
 
 
 def _check_before_press(attempt,h,ready,protection=None,active=None,*,foreground=False):
@@ -638,10 +964,10 @@ def _check_before_press(attempt,h,ready,protection=None,active=None,*,foreground
     if not isinstance(attempt,InputAttempt) or attempt.before_press is None:return True
     guarded=active is not None and active()
     if protection is not None:protection.close()
-    if not attempt.before_press() or not ready():return False
+    if not attempt.before_press() or not ready():return _refuse(attempt,'before_press')
     if guarded:
         resumed=protection.enter_context(mouse_gesture(h,True,foreground=foreground))
-        if not resumed() or not ready():return False
+        if not resumed() or not ready():return _refuse(attempt,'mouse_guard')
     return True
 
 
@@ -657,12 +983,33 @@ def mode_matches(h,background,attempt):
         if background or attempt is None or not any(down(k) for k in (9,18,91,92)):
             return True
     if attempt is not None:attempt.switched=True
-    return False
+    return _refuse(attempt,'focus_changed')
+
+
+def _combat_ready(h,owner,background,attempt,move,cfg,allowed,width,height,*,rotation):
+    """Check the same conditions before, during and after a combat pulse."""
+    if not allowed():return _refuse(attempt,'not_allowed')
+    if not mode_matches(h,background,attempt):return False
+    if owner is not None and not same_target(h,owner):return _refuse(attempt,'target_changed')
+    if w.IsIconic(h):return _refuse(attempt,'minimized')
+    if down(hotkey_vk()):return _refuse(attempt,'hotkey')
+    if not background and any(down(k) for k in (17,18,27,91,92)):
+        return _refuse(attempt,'manual_input')
+    if w.GetClientRect(h)!=(0,0,width,height):return _refuse(attempt,'size_changed')
+    if rotation and not rotation_allowed('trial_down',cfg):return _refuse(attempt,'disabled')
+    if move in ('guard','dodge') and not cfg.get(move,True):return _refuse(attempt,'disabled')
+    if background:
+        if (not cfg.get('background') or rotation and not background_combat(cfg)
+                or move in ('guard','dodge') and not cfg.get('combat_background')):
+            return _refuse(attempt,'disabled')
+    return True
 
 
 def wheel_delta(move,cfg):
-    # The horizontal F2 strip moves only a few pixels per wheel notch.
-    return WHEEL[move]*(10 if cfg.get('training_strip') else 1)
+    # At 1440p one notch moves the goal list just 12–13 reference pixels.
+    # Keep overlapping rows. Only the horizontal gear strip needs ten notches.
+    notches=4 if cfg.get('goal_list') else 10 if cfg.get('training_strip') else 1
+    return WHEEL[move]*notches
 
 def post_wheel(h,move,x,y,safe,cfg):
     sx,sy=w.ClientToScreen(h,(x,y))
@@ -690,16 +1037,21 @@ def post_turn(h,move,seen,shape,cfg,safe,*,owner=None):
     # moves can collapse into the same endpoint on every scan. As for held
     # attacks, only notify the background client, never activate its window.
     scoped=owner is not None and (cfg.get('hotel') or cfg.get('daily_nav'))
+    # On a confirmed missed search, separate the samples far enough for
+    # a 10 FPS client. Keep the same displacement and recheck cancellation
+    # every 35 ms, including while waiting for the second point to register.
+    retry=(scoped and cfg.get('hotel') and cfg.get('hotel_route') and
+           cfg.get('hotel_search') and cfg.get('hotel_search_retry'))
     if scoped and not _attack_app_state(h,owner,True):return False
     try:
         if scoped and not safe():return False
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|cx)
-        if scoped:time.sleep(.035)
-        if not safe():return False
-        w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+dx))
-        if scoped:
-            time.sleep(.035)
-            if not safe():return False
+        for offset in (0,dx):
+            w.PostMessage(h,wc.WM_MOUSEMOVE,0,(cy<<16)|(cx+offset))
+            if scoped:
+                for _ in range(3 if retry else 1):
+                    time.sleep(.035)
+                    if not safe():return False
+            elif not offset and not safe():return False
         return True
     finally:
         if scoped:_attack_app_state(h,owner,False)
@@ -713,7 +1065,7 @@ def post_reframe(h,owner,press,release,pos,safe,attempt,*,mouse_guard=False):
         started=time.perf_counter_ns()
         w.PostMessage(h,*press)
         try:
-            if attempt is not None:attempt.pressed=True
+            _mark_pressed(attempt)
             for _ in range(8):
                 time.sleep(.02)
                 if not safe():return False
@@ -790,7 +1142,7 @@ def story_click(h,x,y,cfg,safe,*,background,target_exists=None):
             if background:w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             else:send('click',False)
             try:
-                if attempt is not None:attempt.pressed=True
+                _mark_pressed(attempt)
                 time.sleep(.026)
             finally:
                 if not background:send('click',True)
@@ -808,9 +1160,9 @@ def story_click(h,x,y,cfg,safe,*,background,target_exists=None):
 
 
 def perform(h, move, seen, cfg, allowed, shape):
-    if not rotation_allowed(move,cfg):return False
     if move.partition(':')[0] in COMBO_EDGES:
         return _combo_edge(h,move,seen,cfg,allowed,shape,background=False)
+    if not rotation_allowed(move,cfg):return _refuse(cfg.get('attempt'),'disabled')
     if move not in SCANS and move not in WHEEL and move not in ('click','hold','guard','attack','turn_left','turn_right'):
         return False
     if move=='todo' and not cfg.get('daily_nav'):return False
@@ -818,8 +1170,14 @@ def perform(h, move, seen, cfg, allowed, shape):
     if (move in WHEEL or move in SETTINGS_KEYS) and not cfg.get('prepare_combat'):return False
     height,width=physical_shape(shape)
     attempt=cfg.get('attempt')
+    combat=_combat_pulse(move,cfg)
+    rotation=_rotation_pulse(move,cfg)
+    binding=(SCANS[move],VIRTUAL[move]) if combat and move in SCANS else None
+    recipient=None
     def safe():
-        return (allowed() and mode_matches(h,False,attempt) and not down(0x77)
+        if combat:
+            return _combat_ready(h,recipient,False,attempt,move,cfg,allowed,width,height,rotation=rotation)
+        return (allowed() and mode_matches(h,False,attempt) and not down(hotkey_vk())
                 and w.GetClientRect(h)==(0,0,width,height)
                 and not any(down(k) for k in (17,18,91,92)))
     blocked=(2,VIRTUAL['dodge']) if move in ('guard','dodge') else (1,2,VIRTUAL['F'],VIRTUAL['Space'])
@@ -833,8 +1191,11 @@ def perform(h, move, seen, cfg, allowed, shape):
         blocked+=(16,49,50,51,52,69,81)
     if move in DURATION or move in ('turn_left','turn_right','attack'):
         blocked+=tuple(VIRTUAL[k] for k in ('walk','left','back','right'))+(16,)
-    if not safe() or not is_game(h) or any(down(k) for k in blocked):
-        return False
+    if combat and move in VIRTUAL:blocked+=(VIRTUAL[move],)
+    if not safe():return False
+    if not is_game(h):return _refuse(attempt,'invalid_target')
+    if any(down(k) for k in blocked):return _refuse(attempt,'manual_input')
+    if combat:recipient=win32process.GetWindowThreadProcessId(h)
     if move in ('turn_left','turn_right'):
         can_turn = (cfg.get('daily_nav') or cfg.get('quest') and cfg.get('navigate')
                     or cfg.get('hotel') and cfg.get('hotel_start'))
@@ -876,6 +1237,7 @@ def perform(h, move, seen, cfg, allowed, shape):
     hotel_click=(move in ('click','hotel_card') and cfg.get('hotel') and cfg.get('hotel_route')
                  and not cfg.get('prepare_combat') and seen.label.startswith('希尔伯特旅馆 · '))
     with ExitStack() as protection:
+        active=None
         if move=="click" or move in WHEEL:
             x,y=client_point(shape,seen.point)
             if not (0<=x<width and 0<=y<height):return False
@@ -918,25 +1280,47 @@ def perform(h, move, seen, cfg, allowed, shape):
         if move in ("hold","guard","attack") and w.WindowFromPoint(w.GetCursorPos())!=h:
             if move=='guard' and seen.action==move and background_combat(cfg):
                 return background_input(h,move,seen,cfg,safe,shape,covered_guard=True)
-            return False
+            return _refuse(attempt,'covered')
         if move in ('hold','guard','attack'):
-            protection.enter_context(mouse_gesture(h,cfg.get('mouse_guard'),foreground=True))
-            if cfg.get('mouse_guard') and (w.WindowFromPoint(w.GetCursorPos())!=h or any(down(k) for k in blocked)):return False
+            active=protection.enter_context(mouse_gesture(h,cfg.get('mouse_guard'),foreground=True))
+            if cfg.get('mouse_guard') and (w.WindowFromPoint(w.GetCursorPos())!=h or any(down(k) for k in blocked)):
+                return _refuse(attempt,'mouse_guard')
         if not safe():
             return False
+        if combat:
+            def ready():
+                if not safe():return False
+                if binding and binding!=(SCANS[move],VIRTUAL[move]):
+                    return _refuse(attempt,'binding_changed')
+                if move in ('guard','attack') and w.WindowFromPoint(w.GetCursorPos())!=h:
+                    return _refuse(attempt,'covered')
+                if any(down(k) for k in blocked) or (move not in ('guard','dodge')
+                        and (_combat_busy() or w.GetCursorInfo()[0]==1)):
+                    return _refuse(attempt,'manual_input')
+                return True
+            if not ready() or not _check_before_press(
+                    attempt,h,ready,protection,active,foreground=True):return False
         # Snapshot the same key for both edges, even across a binding change.
         key_args={'vk':card_key(seen.point)} if move=='hotel_card' else {}
+        if binding:key_args={'binding':binding}
+        elif move in DURATION:key_args={'binding':(SCANS[move],VIRTUAL[move])}
+        if combat and not _on_time(attempt):return False
         send(move,False,**key_args)
         try:
-            if attempt is not None:attempt.pressed=True
+            _mark_pressed(attempt)
             if move in ('hold','attack'):protection.close()
             until=time.monotonic()+duration(move,cfg,.040 if hotel_click else .058)
+            if combat and isinstance(attempt,InputAttempt):attempt.sample_once()
             while time.monotonic()<until:
                 if not safe():
                     return False
+                if binding and move in DURATION and _combat_busy(except_vk=binding[1]):
+                    return _refuse(attempt,'manual_input')
                 time.sleep(.012)
         finally:
-            send(move,True,**key_args)
+            if combat:_finish_pulse(lambda:send(move,True,**key_args))
+            else:send(move,True,**key_args)
+        if combat and not safe():return False
     if cfg.get('stay_click'):time.sleep(stay_delay(cfg))
     return True
 
@@ -960,7 +1344,7 @@ def protected_click(h,x,y,pos,safe,target_exists,idle,attempt,*,foreground=False
                                       protection,active,foreground=foreground):return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
-                if attempt is not None:attempt.pressed=True
+                _mark_pressed(attempt)
                 time.sleep(STAY_PRESS if stay else .040)
             finally:
                 if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
@@ -1064,7 +1448,7 @@ def cursor_message(h,x,y,pos,safe,target_exists,refresh,card_retry=False,attempt
             if not _check_before_press(attempt,h,lambda:safe() and idle_at(goal)):return False
             w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
             try:
-                if attempt is not None:attempt.pressed=True
+                _mark_pressed(attempt)
                 time.sleep(STAY_PRESS if stay_wait else COFFEE_PRESS if coffee_retry else settle)
             finally:
                 if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
@@ -1104,7 +1488,7 @@ def cursor_click(h,x,y,pos,safe,target_exists,attempt=None):
         if not safe():return False
         w.PostMessage(h,wc.WM_LBUTTONDOWN,wc.MK_LBUTTON,pos)
         try:
-            if attempt is not None:attempt.pressed=True
+            _mark_pressed(attempt)
             time.sleep(.020)
         finally:
             if target_exists():w.PostMessage(h,wc.WM_LBUTTONUP,0,pos)
@@ -1118,12 +1502,16 @@ def cursor_click(h,x,y,pos,safe,target_exists,attempt=None):
 
 def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False):
     """Button messages target only the game. Cursor positioning is explicit opt-in."""
-    if not rotation_allowed(move,cfg):return False
+    attempt=cfg.get('attempt')
     if covered_guard and (move!='guard' or seen.action!=move or not background_combat(cfg)):
-        return False
+        return _refuse(attempt,'covered')
     if move.partition(':')[0] in COMBO_EDGES:
         if covered_guard:return False
         return _combo_edge(h,move,seen,cfg,allowed,shape,background=True)
+    if not rotation_allowed(move,cfg):return _refuse(attempt,'disabled')
+    combat=_combat_pulse(move,cfg)
+    rotation=_rotation_pulse(move,cfg)
+    if rotation and not background_combat(cfg):return _refuse(attempt,'disabled')
     daily=cfg.get('daily_nav') and cfg.get('prepare_combat')
     setup=cfg.get('prepare_combat') and background_combat(cfg)
     hotel=cfg.get('hotel') and not setup
@@ -1141,20 +1529,26 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 if not cfg.get('hotel_route'):return False
             elif move not in ('walk','near','F','turn_left','turn_right','menu'):return False
     if move=='attack' and not (cfg.get('verified_battle') and
-                              (hotel or cfg.get('quest') and cfg.get('quest_fight'))):return False
+                              (hotel or cfg.get('quest') and cfg.get('quest_fight'))):
+        return _refuse(attempt,'battle_unverified')
     if move in ('guard','dodge'):
-        if not cfg.get(move) or not cfg.get('combat_background'):return False
-        if not cfg.get('verified_battle') and not background_combat(cfg):return False
-    if not cfg.get('background') or not is_game(h) or not allowed():
-        return False
+        if not cfg.get(move) or not cfg.get('combat_background'):return _refuse(attempt,'disabled')
+        if not cfg.get('verified_battle') and not background_combat(cfg):
+            return _refuse(attempt,'battle_unverified')
+    if not cfg.get('background'):return _refuse(attempt,'disabled')
+    if not is_game(h):return _refuse(attempt,'invalid_target')
+    if not allowed():return _refuse(attempt,'not_allowed')
     owner=win32process.GetWindowThreadProcessId(h)
-    attempt=cfg.get('attempt')
     if attempt is not None and hotel:attempt.move_ms=0.
     def target_exists():
         return same_target(h,owner)
     def safe():
+        if combat:
+            if covered_guard and any(down(k) for k in (2,9,17,18,27,91,92,VIRTUAL['dodge'])):
+                return _refuse(attempt,'manual_input')
+            return _combat_ready(h,owner,not covered_guard,attempt,move,cfg,allowed,width,height,rotation=rotation)
         return (allowed() and target_exists() and not w.IsIconic(h)
-                and mode_matches(h,not covered_guard,attempt) and not down(wc.VK_F8)
+                and mode_matches(h,not covered_guard,attempt) and not down(hotkey_vk())
                 and w.GetClientRect(h)==(0,0,width,height))
     height,width=physical_shape(shape)
     if not safe():
@@ -1260,6 +1654,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
             and cfg.get('weekly_reframe') and seen.label=='每日任务'):
         return post_reframe(h,owner,press,release,((height//2)<<16)|(width//2),safe,attempt,mouse_guard=cfg.get('mouse_guard'))
     with ExitStack() as protection:
+        active=None
         if move in ('click','guard','attack','hold'):
             active=protection.enter_context(mouse_gesture(h,cfg.get('mouse_guard'),foreground=covered_guard))
             if not safe():return False
@@ -1271,11 +1666,19 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                     time.sleep(.065 if cfg.get('card_retry') else .035)
                 if not safe():return False
                 if not _check_before_press(attempt,h,safe,protection,active):return False
+        if combat and not _check_before_press(
+                attempt,h,safe,protection,active,foreground=covered_guard):return False
+        if combat and move in VIRTUAL and VIRTUAL[move]!=vk:return _refuse(attempt,'binding_changed')
         side_release=None
         started=time.perf_counter_ns() if hotel and move in ('left','right','back','walk') else None
-        w.PostMessage(h,*press)
+        if combat and not _on_time(attempt):return False
+        notify=(move in ('guard','attack') and not covered_guard and _automatic_mouse(cfg))
+        if notify:
+            if not _post_automatic_mouse(h,owner,press,attempt,safe):return False
+        else:
+            w.PostMessage(h,*press)
         try:
-            if attempt is not None:attempt.pressed=True
+            _mark_pressed(attempt)
             if move in ('attack','hold'):protection.close()
             delay=duration(move,cfg,.085)
             if hotel and move in ('left','right') and seen.label=='希尔伯特旅馆 · 住宿激励 · 侧移对准宝箱':
@@ -1327,6 +1730,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                     if seen.point[1]>=410 and error>=230 and seen.label.endswith('门'):
                         delay=min(.41,error/1230)
             until=time.monotonic()+delay
+            if combat and isinstance(attempt,InputAttempt):attempt.sample_once()
             while time.monotonic()<until:
                 if not safe():
                     return False
@@ -1335,12 +1739,17 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                     side_release=None
                 time.sleep(.012)
         finally:
-            if target_exists():
+            if combat:
+                try:_finish_pulse(lambda:_post_up(h,owner,release))
+                finally:
+                    if notify:_finish_pulse(lambda:_end_mouse_notification(h,owner))
+            elif target_exists():
                 try:
                     if side_release:w.PostMessage(h,*side_release)
                 finally:
                     w.PostMessage(h,*release)
             else:started=None
+        if combat and not safe():return False
         _complete_move(attempt,started)
     if cfg.get('stay_click'):time.sleep(stay_delay(cfg))
     return True

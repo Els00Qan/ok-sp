@@ -12,10 +12,15 @@ from pathlib import Path
 
 
 class Journal:
-    def __init__(self,limit=300):
+    def __init__(self,limit=300,live_path=None):
         self._lock=threading.Lock()
         self._items=deque(maxlen=limit)
         self._seq=0
+        self._live_path=Path(live_path) if live_path else None
+
+    def set_live_path(self,path):
+        with self._lock:
+            self._live_path=Path(path) if path else None
 
     def clear(self):
         with self._lock:
@@ -28,7 +33,16 @@ class Journal:
             record={'seq':self._seq,'time':round(time.time(),3),'kind':str(kind)}
             record.update(fields)
             self._items.append(record)
-            return dict(record)
+            live_path=self._live_path
+        if live_path is not None:
+            try:
+                live_path.parent.mkdir(parents=True,exist_ok=True)
+                line=json.dumps(redact_record(record),ensure_ascii=False,separators=(',',':'))+'\n'
+                with live_path.open('a',encoding='utf-8') as fp:
+                    fp.write(line)
+            except Exception:
+                pass
+        return dict(record)
 
     def snapshot(self):
         with self._lock:

@@ -101,6 +101,28 @@ class HotelBackgroundControls(unittest.TestCase):
         self.assertEqual(self.events().count(wc.WM_MOUSEMOVE),2)
         self.assertEqual(self.attempt.move_ms,0)
 
+    def test_only_a_verified_search_retry_spans_slow_game_ticks(self):
+        for search,retry,ms in ((True,False,70),(False,True,70),(True,True,210)):
+            with self.subTest(search=search,retry=retry):
+                times=[]
+                def observe(h,kind,*args):
+                    if kind==wc.WM_MOUSEMOVE:times.append(self.clock.ns)
+                self.win.PostMessage.side_effect=observe
+                before=self.clock.ns
+                self.assertTrue(self.issue('turn_right','尝试转动视角寻找门标',(1860,400),
+                                           hotel_search=search,hotel_search_retry=retry))
+                self.assertEqual(self.clock.ns-before,ms*1_000_000)
+                self.assertEqual(times,[before,before+ms*500_000])
+                self.assertEqual(self.events(),[wc.WM_ACTIVATEAPP,wc.WM_MOUSEMOVE,
+                                                wc.WM_MOUSEMOVE,wc.WM_ACTIVATEAPP])
+
+    def test_cancel_mid_retry_never_posts_the_second_point(self):
+        self.assertFalse(self.issue('turn_right','尝试转动视角寻找门标',(1860,400),
+                                    hotel_search=True,hotel_search_retry=True,
+                                    allowed=lambda:self.clock.monotonic()<.06))
+        self.assertEqual(self.events(),[wc.WM_ACTIVATEAPP,wc.WM_MOUSEMOVE,wc.WM_ACTIVATEAPP])
+        self.assertEqual(self.win.PostMessage.call_args.args[2],0)
+
     def test_lost_focus_only_releases_the_key_already_down(self):
         def allowed():
             if self.clock.monotonic()>.025:self.win.GetForegroundWindow.return_value=10

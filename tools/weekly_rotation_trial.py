@@ -14,12 +14,13 @@ from actions import BasicAttack, InputAttempt, background_input, down, perform
 from combat import Guard, combat_frame_limit, hud_scores
 from daily import Ledger, Route, dv
 from entry import owner
-from key_bindings import apply_bindings, read_bindings
+from key_bindings import load_trial_bindings
+from key_catalog import hotkey_vk
 from rotation_driver import Charge, Director
 from replay import Journal
 from team_workshop import preset
 from rotation_trial import (Rotation, TeamRotation, DetectiveRotation, CinderellaRotation, CINDERELLA,
-                            TEAM, DETECTIVE, LONGWIND,
+                            TEAM, detective_lineup,
                             active_slot, detective_resources, exhausted_slot, lit_skill, read_team)
 from screen import is_game,locate,read_only,w
 from vision import Seen
@@ -179,7 +180,7 @@ def _fight(r,team,charge):
             roster=read_team(img)
             if cinderella and roster and sorted(roster)!=sorted(CINDERELLA):
                 raise RuntimeError(f'周本队伍不符 {roster}，停止试轴')
-            if not cinderella and roster and roster not in (TEAM,DETECTIVE,LONGWIND):
+            if not cinderella and roster and roster!=TEAM and not detective_lineup(roster):
                 note(f'战斗队伍不符 {roster}，仅普攻和防御')
                 rotation.fallback=True
                 team_checked=True
@@ -193,7 +194,7 @@ def _fight(r,team,charge):
                     if cinderella:
                         rotation=CinderellaRotation(expected)
                         note(f'已复核灰姑娘队 {expected}，首轮扫射，后续馨西亚接回')
-                    elif expected in (DETECTIVE,LONGWIND):
+                    elif detective_lineup(expected):
                         rotation=DetectiveRotation(expected)
                         note(f'已复核侦探队伍 {expected}，按子弹和势能推进')
                     else:note('已复核战斗队伍，库拉蒂 → 馨西亚 → 汀思黎 → 厄什栗')
@@ -430,11 +431,11 @@ def compare_completed(r, modes=(False,True), *, calibrate=False):
 
 
 def main(pid,mode):
+    load_trial_bindings(ROOT)
     h=locate()
-    if not h or owner(h)[1]!=pid or not is_game(h) or read_only(h) or down(0x77):
+    if not h or owner(h)[1]!=pid or not is_game(h) or read_only(h) or down(hotkey_vk()):
         raise RuntimeError('游戏进程、权限或停止键检查未通过')
     OUT.mkdir(exist_ok=True,parents=True)
-    apply_bindings(read_bindings(ROOT/'key_bindings.json'))
     # Plan requires one enabled item. We only attach to the verified PID
     # above and never call the daily launcher or reward workflow.
     plan=dv.Plan(group='重案回顾',name=BOSS,launch=True,rewards=False,budget=0,
@@ -443,7 +444,7 @@ def main(pid,mode):
     job=SimpleNamespace(book=Ledger(plan),stop=stop,attack=BasicAttack(),progress=SimpleNamespace(emit=note))
     def cancel():
         while not stop.wait(.04):
-            if down(0x77) or (OUT/'stop').exists():
+            if down(hotkey_vk()) or (OUT/'stop').exists():
                 stop.set()
                 return
     threading.Thread(target=cancel,daemon=True).start()
@@ -501,7 +502,7 @@ def main(pid,mode):
             return
         if mode=='--team-no-reward':
             roster=r.stable(read_team,'未认齐四个角色，取消测试',6)
-            if roster not in (TEAM,DETECTIVE,LONGWIND):raise RuntimeError(f'编队已变化 {roster}，取消测试')
+            if roster!=TEAM and not detective_lineup(roster):raise RuntimeError(f'编队已变化 {roster}，取消测试')
             note(f'确认测试编队 {roster}')
         if mode=='--resume-paused':resume_pause(r)
         elif mode in ('--current-boss','--team-current'):

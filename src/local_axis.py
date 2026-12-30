@@ -52,9 +52,74 @@ class LocalAxis(ObservedRotation):
         self.visit = None
         self.exhausted = set()
         self.tap_next = None
+        self.resume_pending = False
+        self._proposal = self._switch_before = None
+        self._presses = self._clicks = 0
+        self._casts = {}
+        self._interrupted = set()
+        self._signal_at = None
+
+    def position(self, now=None):
+        """Snapshot the next step and the number of actual key-downs."""
+        role, action, duration = self.steps[self.step]
+        stay = duration / 1000
+        due = self.tap_next or self.entered + stay + self.recovery(0, stay)
+        return dict(axis_stage='local', axis_index=self.step, axis_step=action,
+                    axis_actor=self.roster[self.slot-1] if self.slot else None,
+                    axis_target=self.slots[role], axis_presses=self._presses,
+                    axis_unconfirmed=sorted(self.spent.intersection(self._casts)),
+                    axis_proposal=self._proposal,
+                    axis_clicks=self._clicks, axis_resume=self.resume_pending,
+                    axis_left_ms=max(0, round((due-now)*1000)) if now is not None else None)
+
+    def rejected(self):
+        # Rotation.observe provisionally arms a switch, including retry count.
+        # A higher priority frame can still refuse that exact proposal.
+        if self._switch_before is not None:
+            self.target, self.retries, self.retry_at = self._switch_before
+        self._proposal = self._switch_before = self.lit = None
+
+    def interrupt(self, now):
+        self.rejected()
+        super().interrupt(now)
+        self.resume_pending = not self.fallback
+        self._interrupted.update(self.spent.intersection(self._casts))
+
+    def confirm(self, now, owner, key, start, *, resource=False):
+        # A late receipt for an older visit cannot validate a newer press.
+        marker = (owner, key)
+        if self._casts.get(marker) == start and now > start:
+            self._casts.pop(marker, None)
+            self._interrupted.discard(marker)
+
+    def observe(self, now, slot, e_visible, q_visible):
+        self._proposal = self._switch_before = None
+        if not slot:
+            self.resume_pending = True
+            self._interrupted.update(self.spent.intersection(self._casts))
+        if self._signal_at is None or not 0 < now - self._signal_at <= .35:
+            self.lit = None
+            self.dim.clear()
+        self._signal_at = now
+        previous = self.slot
+        before = self.target, self.retries, self.retry_at
+        move = super().observe(now, slot, e_visible, q_visible)
+        # Normally E can cool down off-field. A handoff during an interrupted
+        # cast is not a receipt, even when the next portrait has a dark icon.
+        if previous != self.slot and (previous, 'E') in self._interrupted:
+            self.spent.add((previous, 'E'))
+        self._interrupted.intersection_update(self.spent)
+        if self.fallback:
+            self.resume_pending = False
+        if move and move != 'idle':
+            self._proposal = move
+            if move.isdigit():
+                self._switch_before = before
+        return move
 
     def skip_exhausted(self, now):
         self.exhausted.add(self.target)
+        self._switch_before = None
         self.target = None
         self.interrupt(now)
         self._advance(now)
@@ -77,10 +142,18 @@ class LocalAxis(ObservedRotation):
         return self.slots[role], action, duration_ms
 
     def sent(self, now, key):
+        if not key or key != self._proposal:
+            return
+        self._proposal = self._switch_before = None
+        self._presses += 1
+        if key.isdigit():
+            self.retry_at = now + 1.7
+            return
         role, action, _ = self.steps[self.step]
         if key != action:
             return
         if action == 'tap':
+            self._clicks += 1
             self._advance(now)
             if self.steps[self.step][1] == 'tap':
                 self.tap_next = now + self.steps[self.step][2] / 1000
@@ -88,6 +161,7 @@ class LocalAxis(ObservedRotation):
         self._advance(now)
         if action in ('E', 'Q'):
             self.spent.add((self.slots[role], action))
+            self._casts[self.slots[role], action] = now
 
     def decide(self, now, slot, e_visible, q_visible):
         visit = (slot, self.entered)
@@ -100,6 +174,7 @@ class LocalAxis(ObservedRotation):
             self.lit = None
             self.reason = '切换目标角色'
             return str(target)
+        self.resume_pending = False
         stay = duration_ms / 1000
         deadline = stay + self.recovery(0, stay)
         if action == 'tap' and self.tap_next is not None and now >= self.tap_next:

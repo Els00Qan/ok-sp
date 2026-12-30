@@ -40,7 +40,23 @@ class NativeLauncherTests(unittest.TestCase):
                 os.environ['OKSP_NATIVE_PARENT']=marker
                 app.close_startup_launcher()
             windows.EnumWindows.assert_not_called()
+            for title in ('ok-sp 启动器','发条雀 · SilverPinion','SilverPinion Launcher','发条雀启动器'):
+                with self.subTest(title=title):
+                    windows.PostMessage.reset_mock()
+                    windows.GetWindowText.return_value=title
+                    os.environ['OKSP_NATIVE_PARENT']='42'
+                    app.close_startup_launcher()
+                    app.close_startup_launcher()
+                    windows.PostMessage.assert_called_once_with(7,app.win32con.WM_CLOSE,0,0)
+
+            windows.PostMessage.reset_mock()
+            for title,owner in (('Other',0),('SilverPinion',12)):
+                windows.GetWindowText.return_value=title
+                windows.GetWindow.return_value=owner
+                os.environ['OKSP_NATIVE_PARENT']='42'
+                app.close_startup_launcher()
+            windows.GetWindow.return_value=0
+            windows.EnumWindows.side_effect=lambda f,arg:(f(7,arg),f(8,arg))
             os.environ['OKSP_NATIVE_PARENT']='42'
             app.close_startup_launcher()
-            app.close_startup_launcher()
-            windows.PostMessage.assert_called_once_with(7,app.win32con.WM_CLOSE,0,0)
+            windows.PostMessage.assert_not_called()

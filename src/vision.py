@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 import re
 import unicodedata
+import weakref
 import game_text
+from key_catalog import KEY_NAMES
 from project_paths import ASSETS
 import cv2
 from viewport import game_frame
@@ -15,10 +17,7 @@ cv2.setNumThreads(2)
 def interaction_label():
     """Use the live binding, including after switching profiles or resetting keys."""
     from actions import VIRTUAL
-    vk=VIRTUAL['F']
-    if 48<=vk<=57 or 65<=vk<=90:return chr(vk)
-    if 112<=vk<=123:return f'F{vk-111}'
-    return {16:'Shift',32:'Space'}.get(vk,'')
+    return KEY_NAMES.get(VIRTUAL['F'],'')
 
 
 def keycap_text(s):
@@ -26,7 +25,11 @@ def keycap_text(s):
     text=unicodedata.normalize('NFKC',s).strip().upper()
     if (text[:1],text[-1:]) in (('[',']'),('【','】'),('(',')')):
         text=text[1:-1].strip()
-    return {'空格':'SPACE','空格键':'SPACE','左SHIFT':'SHIFT'}.get(text,text)
+    return {'空格':'SPACE','空格键':'SPACE','左SHIFT':'SHIFT','左CTRL':'CTRL','左ALT':'ALT',
+            'CONTROL':'CTRL','RETURN':'ENTER','回车':'ENTER','退格':'BACKSPACE',
+            'DEL':'DELETE','INS':'INSERT','PGUP':'PAGEUP','PGDN':'PAGEDOWN',
+            'PAGE UP':'PAGEUP','PAGE DOWN':'PAGEDOWN','CAPS LOCK':'CAPSLOCK',
+            '↑':'UP','↓':'DOWN','←':'LEFT','→':'RIGHT'}.get(text,text)
 
 
 def interaction_badge(img,reader,rows=()):
@@ -258,6 +261,26 @@ class Vision:
     def __init__(self):
         from ocr_runtime import acquire
         self.ocr = acquire()
+
+    def remember_uid_frame(self,img,hud):
+        """Keep only the aligned UID strip until the next grab or task-frame expiry."""
+        self._uid_frame=None
+        if (not isinstance(img,np.ndarray) or img.shape!=(720,1280,3) or img.dtype!=np.uint8
+                or not isinstance(hud,np.ndarray) or hud.ndim!=3 or hud.shape[2]!=3
+                or hud.dtype!=np.uint8):return
+        height,width=hud.shape[:2]
+        if height<=720 or abs(width-height*16/9)>1:return
+        from account_vision import UIDFrame,uid_box
+        left,top,right,bottom=uid_box(width,height,12)
+        region=hud[top:bottom,left:right].copy()
+        owner=weakref.ref(self)
+
+        def expired(task):
+            reader=owner()
+            current=reader._uid_frame if reader is not None else None
+            if current is not None and current.task is task:reader._uid_frame=None
+
+        self._uid_frame=UIDFrame(owner,weakref.ref(img,expired),region,width,height)
 
     def read_digits(self,roi):
         """Read an already localized number. The detector often skips one digit."""

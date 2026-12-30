@@ -13,12 +13,17 @@ class SessionVerification(TestCase):
 
     def test_mark_is_in_memory_and_clears_when_process_restarts(self):
         from simple_combat import verified_this_run, remember_verified, forget_verified
-        self.assertFalse(verified_this_run())
-        remember_verified()
-        self.assertTrue(verified_this_run())
-        # A fresh assistant process starts with this module global reset.
+        game=(23,541,200.)
+        self.assertFalse(verified_this_run(game))
+        remember_verified(game)
+        self.assertTrue(verified_this_run(game))
+        self.assertFalse(verified_this_run(None))
+        for other in ((24,541,200.),(23,542,200.),(23,541,201.)):
+            self.assertFalse(verified_this_run(other))
+            forget_verified(other)
+            self.assertTrue(verified_this_run(game))
         forget_verified()
-        self.assertFalse(verified_this_run())
+        self.assertFalse(verified_this_run(game))
 
     def test_daily_setup_skips_the_menu_walk_in_the_same_run(self):
         from daily import Route
@@ -34,14 +39,15 @@ class SessionVerification(TestCase):
         from simple_combat import remember_verified
         from vision import Seen
         from worker import Worker
-        remember_verified()
+        game=(1,22,90.)
+        remember_verified(game)
         w=Worker()
         w.configure(dict(DEFAULTS,auto_combat=True,background=True),False,prepare=True)
         events=[]
         w.event.connect(events.append)
         counter=iter(range(12))
         with (patch('worker.Capture') as cam,patch('worker.Vision') as vis,patch('worker.w') as win,
-              patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+              patch('worker.is_game',return_value=game),patch('worker.locate',return_value=1),
               patch('worker.read_only',return_value=False),patch('worker.Setup') as setup,
               patch('worker.Guard.observe',return_value=None),
               patch.object(w,'check_combat') as check,
@@ -59,8 +65,16 @@ class SessionVerification(TestCase):
         self.assertTrue(any('跳过重复检测' in text for text in events))
 
     def test_mid_room_takeover_only_warns_and_does_not_cache_setup(self):
+        self.mid_room_warning(cached=False)
+
+    def test_repeated_classic_hud_clears_prior_check_without_interrupting_combat(self):
+        self.mid_room_warning(cached=True)
+
+    def mid_room_warning(self,cached):
         from actions import DEFAULTS
-        from simple_combat import verified_this_run
+        from simple_combat import verified_this_run,remember_verified
+        game=(1,22,90.)
+        if cached:remember_verified(game)
         from vision import Seen
         from worker import Worker
         from team_workshop import automatic_rotation
@@ -72,7 +86,7 @@ class SessionVerification(TestCase):
         self.assertFalse(w.cfg['assume_combat'])
         self.assertNotIn('team_rotation',w.cfg)
         with (patch('worker.Capture') as cam,patch('worker.Vision'),patch('worker.w') as win,
-              patch('worker.is_game',return_value=True),patch('worker.locate',return_value=1),
+              patch('worker.is_game',return_value=game),patch('worker.locate',return_value=1),
               patch('worker.read_only',return_value=False),patch('worker.CLOCK') as clock,
               patch('worker.Guard.observe',return_value=('战斗中',(),'')),
               patch('combat.simple_hud_state',return_value=False),
@@ -88,7 +102,8 @@ class SessionVerification(TestCase):
             cam.return_value.grab.return_value=np.zeros((720,1280,3),np.uint8)
             w.loop()
         self.assertTrue(w.live)
-        self.assertFalse(verified_this_run())
+        self.assertFalse(verified_this_run(game))
+        self.assertIsNone(w.checked)
         self.assertEqual(len(warnings),1)
         self.assertIn('简化模式',warnings[0])
         self.assertTrue(attack.called)

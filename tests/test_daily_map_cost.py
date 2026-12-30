@@ -63,6 +63,7 @@ class MapFeeFragments(TestCase):
         with patch.object(dv,'scene',return_value='map'),patch.object(dv,'has',return_value=True):
             self.assertIsNone(dv.travel(reader,None,dv.Plan(budget=210),evidence))
         self.assertIn('60 点',evidence['wait'])
+        self.assertTrue(evidence['fee_mismatch'])
         self.assertIn('金额 6@1123,614 0@1133,615',evidence['cost_ocr'])
 
     def test_currency_or_signed_values_cannot_stand_in_for_an_energy_icon(self):
@@ -73,9 +74,59 @@ class MapFeeFragments(TestCase):
             self.assertEqual(reader.words.call_count,1)
 
 
+class SegmentedMapFee(TestCase):
+    """Read digits separately only when a matching icon isolates them."""
+
+    def icon(self):
+        import numpy as np
+        import cv2
+        img=np.full((720,1280,3),35,np.uint8)
+        icon=cv2.resize(dv.T['energy'],(17,17),interpolation=cv2.INTER_AREA)
+        patch=img[606:623,1101:1118]
+        patch[:]=icon[:,:,None]
+        patch[:,:,0]=cv2.add(icon,40)
+        patch[:,0]=35
+        return img
+
+    def test_requires_both_shape_and_colour_and_a_clear_boundary(self):
+        image=self.icon()
+        self.assertEqual(dv._map_energy_icon(image),(1109,614))
+        image[:,:,0]=image[:,:,1]
+        self.assertIsNone(dv._map_energy_icon(image))
+        image=self.icon()
+        image[613:616,1118]=245
+        self.assertIsNone(dv._map_energy_icon(image))
+
+    def test_icon_never_joins_the_amount_and_both_reads_must_agree(self):
+        for second,expected in [('30',30),('60',None),('430',None),('3',None),
+                                ('',None),('×30',None),('￥30',None),('+30',None)]:
+            with self.subTest(second=second):
+                reader=Mock()
+                reader.words.side_effect=[[('消耗精力：',1060,614)],[('30',1129,614)],
+                                          [(second,1129,614)] if second else []]
+                evidence={}
+                self.assertEqual(dv.map_cost(reader,self.icon(),evidence),expected)
+                self.assertTrue(evidence['fee_split'])
+                calls=reader.words.call_args_list
+                self.assertLess(calls[0].args[3],1109)
+                self.assertTrue(all(c.args[1]>=1118 for c in calls[1:]))
+                self.assertEqual(bool(evidence.get('conflict')),bool(second and not expected))
+
+    def test_price_cannot_pass_with_wrong_label_or_geometry(self):
+        for label,x,y in [('购买',1129,614),('消耗精力：',1159,614),('消耗体力',1129,623),
+                          ('消耗精力：430',1129,614),('消耗精力：',1129,614)]:
+            reader=Mock()
+            reader.words.side_effect=[[(label,1060,614)],[('60',x,y)],[('60',x,y)]]
+            expected=60 if (label,x,y)==('消耗精力：',1129,614) else None
+            self.assertEqual(dv.map_cost(reader,self.icon()),expected)
+
+
 class MapRecovery(TestCase):
     def test_fee_rechecks_are_bounded_and_conflicts_stop_without_a_retry(self):
-        for conflict in (False,True):
+        for split,conflict,mismatch,code in (
+                (False,False,False,'line_incomplete'),(False,True,False,'line_conflict'),
+                (True,True,False,'split_conflict'),(True,True,True,'split_wrong_amount'),
+                (True,False,False,'split_incomplete')):
             r=Route.__new__(Route)
             r.plan=dv.Plan(budget=30)
             r.book=Ledger(r.plan)
@@ -86,7 +137,8 @@ class MapRecovery(TestCase):
             r.reader,r.note,r.todo,r.click,r.wait=Mock(),Mock(),Mock(),Mock(),Mock()
             steps=iter([((),120),(481,372)])
             def travel(reader,img,plan,evidence):
-                evidence.update(cost_ocr=['omitted'],wait='费用不明确',conflict=conflict)
+                evidence.update(cost_ocr=['omitted'],wait='费用不明确',conflict=conflict,
+                                fee_split=split,fee_mismatch=mismatch)
             def stable(read,reason,*args,**kw):
                 result=next(steps,None)
                 if result:return result
@@ -96,7 +148,10 @@ class MapRecovery(TestCase):
             with patch('daily.dv.travel',side_effect=travel) as inspect,patch('daily.locate',return_value=1), \
                     patch('daily.owner',return_value=r.identity),patch('daily.read_only',return_value=False), \
                     patch('daily.game_identity',return_value=r.run_identity):
-                with self.assertRaisesRegex(ReviewRequired,'手动核对地图费用') as blocked:r.select()
+                with patch('daily.trace_ui') as trace:
+                    with self.assertRaisesRegex(ReviewRequired,'手动核对地图费用') as blocked:r.select()
+                    trace.assert_any_call('daily','map_fee',code)
+                    self.assertNotIn('omitted',str(trace.call_args_list))
                 self.assertTrue(blocked.exception.final)
             self.assertEqual(inspect.call_count,1 if conflict else 4)
             self.assertEqual(r.wait.call_count,0 if conflict else (3+5+8)*5)

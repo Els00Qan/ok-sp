@@ -62,6 +62,31 @@ class Bag(TestCase):
         self.assertIsNone(verify(self.img))
         route.click.assert_not_called()
 
+    def test_missing_material_title_waits_for_the_same_grid_twice_without_input(self):
+        route=Mock(reader=self.reader)
+        points=((76,135),)
+        frames=[self.img.copy() for _ in range(5)]
+        route.frame.side_effect=frames
+        with (patch.object(bag,'tab',side_effect=[None,bag.MATERIALS,None,bag.MATERIALS,bag.MATERIALS]),
+              patch.object(bag,'slots',return_value=points)):
+            self.assertIs(bag._material_frame(route,points),frames[-1])
+        self.assertEqual(route.wait.call_count,4)
+        route.send.assert_not_called()
+
+    def test_inventory_tab_or_grid_change_stops_and_repeated_blanks_are_bounded(self):
+        for labels,grid,count in [(['消耗品'],(),1),([None,'贵重物'],(),2),
+                                  ([None,bag.MATERIALS],((80,135),),2),([None]*6,(),6)]:
+            with self.subTest(labels=labels):
+                route=Mock(reader=self.reader)
+                route.frame.return_value=self.img
+                route.stable.return_value=((76,135),)
+                with (patch.object(bag,'tab',side_effect=labels),
+                      patch.object(bag,'slots',return_value=grid)):
+                    with self.assertRaisesRegex(RuntimeError,'背包页面已变化'):
+                        bag.scan_inventory(route,[ITEM])
+                self.assertEqual(route.frame.call_count,count)
+                route.send.assert_not_called()
+
     def test_uid_mismatch_never_opens_menu(self):
         route=Mock()
         def stable(read,reason):

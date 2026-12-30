@@ -176,8 +176,12 @@ class AttackSwitchTests(unittest.TestCase):
               mock.patch('daily.perform') as front,mock.patch('daily.background_input') as defense):
             with self.assertRaisesRegex(RuntimeError,'end of clip'):
                 Route.battle(route)
-        self.assertEqual(len(releases),3)
-        self.assertTrue(all(b-a>=8. for a,b in zip(releases,releases[1:])))
+        # Three bounded recoveries, then an immediate release as the battle
+        # exits by exception. A second release below must be a no-op.
+        self.assertEqual(len(releases),4)
+        self.assertTrue(all(b-a>=8. for a,b in zip(releases[:2],releases[1:3])))
+        self.assertEqual(releases[-1],self.now[0])
+        self.assertIsNone(route.attack.posted)
         self.assertEqual(len(self.messages(actions.wc.WM_LBUTTONDOWN)),1+actions.BACKGROUND_REFRESH_LIMIT+3)
         self.assertEqual(len(self.messages(actions.wc.WM_MBUTTONDOWN)),1)
         self.assertEqual(sum('已重新投递后台普攻' in c.args[0] for c in route.note.call_args_list),3)

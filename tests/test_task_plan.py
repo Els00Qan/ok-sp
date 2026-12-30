@@ -314,6 +314,7 @@ class Dispatch(unittest.TestCase):
     def test_daily_budget_opt_in_and_explicit_override(self):
         from daily import Ledger
         p,q=self.p,self.q
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         p.daily_budget.setValue(210)
         p.daily_rewards.setChecked(True)
@@ -408,6 +409,7 @@ class Dispatch(unittest.TestCase):
 
     def test_manager_never_raises_a_saved_cap_to_the_weekly_minimum(self):
         p,q=self.p,self.q
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         p.manager_daily_budget.setChecked(True)
         p.daily_budget.setValue(30)
@@ -444,6 +446,120 @@ class Dispatch(unittest.TestCase):
         q.command(command('-t 1 -e --budget=0'.split()))
         self.assertIn('预算授权',q.command_result)
         self.daily.assert_called_once()
+
+    def test_running_only_preserves_an_interrupted_queue_when_no_client_is_available(self):
+        import entry
+        q=self.q
+        self.p.running_game_only.setChecked(True)
+        q.j.begin('daily')
+        q.j.dispatch()
+        before=q.j.path.read_bytes()
+        with patch('game_start.screen.locate',return_value=0),patch('game_start.screen.game_pids',return_value=set()),\
+             patch.object(q,'show_plan') as show:
+            q.resume()
+        show.assert_called_once_with(entry.RUNNING_REQUIRED)
+        self.assertEqual(q.j.path.read_bytes(),before)
+        self.assertFalse(q.running)
+        self.daily.assert_not_called()
+
+    def test_running_only_stops_manager_and_scheduled_queue_before_ledger(self):
+        import entry
+        q,p=self.q,self.p
+        p.managed_task=True
+        p.running_game_only.setChecked(True)
+        p.daily_launch.setChecked(True)
+        args=command('-t 1 -e --headless --budget 180'.split())
+        with patch('game_start.screen.locate',return_value=0),patch('game_start.screen.game_pids',return_value=set()),\
+             patch('entry.resolve_launcher',side_effect=AssertionError('unexpected launcher lookup')):
+            q.command(args)
+            self.assertEqual(q.command_result,entry.RUNNING_REQUIRED)
+            self.assertFalse(q.start(spend=True))
+            self.assertFalse(q.j.path.exists() or q.j.pending or q.j.active or q.running)
+            self.daily.assert_not_called()
+            self.coffee.assert_not_called()
+        with patch('game_start.screen.locate',return_value=100):
+            q.command(args)
+        self.daily.assert_called_once()
+        self.assertTrue(self.daily.call_args.args[0].running_game_only)
+        p.entry_done('模拟完成')
+
+    def test_paid_manager_cold_start_fails_before_writing_and_can_retry(self):
+        import entry
+        q,p=self.q,self.p
+        p.managed_task=True
+        p.daily_by_balance.setChecked(False)
+        p.daily_spend.setChecked(True)
+        p.manager_daily_budget.setChecked(True)
+        p.daily_budget.setValue(180)
+        args=command('-t 1 -e --headless'.split())
+        tmp=Path(self.enterContext(TemporaryDirectory()))
+        local,other=tmp/entry.LAUNCHER,tmp/entry.GLOBAL_LAUNCHER
+        other.touch()
+        self.enterContext(patch('entry.binding',return_value=None))
+        self.enterContext(patch('entry.locate',return_value=0))
+        pids=self.enterContext(patch('entry.game_pids',return_value=set()))
+        discovery=self.enterContext(patch('entry.discover',return_value=''))
+        for launch,path,reason in ((False,'','请先打开游戏'),(True,'','未找到唯一'),
+                                   (True,str(local),'已保存的启动器无效'),(True,str(other),'区服与启动器不符')):
+            with self.subTest(launch=launch,path=path):
+                p.daily_launch.setChecked(launch)
+                p.launcher_path=path
+                for _ in range(2):
+                    q.command(args)
+                    self.assertIn(reason,q.command_result)
+                    self.assertFalse(q.j.path.exists() or q.j.pending or q.j.active or q.running)
+                    self.daily.assert_not_called()
+        self.assertEqual(discovery.call_count,2)
+        local.touch()
+        p.launcher_path=str(local)
+        self.assertFalse(entry.cold_start_problem(True,p.launcher_path,q.server))
+        # A client that appeared during shortcut discovery must get to Entry.
+        p.launcher_path=''
+        pids.side_effect=[set(),{77}]
+        q.command(args)
+        self.daily.assert_called_once()
+        self.assertEqual(self.daily.call_args.args[0].budget,180)
+        p.entry_done('任务中断')
+        q.j=Journal(q.j.path.parent)
+        original=q.j.path.read_bytes()
+        q.command(args)
+        self.assertIn('预算授权',q.command_result)
+        self.assertEqual(q.j.path.read_bytes(),original)
+        self.daily.assert_called_once()
+
+    def test_legacy_authorization_without_charges_still_needs_review(self):
+        q,p=self.q,self.p
+        p.managed_task=True
+        args=command('-t 1 -e --headless --budget 180'.split())
+        q.j.begin('daily')
+        q.j.dispatch()
+        q.j.accounts.open('daily',{'energy':180,'leisure':0,'item':0})
+        q.j=Journal(q.j.path.parent)
+        original=q.j.path.read_bytes()
+        with patch('entry.cold_start_problem') as check:
+            q.command(args)
+            self.assertIn('已核实消耗为 0',q.command_result)
+            self.assertIn('核对后跳过当前项',q.command_result)
+            self.assertEqual(q.j.path.read_bytes(),original)
+            check.assert_not_called()
+        q.show_plan()
+        self.assertIn('本轮已核实',q.receipts.text())
+        self.assertTrue(q.clear_button.isEnabled())
+        q.clear_button.click()
+        q.j=Journal(q.j.path.parent)
+        q.show_plan()
+        self.assertIn('上轮已核实（无待执行项）',q.receipts.text())
+        self.assertFalse(q.j.pending or q.j.active or q.recovery_hint())
+        self.assertEqual(q.j.accounts.rows['daily']['caps']['energy'],180)
+        cleared=q.j.path.read_bytes()
+        with patch('entry.cold_start_problem',return_value='请先打开游戏') as check:
+            self.assertFalse(q.command_problem(command('-t 1 --check-config'.split())))
+            check.assert_not_called()
+            q.command(args)
+            check.assert_called_once()
+        self.assertEqual(q.command_result,'请先打开游戏')
+        self.assertEqual(q.j.path.read_bytes(),cleared)
+        self.daily.assert_not_called()
 
     def test_manager_daily_preflight_never_leaves_an_unstartable_dispatch(self):
         p,q=self.p,self.q
@@ -787,6 +903,7 @@ class Dispatch(unittest.TestCase):
         from daily import Ledger
         from daily_vision import Bill
         q,p=self.q,self.p
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         p.daily_group.setCurrentIndex(p.daily_group.findText('重案回顾'))
         q.goals.add_goal('告别与焚毁',target=3,remaining=3)
@@ -812,6 +929,7 @@ class Dispatch(unittest.TestCase):
 
     def test_goal_confirmation_and_deduction(self):
         q,p=self.q,self.p
+        p.daily_by_balance.setChecked(False)
         p.daily_spend.setChecked(True)
         q.goals.enabled=True
         q.goals.add_goal('行装整顿','狼王的狩猎',target=100,actual=60,drop=10,remaining=2)

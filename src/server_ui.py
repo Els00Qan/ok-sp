@@ -1,8 +1,8 @@
 """Per-session profile editor. Reuse session switching to reload the entire task workspace."""
-from PySide6.QtCore import QTime
+from PySide6.QtCore import Qt, QTime
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QMessageBox, QTimeEdit
 from qfluentwidgets import ComboBox, LineEdit
-from panel_kit import Button, caption, colors, label, layout
+from panel_kit import Button, caption, label, layout, scroll
 from server_profile import ServerProfile
 from screen import binding
 import i18n
@@ -26,18 +26,24 @@ def summary(profile):
 class ServerDialog(QDialog):
     def __init__(self,parent,profile):
         super().__init__(parent)
-        i18n.bind_attr(self,'setWindowTitle','OK-SP · 区服设置')
+        i18n.bind_attr(self,'setWindowTitle','发条雀 · 区服设置')
         self.setObjectName('serverSettings')
-        self.setStyleSheet('#serverSettings {background:'+colors()['canvas']+'}')
-        self.setFixedWidth(490)
-        body=layout(self,margins=(22,20,22,18),gap=13)
-        body.addWidget(label('游戏区服与刷新时间',19,True))
+        room=self.screen().availableGeometry()
+        self.setFixedWidth(min(558,room.width()-24))
+        self.setMinimumHeight(min(305,room.height()-64))
+        self.resize(self.width(),min(626,room.height()-64))
+        frame=layout(self,margins=(22,20,20,18),gap=13)
+        frame.addWidget(label('游戏区服与刷新时间',19,True))
+        area=scroll()
+        frame.addWidget(area,1)
+        body=layout(area.widget(),margins=(0,0,10,2),gap=13)
+        body.setAlignment(Qt.AlignTop)
         body.addWidget(caption('每个子会话单独保存。区服名用于区分本地记录，游戏内仍需手动选服。助手语言不改变游戏语言。英文游戏界面仅支持部分场景。'))
 
         def row(title,widget):
             line=QHBoxLayout()
-            line.addWidget(label(title,14),1)
-            widget.setFixedWidth(254)
+            line.addWidget(label(title,14,wrap=True),1)
+            widget.setFixedWidth(min(254, self.width() // 2))
             line.addWidget(widget)
             body.addLayout(line)
             return widget
@@ -67,12 +73,12 @@ class ServerDialog(QDialog):
         body.addWidget(caption('切换区服或绑定 UID 后会加载独立的队列、方案和培养记录。原数据保留，切回可恢复。'))
         self.error=label('',13,True,ink='danger',wrap=True)
         self.error.hide()
-        body.addWidget(self.error)
+        frame.addWidget(self.error)
         buttons=QHBoxLayout()
         buttons.addStretch()
         buttons.addWidget(Button('flat','取消',slot=self.reject))
         buttons.addWidget(Button('go','保存并重载助手',slot=self.save))
-        body.addLayout(buttons)
+        frame.addLayout(buttons)
 
     def save(self):
         stamp=self.reset.time()

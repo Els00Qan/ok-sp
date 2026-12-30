@@ -140,15 +140,14 @@ class GameMuteBehavior(unittest.TestCase):
         self.assertEqual(backend.set_calls,[('free',True)])
         already.muted=False
         gm.tick(100,True)
-        self.assertFalse(already.muted)
-        self.assertEqual([call for call in backend.set_calls if call[0]=='already'],[])
+        self.assertTrue(already.muted)
         gm.tick(0,True)
-        self.assertFalse(already.muted)
+        self.assertTrue(already.muted)
         self.assertFalse(free.muted)
-        self.assertEqual([call for call in backend.set_calls if call[0]=='already'],[])
+        self.assertEqual([call for call in backend.set_calls if call[0]=='already'],[('already',True)])
         self.assert_released(backend)
 
-    def test_user_unmute_is_not_overridden(self):
+    def test_background_mute_is_reapplied_on_drift_until_switch_is_off(self):
         backend=FakeBackend()
         a=backend.add(100,'a')
         b=backend.add(100,'b')
@@ -157,12 +156,56 @@ class GameMuteBehavior(unittest.TestCase):
         a.muted=False
         gm.tick(100,True)
         gm.tick(100,True)
-        self.assertFalse(a.muted)
+        self.assertTrue(a.muted)
         self.assertTrue(b.muted)
-        self.assertEqual([call for call in backend.set_calls if call[0]=='a'],[('a',True)])
+        self.assertEqual([call for call in backend.set_calls if call[0]=='a'],[('a',True)]*2)
         gm.tick(100,False)
         self.assertFalse(a.muted or b.muted)
-        self.assertEqual([call for call in backend.set_calls if call[0]=='a'],[('a',True)])
+        self.assertEqual([call for call in backend.set_calls if call[0]=='a'],[('a',True)]*2+[('a',False)])
+        self.assert_released(backend)
+
+    def test_recheck_recovers_new_stream_but_focus_and_target_never_wait(self):
+        backend=FakeBackend()
+        first=backend.add(100,'speaker')
+        next_game=backend.add(200,'other')
+        gm=game_mute.GameMute(backend)
+        with patch('game_mute.time.monotonic',return_value=10) as clock:
+            gm.update(100,True)
+            second=backend.add(100,'headset')
+            self.assertTrue(first.muted)
+            first.muted=False
+            clock.return_value=11.99
+            gm.update(100,True)
+            self.assertFalse(first.muted or second.muted)
+            clock.return_value=12.
+            gm.update(100,True)
+            self.assertTrue(first.muted and second.muted)
+            gm.update(200,True)
+            self.assertFalse(first.muted or second.muted)
+            self.assertTrue(next_game.muted)
+            gm.update(200,False)
+            self.assertFalse(next_game.muted)
+        gm.close()
+        self.assert_released(backend)
+
+    def test_no_render_device_backs_off_but_never_delays_restore(self):
+        backend=FakeBackend()
+        first=backend.add(100,'speaker')
+        gm=game_mute.GameMute(backend)
+        with patch('game_mute.time.monotonic',return_value=1.) as clock:
+            gm.update(100,True)
+            with patch.object(backend,'sessions',side_effect=game_mute._NoOutput) as get:
+                clock.return_value=4.
+                gm.update(100,True)
+                clock.return_value=63.
+                gm.update(100,True)
+                get.assert_called_once_with(100)
+                gm.update(100,False)
+                self.assertFalse(first.muted)
+            gm.update(100,True)
+            self.assertTrue(first.muted)
+        gm.close()
+        self.assertFalse(first.muted)
         self.assert_released(backend)
 
     def test_pid_change_restores_previous_target(self):

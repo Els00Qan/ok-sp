@@ -1,4 +1,5 @@
 """Training goals with offline item associations and user-reviewed stock."""
+from key_catalog import hotkey_name
 from dataclasses import dataclass, replace
 from datetime import date
 from server_profile import DEFAULT as DEFAULT_SERVER
@@ -15,10 +16,18 @@ from config_store import atomic_write_text
 from training_batch import TrainingBatch, TrainingProgress, WEEKLY
 from silver_match import BY_ITEM, ITEMS, ROLES, TARGETS
 from daily_vision import GROUPS, ALL_NAMES, target_label, training_unit
-from panel_kit import Button, caption, label, layout, rule, scroll, surface, toggle
+from panel_kit import Button, caption, label, layout, rule, scroll, split_row, surface, toggle
+from queue_ledger import BY_BALANCE
 
 
 FILE='training_goals.json'
+REVIEW_REASONS={
+    'stock':'上次历练的掉落与库存未核实',
+    'game':'上次历练后的材料缺口未核实',
+    'stage':'上次领奖的副本未核实',
+    'bill':'上次历练账单未核实',
+    'save':'上次历练账单未能保存',
+}
 # Weekly attempts are shared between both bosses.
 WEEKLY_LIMIT=3
 MIN_UNIT=min(training_unit(group) for group in GROUPS)
@@ -99,6 +108,7 @@ class TrainingGoals(QObject):
 
     @account_uid.setter
     def account_uid(self,uid):
+        if self._account_uid!=(uid or ''):self.game_report=''
         self._account_uid=uid or ''
         self.candidate=None
         if self._page is not None:
@@ -116,6 +126,8 @@ class TrainingGoals(QObject):
 
     def load(self):
         self.auto_scan=False
+        self.game_goals=False
+        self.game_report=''
         self.quota_week=self.server.week_start()
         self.drop_report=''
         self.role=''
@@ -128,6 +140,7 @@ class TrainingGoals(QObject):
         self.last_spent=0
         self.pending=0
         self.review_name=''
+        self.review_kind=''
         self._active=None
         self._budget=0
         path=self.path
@@ -138,6 +151,7 @@ class TrainingGoals(QObject):
             return
         if not isinstance(data,dict):return
         self.auto_scan=data.get('auto_scan') is True
+        self.game_goals=data.get('game_goals') is True
         if isinstance(data.get('drop_report'),str):self.drop_report=data['drop_report']
         try:self.quota_week=date.fromisoformat(data.get('quota_week','')).isoformat()
         except (TypeError,ValueError):pass
@@ -151,6 +165,8 @@ class TrainingGoals(QObject):
             self.pending=pending
             self.needs_recheck=True
         if data.get('review_name') in ALL_NAMES:self.review_name=data['review_name']
+        kind=data.get('review_kind')
+        if self.needs_recheck and isinstance(kind,str) and kind in REVIEW_REASONS:self.review_kind=kind
         if isinstance(data.get('breakdown'),str):self.breakdown=data['breakdown']
         rows=data.get('goals',[])
         if isinstance(rows,list):
@@ -177,11 +193,12 @@ class TrainingGoals(QObject):
         # If the process exits between dispatch and settlement the next run
         # must wait for a manual check, even with no confirmed payment yet.
         data={'enabled':self.enabled,'role':self.role,'needs_recheck':self.needs_recheck or self._active is not None,
-              'auto_scan':self.auto_scan,'quota_week':self.quota_week,'drop_report':self.drop_report,
+              'auto_scan':self.auto_scan,'game_goals':self.game_goals,'quota_week':self.quota_week,'drop_report':self.drop_report,
               'last_spent':self.last_spent,'pending':self.pending,'review_name':self.review_name,'breakdown':self.breakdown,
               'goals':[{'group':g.group,'name':g.name,'target':g.target,'actual':g.actual,
                         'drop':g.drop,'remaining':g.remaining,'enabled':g.enabled,'item':g.item}
                        for g in self.goals]}
+        if self.needs_recheck and self.review_kind:data['review_kind']=self.review_kind
         try:
             self.folder.mkdir(parents=True,exist_ok=True)
             atomic_write_text(path,json.dumps(data,ensure_ascii=False,indent=2))
@@ -270,6 +287,10 @@ class TrainingGoals(QObject):
 
     def preview(self,budget,fallback=None):
         if self.needs_recheck:return '培养目标 · 上次消耗待核对，跳过历练'
+        if budget==BY_BALANCE:
+            if self.game_goals:return '培养目标 · 运行时读取游戏缺口，优先周本'
+            return '培养目标 · 手动目标' if self.candidates() else '培养目标 · 暂无可刷目标，跳过历练'
+        if self.game_goals:return f'培养目标 · 运行时读取游戏缺口，优先周本 · 共用上限 {budget} 点'
         batch=self._batch(budget,bool(fallback))
         progress=TrainingProgress(batch)
         remaining=budget if fallback else batch.limit
@@ -291,6 +312,21 @@ class TrainingGoals(QObject):
         return ('培养目标 · 预计 '+' → '.join(steps)+f' · 共用上限 {budget} 点'
                 if steps else '培养目标 · 暂无可刷目标，跳过历练')
 
+    def review_details(self):
+        """Only a pending receipt is an unconfirmed cost. Never infer it from the cap."""
+        reason=REVIEW_REASONS.get(self.review_kind,'上次历练的库存或账单未核实' if self.last_spent else REVIEW_REASONS['bill'])
+        amounts=[]
+        if self.pending:
+            reason='上次领奖结果未确认'
+            amounts.append(f'{self.pending} 点体力待核对')
+        if self.last_spent:amounts.append(f'已确认消耗 {self.last_spent} 点')
+        if not amounts:amounts.append('待核对金额未知')
+        return reason,amounts
+
+    def review_notice(self):
+        reason,amounts=self.review_details()
+        return ' · '.join(('历练暂停','上次消耗待核对',reason,*amounts,'请在每日任务核对后点击「已核对库存」'))
+
     def summary(self):
         if self.needs_recheck:
             status=[self.breakdown or self.review_name or '上次历练']
@@ -301,6 +337,7 @@ class TrainingGoals(QObject):
             return ' · '.join(status)
         if not self.enabled:
             return '培养目标未启用 · 保持原每日任务设置'
+        if self.game_goals:return '将读取游戏内培养目标，按剩余次数优先刷周本。'
         active=[g for _,g in self.candidates()]
         bosses=[g for _,g in sorted(self.candidates()) if g.group==WEEKLY]
         if self.quota_week!=self.server.week_start() and bosses:
@@ -320,31 +357,51 @@ class TrainingGoals(QObject):
         return '所有培养目标材料已满足 · 剩余预算按日常固定副本执行'
 
     def apply(self,plan,*,fallback=None):
+        if self._active is not None and self.batch and self.batch.game_goals:
+            raise ValueError('培养目标 · 本轮计划尚未结算，请勿重复启动')
         self._active=None
         self.batch=None
         if not self.enabled and not self.needs_recheck:return replace(plan)
-        batch=self._batch(plan.budget,bool(fallback))
+        budget=plan.total_budget
+        if self.game_goals and not self.needs_recheck and plan.budget:
+            # No manual row is a proxy for a game deficit. The worker will
+            # replace this empty batch only after a complete, fresh scan.
+            batch=TrainingBatch((),budget,account_uid=self.account_uid,game_goals=True)
+            result=replace(plan,training=batch)
+            self._active=-1
+            self.game_report=''
+            self.batch=batch
+            self._budget=budget
+            self.review_name=self.breakdown=''
+            self.review_kind=''
+            self.pending=self.last_spent=0
+            if self.path is not None and not self.save():
+                self._active=self.batch=None
+                raise ValueError('无法保存培养目标待核对记录，未启动历练')
+            return result
+        batch=self._batch(budget,bool(fallback))
         if fallback and not self.needs_recheck:
             group,name=fallback
             if name not in GROUPS.get(group,()):raise ValueError('请重新选择日常固定副本')
             unit=training_unit(group)
-            if (not batch.needs and self.candidates() and plan.budget>=unit
+            if (not batch.needs and self.candidates() and budget>=unit
                     and (group!=WEEKLY or self._weekly_remaining())):
-                return replace(plan,group=group,name=name,budget=plan.budget//unit*unit,training=None)
+                return replace(plan,group=group,name=name,budget=plan.target_budget(budget//unit*unit),training=None)
             if batch.needs:
-                batch=replace(batch,limit=plan.budget,fallback=(group,name,unit))
+                batch=replace(batch,limit=budget,fallback=(group,name,unit))
         if self.needs_recheck or not batch.needs:
             if not (plan.launch or plan.estate or plan.rewards):
-                reason='上次消耗待核对' if self.needs_recheck else '当前缺口、次数和预算下没有可刷副本'
-                raise ValueError('培养目标 · '+reason+'，未启动历练')
-            return replace(plan,budget=0,training=None)
+                if self.needs_recheck:raise ValueError(self.review_notice())
+                raise ValueError('培养目标 · 当前缺口、次数和预算下没有可刷副本，未启动历练')
+            return replace(plan,budget=0,reserve=0,training=None)
         first=batch.needs[0]
         amount=TrainingProgress(batch).allowance(first.name,batch.limit)
-        result=replace(plan,group=first.group,name=first.name,budget=amount,training=batch)
+        result=replace(plan,group=first.group,name=first.name,budget=plan.target_budget(amount),training=batch)
         self._active=first.index
         self.batch=batch
         self._budget=amount
         self.review_name=first.name
+        self.review_kind=''
         self.breakdown=''
         self.last_spent=self.pending=0
         if self.path is not None and not self.save():
@@ -360,6 +417,8 @@ class TrainingGoals(QObject):
         if not spent and not pending and self._active is None:return
         if self.needs_recheck:
             raise RuntimeError('上次消耗尚未核对库存，未重复扣除')
+        if self.batch and self.batch.game_goals:
+            return self._finish_game(spent,pending,progress)
         if self._active is None or not 0<=self._active<len(self.goals):
             raise RuntimeError('没有已应用的培养目标计划，未扣除次数')
         goal=self.goals[self._active]
@@ -394,18 +453,70 @@ class TrainingGoals(QObject):
         self.last_spent=spent
         self.pending=pending
         self.needs_recheck=bool(pending or (spent and review))
+        self.review_kind=('stage' if progress.unknown else 'stock') if review else ''
         self._active=None
         self.batch=None
         failed=not self.save() and self.path is not None
-        if failed:self.needs_recheck=True
+        if failed:
+            self.needs_recheck=True
+            self.review_kind='save'
         if self._page is not None:
             self._rebuild_goals()
             self._refresh()
         if failed:raise OSError('无法保存本次账单，请手动核对')
 
-    def _require_review(self):
+    def _finish_game(self,spent,pending,progress):
+        from training_goal_scan import GoalScanError, check_refresh, describe, game_batch
+        request=self.batch
+        try:
+            if self._active!=-1 or request.account_uid!=self.account_uid:
+                raise ValueError('培养目标 · 账号已变化，未沿用原目标')
+            if progress is None:progress=TrainingProgress(request)
+            if not isinstance(progress,TrainingProgress):
+                raise ValueError('培养目标 · 本轮账单不完整')
+            scan=progress.game_scan
+            batch=game_batch(scan,request.limit,request.account_uid) if scan else request
+            if (progress.batch!=batch or spent+pending>batch.limit or progress.fixed_spent
+                    or progress.on_fixed or progress.unknown<0 or progress.weekly<0
+                    or (not scan and (spent or pending or progress.game_after))):
+                raise ValueError('培养目标 · 游戏缺口或账单与本轮计划不符')
+            total=progress.unknown
+            weekly=0
+            for name,count in progress.claims.items():
+                targets=batch.targets(name)
+                if not targets or type(count) is not int or count<=0:
+                    raise ValueError('培养目标 · 本轮副本或份数未核实')
+                if targets[0].group==WEEKLY:
+                    weekly+=count
+                elif count>max(n.runs() for n in targets):
+                    raise ValueError('培养目标 · 领取超过原始缺口')
+                total+=count*targets[0].unit
+            if (total!=spent or weekly+progress.weekly>batch.weekly
+                    or weekly and not progress.quota_checked):
+                raise ValueError('培养目标 · 已确认消耗或周本次数不符')
+            latest=progress.game_after
+            if latest:
+                try:check_refresh(progress,latest)
+                except GoalScanError as exc:raise ValueError(str(exc)) from exc
+            self.game_report=describe(latest or scan) if latest or scan and not (spent or pending) else ''
+            self.drop_report=''
+            self.breakdown=progress.summary()
+            self.last_spent,self.pending=spent,pending
+            self.needs_recheck=bool(pending or progress.unknown or spent and not latest)
+            self.review_kind='stage' if progress.unknown else 'game' if spent and not latest else ''
+            self._active=self.batch=None
+            if self.path is not None and not self.save():
+                raise OSError('无法保存本次账单，请手动核对')
+        except (ValueError,OSError) as exc:
+            self._require_review('save' if isinstance(exc,OSError) else 'bill')
+            raise
+        self._refresh()
+
+
+    def _require_review(self,kind='bill'):
         self._active=None
         self.needs_recheck=True
+        self.review_kind=kind
         self._refresh()
 
     def confirm_inventory(self):
@@ -417,14 +528,77 @@ class TrainingGoals(QObject):
             self.needs_recheck=True
             self.pending=prior
             if self._page is not None:
-                self.summary_label.setText(i18n.t('无法保存核对结果，请检查文件夹写入权限后再试。'))
+                if self.inline:self.review_error.show()
+                else:self.summary_label.setText(i18n.t('无法保存核对结果，请检查文件夹写入权限后再试。'))
             return
+        self.review_kind=''
         self._refresh()
+
+    @property
+    def source(self):
+        if not self.enabled:return 'fixed'
+        return 'game' if self.game_goals else 'manual'
+
+    def select_mode(self,enabled,*,game=None):
+        """Select the daily target source without altering saved material rows."""
+        if self._active is not None:return False
+        previous=self.enabled,self.game_goals
+        if game is not None:
+            self.game_goals=game
+        elif enabled and not self.enabled and not self.goals and not (self.path and self.path.exists()):
+            self.game_goals=True
+        self.enabled=enabled
+        if previous==(self.enabled,self.game_goals):return True
+        if self.path is not None and not self.save():
+            self.enabled,self.game_goals=previous
+            if self.panel:self.panel.entry_note('无法保存培养目标设置，已保留原选项。')
+            return False
+        self._refresh()
+        return True
 
     def _set_enabled(self,checked):
         self.enabled=bool(checked)
         self.save()
         self._refresh()
+
+    def _set_game_goals(self,checked):
+        if self._active is not None:return
+        self.game_goals=bool(checked)
+        if self.path is not None and not self.save():
+            self.game_goals=not self.game_goals
+            self.game_report='无法保存培养目标设置，已保留原选项。'
+        self._refresh()
+
+    def _read_game(self,*_):
+        if self.account_uid or getattr(self.panel,'child_mode',False):return
+        worker=getattr(self.panel,'worker',None)
+        if (not worker or self._active is not None or worker.live or worker.preparing
+                or worker.probe or getattr(worker,'inventory_scanning',False)):
+            self.game_status.setText(i18n.t('请先暂停任务再读取游戏培养目标。'))
+            return
+        self.game_report=''
+        self.game_caption.hide()
+        self.game_status.setText(i18n.t('正在读取游戏培养目标，请保持游戏窗口可用。'))
+        worker.inventory_version=getattr(worker,'version',0)
+        worker.goal_scanning=True
+        worker.inventory_scanning=True
+        worker.probe='game_goals'
+
+    @Slot(object)
+    def preview_game(self,scan):
+        if self.account_uid or self._active is not None or self._page is None:return
+        from training_goal_scan import GoalScan, describe, game_batch
+        if not isinstance(scan,GoalScan):
+            self.game_status.setText(i18n.t('未完整读取培养目标，请打开历练中的培养目标页重试。'))
+            return
+        try:game_batch(scan,MIN_UNIT*2)
+        except ValueError as exc:
+            self.game_status.setText(i18n.translate_event(str(exc)))
+            return
+        self.game_report=describe(scan)
+        # The preview is display-only. Starting a paid run always rescans.
+        self._refresh()
+
 
     def _set_auto_scan(self,checked):
         self.auto_scan=bool(checked)
@@ -437,7 +611,13 @@ class TrainingGoals(QObject):
         self.add_goal(group,name)
 
     def _confirm_clicked(self,*_):
+        if not self.needs_recheck or self._active is not None:return
+        if self.inline:
+            suite=self.panel.suite
+            if suite.running or suite.busy() or suite.goals is not self:return
         self.confirm_inventory()
+        if self.inline and not self.needs_recheck:
+            self.panel.entry_note('已核对库存，已保留原历练设置')
 
     def _change_goal(self,index,**changes):
         if not 0<=index<len(self.goals):return
@@ -535,7 +715,7 @@ class TrainingGoals(QObject):
             if not items:
                 self._set_stock_status('请先为启用的目标选择图鉴材料。')
                 return
-            self._set_stock_status('正在逐格核对养成材料，按 F8 停止…')
+            self._set_stock_status(f'正在逐格核对养成材料，按 {hotkey_name()} 停止…')
             worker.inventory_items=items
             worker.inventory_version=getattr(worker,'version',0)
             worker.inventory_scanning=True
@@ -599,26 +779,88 @@ class TrainingGoals(QObject):
         self._rebuild_goals()
         self._refresh()
 
-    def _build(self):
-        self._page=scroll()
-        body=layout(self._page.widget(),margins=(22,19,22,24),gap=14)
-        body.setAlignment(Qt.AlignTop)
-        body.addWidget(label('培养目标',22,True))
-        top=surface('inset')
+    def attach_inline(self,holder,review_card):
+        self.review_card=review_card
+        self._build(inline=True)
+        holder.addWidget(self._page)
+
+    def set_editable(self,enabled):
+        self.page.setEnabled(enabled)
+        if self.inline:self.review_card.setEnabled(enabled)
+
+    def _build_review(self):
+        box=layout(self.review_card,margins=(16,11,16,12),gap=5)
+        row=layout(None,True,gap=12)
+        box.addLayout(row)
+        details=layout(None,gap=4)
+        row.addLayout(details,1)
+        self.review_title=label('',14,True,ink='danger',wrap=True,tr=False)
+        self.review_amount=label('',14,True,wrap=True,tr=False)
+        details.addWidget(self.review_title)
+        details.addWidget(self.review_amount)
+        row.addWidget(self.needs_button)
+        box.addWidget(caption('请先在游戏内核对体力余额、材料库存和周本剩余次数。'))
+        self.review_error=label('无法保存核对结果，请检查文件夹写入权限后再试。',13,ink='danger',wrap=True)
+        box.addWidget(self.review_error)
+        self.review_error.hide()
+        self.review_card.hide()
+
+    def refresh_review(self):
+        if not self.inline:return
+        if self.needs_recheck:
+            reason,amounts=self.review_details()
+            self.review_title.setText(i18n.t('历练暂停')+' · '+i18n.t(reason))
+            self.review_amount.setText('  ·  '.join(i18n.translate_event(s) for s in amounts))
+        else:self.review_error.hide()
+        self.needs_button.setEnabled(self.needs_recheck and self._active is None)
+        self.review_card.setVisible(self.needs_recheck)
+
+    def _build(self,*,inline=False):
+        self.inline=inline
+        if inline:
+            self._page=QWidget()
+            body=layout(self._page,gap=10)
+            rule(body)
+            top=QWidget()
+        else:
+            self._page=scroll()
+            body=layout(self._page.widget(),margins=(22,19,22,24),gap=14)
+            body.setAlignment(Qt.AlignTop)
+            body.addWidget(label('培养目标',22,True))
+            top=surface('inset')
         body.addWidget(top)
         box=layout(top,margins=(14,12,14,12),gap=10)
-        row=layout(None,True,gap=10)
-        box.addLayout(row)
-        self.enable=toggle(self.enabled,'启用培养目标')
-        self.enable.checkedChanged.connect(self._set_enabled)
-        row.addWidget(self.enable)
-        texts=layout(None,gap=2)
-        row.addLayout(texts,1)
-        texts.addWidget(label('按培养目标规划历练',14,True))
-        texts.addWidget(caption('开启后，在每日任务勾选「按预算清体力」。每个目标完成后自动换本，直到缺口补齐或预算不足。结算无法辨认件数时按单份保底估算，整轮结束后核对库存。'))
+        if not inline:
+            row=layout(None,True,gap=10)
+            box.addLayout(row)
+            self.enable=toggle(self.enabled,'启用培养目标')
+            self.enable.checkedChanged.connect(self._set_enabled)
+            row.addWidget(self.enable)
+            texts=layout(None,gap=2)
+            row.addLayout(texts,1)
+            texts.addWidget(label('按培养目标规划历练',14,True))
+            texts.addWidget(caption('在「每日任务」勾选「按预算清体力」。所有目标共用本次上限，不购买或补充体力。'))
+            rule(box)
+        source,read=split_row(box)
+        self.game_toggle=toggle(self.game_goals,'跟随游戏内培养目标')
+        self.game_toggle.checkedChanged.connect(self._set_game_goals)
+        source.addWidget(self.game_toggle)
+        source.addWidget(label('跟随游戏内培养目标',14,True,wrap=True),1)
+        self.read_game=Button('secondary','读取游戏目标',None,self._read_game,32)
+        read.addStretch()
+        read.addWidget(self.read_game)
+        self.game_help=caption('优先刷有剩余次数的周本，跳过采集和大世界击败。缺口补齐后结束，不补刷固定副本。')
+        box.addWidget(self.game_help)
+        self.game_caption=label('上次读取的材料缺口',13,True)
+        box.addWidget(self.game_caption)
+        self.game_status=label('',13,wrap=True,tr=False)
+        box.addWidget(self.game_status)
+        original=box
+        self.manual=QWidget()
+        original.addWidget(self.manual)
+        box=layout(self.manual,margins=(0,0,0,0),gap=10)
         rule(box)
-        role_row=layout(None,True,gap=8)
-        box.addLayout(role_row)
+        role_row,role_actions=split_row(box,8)
         self.role_combo=ComboBox()
         self.role_combo.setMinimumWidth(236)
         role_entries=[('全部目标 · 按列表顺序','')]+[(r['name']+' · '+r['alias'],rid) for rid,r in ROLES.items()]
@@ -629,8 +871,8 @@ class TrainingGoals(QObject):
         self.role_combo.currentIndexChanged.connect(self._choose_role)
         role_row.addWidget(self.role_combo)
         self.add_role=Button('secondary','补齐角色目标',None,self._add_role,32)
-        role_row.addWidget(self.add_role)
-        role_row.addStretch()
+        role_actions.addWidget(self.add_role)
+        role_actions.addStretch()
         self.role_status=label('',13,wrap=True,tr=False)
         box.addWidget(self.role_status)
         auto=layout(None,True,gap=8)
@@ -639,17 +881,16 @@ class TrainingGoals(QObject):
         self.scan_toggle.checkedChanged.connect(self._set_auto_scan)
         auto.addWidget(self.scan_toggle)
         auto.addWidget(label('历练前后自动扫描 · 从大世界打开背包，逐格核对养成材料，不使用物品。未读到的材料跳过，掉落不一致时暂停复核。',13,wrap=True),1)
-        stock=layout(None,True,gap=8)
-        box.addLayout(stock)
+        stock,stock_result=split_row(box,8)
         self.read_one=Button('secondary','读取所选材料',None,self._scan,32)
         self.read_all=Button('secondary','扫描目标库存',None,lambda *_:self._scan(batch=True),32)
         stock.addWidget(self.read_one)
         stock.addWidget(self.read_all)
         self.stock_status=label(i18n.t(self._stock_raw),13,wrap=True,tr=False)
-        stock.addWidget(self.stock_status,1)
+        stock_result.addWidget(self.stock_status,1)
         self.use_count=Button('secondary','确认填入',None,self._use_count,32)
         self.use_count.setEnabled(False)
-        stock.addWidget(self.use_count)
+        stock_result.addWidget(self.use_count)
         weekly=layout(None,True,gap=8)
         box.addLayout(weekly)
         self.read_weekly=Button('secondary','读取周本次数',None,self._scan_weekly,32)
@@ -660,18 +901,21 @@ class TrainingGoals(QObject):
         box.addWidget(self.hint_label)
         self.drop_status=label('',13,wrap=True,tr=False)
         box.addWidget(self.drop_status)
+        box=original
         status=layout(None,True,gap=10)
         box.addLayout(status)
         self.summary_label=label('',13,True,wrap=True,tr=False)
         status.addWidget(self.summary_label,1)
         self.needs_button=Button('secondary','已核对库存',None,self._confirm_clicked,32)
-        status.addWidget(self.needs_button)
-        head=layout(None,True,gap=10)
-        body.addLayout(head)
+        if inline:self._build_review()
+        else:status.addWidget(self.needs_button)
+        self.manual_head=QWidget()
+        body.addWidget(self.manual_head)
+        head,buttons=split_row(layout(self.manual_head))
         head.addWidget(label('副本目标与库存',15,True))
         head.addStretch()
         self.add_button=Button('secondary','添加副本目标',None,self._add_clicked,32)
-        head.addWidget(self.add_button)
+        buttons.addWidget(self.add_button)
         self.goals_box=surface('inset')
         body.addWidget(self.goals_box)
         self.goals_layout=layout(self.goals_box,margins=(12,10,12,10),gap=8)
@@ -682,6 +926,26 @@ class TrainingGoals(QObject):
 
     def _refresh(self):
         if self._page is None:return
+        blocked=self.game_toggle.blockSignals(True)
+        self.game_toggle.setChecked(self.game_goals)
+        self.game_toggle.blockSignals(blocked)
+        self.game_toggle.setEnabled(self._active is None)
+        for widget in (self.game_help,self.game_status,self.read_game):
+            widget.setVisible(self.game_goals)
+        self.manual.setVisible(not self.game_goals)
+        self.manual_head.setVisible(not self.game_goals)
+        self.goals_box.setVisible(not self.game_goals)
+        self.read_game.setEnabled(not self.account_uid and self._active is None
+                                  and not getattr(self.panel,'child_mode',False))
+        self.game_caption.setVisible(bool(self.game_goals and self.game_report and '\n' in self.game_report))
+        if self.game_report:
+            self.game_status.setText(i18n.translate_event(self.game_report))
+        elif self.game_goals and self.needs_recheck:
+            self.game_status.setText(i18n.t('历练后缺口未核实，账单已保留。请在游戏内核对后再继续。'))
+        elif self.account_uid:
+            self.game_status.setText(i18n.t('绑定或轮换账号仅在核对 UID 后自动读取，不能从当前窗口手动导入。'))
+        else:
+            self.game_status.setText(i18n.t('读取仅供预览，不会开战或消耗体力。运行时会重新核对。'))
         self.drop_status.setText(i18n.translate_event(self.drop_report))
         self.drop_status.setVisible(bool(self.drop_report))
         for widget in (self.read_one,self.read_all,self.read_weekly):
@@ -698,9 +962,12 @@ class TrainingGoals(QObject):
             '。先刷周本，普通本按缺口所需份数从多到少刷，共用每日体力上限。')
             if self.role else i18n.t('选择角色后可按 SilverWiki 图鉴补齐潜质、手法和周本目标，新增目标默认数量为 0。'))
         self.summary_label.setText(i18n.translate_event(self.summary()))
+        self.summary_label.setVisible(not self.inline or not (self.game_goals or self.needs_recheck))
         if self.panel is not None and hasattr(self.panel,'suite') and hasattr(self.panel,'training_preview'):
             self.panel.training_preview()
-        self.needs_button.setEnabled(bool(self.needs_recheck))
+        if not self.inline:
+            self.needs_button.setVisible(not self.game_goals or self.needs_recheck)
+            self.needs_button.setEnabled(bool(self.needs_recheck))
 
     def _clear_goals(self):
         while self.goals_layout.count():
@@ -724,10 +991,9 @@ class TrainingGoals(QObject):
     def _goal_widget(self,index,goal):
         widget=QWidget()
         box=layout(widget,gap=8)
-        top=layout(None,True,gap=8)
-        box.addLayout(top)
+        top,actions=split_row(box,8)
         combo=ComboBox()
-        combo.setMinimumWidth(300)
+        combo.setMinimumWidth(226)
         selected=0
         option_entries=[]
         for i,(title,group,name) in enumerate(OPTIONS):
@@ -740,14 +1006,13 @@ class TrainingGoals(QObject):
         top.addWidget(combo,1)
         enabled=toggle(goal.enabled,'启用此目标')
         enabled.checkedChanged.connect(lambda checked,i=index:self._change_goal(i,enabled=bool(checked)))
-        top.addWidget(label('启用',13))
-        top.addWidget(enabled)
+        actions.addWidget(label('启用',13))
+        actions.addWidget(enabled)
         remove=Button('small','移除',None,lambda *_,i=index:self.remove_goal(i),30)
         remove.setMinimumWidth(64)
-        top.addWidget(remove)
+        actions.addWidget(remove)
         if goal.name in TARGETS:
-            row=layout(None,True,gap=8)
-            box.addLayout(row)
+            row,help_row=split_row(box,8)
             row.addWidget(caption('图鉴材料'))
             items=ComboBox()
             items.setMinimumWidth(235)
@@ -758,9 +1023,8 @@ class TrainingGoals(QObject):
             i18n.bind_combo(items,item_entries)
             items.currentIndexChanged.connect(lambda _,i=index,c=items:self._change_goal(i,item=c.currentData() or ''))
             row.addWidget(items)
-            row.addWidget(label('切换材料后请重新填写库存、目标和保底。',12,ink='dim',wrap=True),1)
-        bottom=layout(None,True,gap=10)
-        box.addLayout(bottom)
+            help_row.addWidget(label('切换材料后请重新填写库存、目标和保底。',12,ink='dim',wrap=True),1)
+        amounts,drops=split_row(box)
         for title,field,value,lo,hi in (
                 ('目标库存','target',goal.target,0,99999),
                 ('实际库存','actual',goal.actual,0,99999),
@@ -778,6 +1042,5 @@ class TrainingGoals(QObject):
             spin.setMinimumWidth(104)
             spin.valueChanged.connect(lambda v,i=index,f=field:self._change_value(i,f,v))
             cell.addWidget(spin)
-            bottom.addLayout(cell)
-        bottom.addStretch()
+            (amounts if field in ('actual','target') else drops).addLayout(cell)
         return widget

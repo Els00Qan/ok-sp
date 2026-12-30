@@ -272,9 +272,9 @@ GAME='silverpalaceclient-win64-shipping.exe'
 GAME_TITLE=re.compile(r'(?:Silver\s*Palace|白银之城)(?:\s*Global)?(?:[\s(\[（【:：_–—-].*)?',re.I)
 
 
-def _window_issue(h):
+def _window_issue(h,*,include_minimized=False):
     if not w.IsWindowVisible(h):return '窗口尚未显示'
-    if w.IsIconic(h):return '窗口已最小化，请还原游戏'
+    if not include_minimized and w.IsIconic(h):return '窗口已最小化，请还原游戏'
     if w.GetClassName(h)!='UnrealWindow':return '窗口类不匹配，等待 UnrealWindow'
     if not GAME_TITLE.fullmatch(w.GetWindowText(h).strip()):return '游戏窗口标题不匹配，请反馈窗口标题'
     return ''
@@ -290,9 +290,9 @@ def _session_issue(pid):
     return ''
 
 
-def game_identity(h):
+def game_identity(h,*,include_minimized=False):
     try:
-        if _window_issue(h):return None
+        if _window_issue(h,include_minimized=include_minimized):return None
         pid=win32process.GetWindowThreadProcessId(h)[1]
         process=psutil.Process(pid)
         if process.name().lower()==GAME and not _session_issue(pid):return h,pid,process.create_time()
@@ -368,6 +368,18 @@ def locate():
     w.EnumWindows(lambda h, _: hits.append(h) if is_game(h) else None, None)
     return hits[0] if len(hits) == 1 else 0
 
+
+def audio_target(h=0):
+    """Include minimized games for sound only. Never guess between two clients."""
+    if _binding is not None:
+        identity=game_identity(_binding[0],include_minimized=True)
+        return identity if identity==_binding else None
+    if h:return game_identity(h,include_minimized=True)
+    handles=[]
+    w.EnumWindows(lambda hwnd,_:handles.append(hwnd),None)
+    hits=[target for hwnd in handles if (target:=game_identity(hwnd,include_minimized=True))]
+    return hits[0] if len(hits)==1 else None
+
 def elevated(pid):
     proc=win32api.OpenProcess(0x1000,False,pid)
     try:
@@ -392,6 +404,7 @@ def read_only(h):
 class Capture:
     preferred='WGC'
     window_guard=None
+    fallback_notice_interval=30.
     backends=(('WGC',WindowsGraphicsCaptureMethod),('WGC HDR',WindowsGraphicsCaptureHDRMethod),
               ('窗口 RenderFull',WindowGDI))
     def __init__(self, validator=None, health=None, sticky_fallback=False):
@@ -409,6 +422,7 @@ class Capture:
         self.retry_after=0
         self.waiting_for_frame=False
         self._wgc_os_noted=False
+        self._fallback_noticed_at=-float('inf')
 
     def close(self):
         if self.cam:
@@ -423,6 +437,35 @@ class Capture:
         tries=self.failures.get(name,0)+1
         self.failures[name]=tries
         self.backoff[name]=time.monotonic()+min(60.,2.**(tries-1))
+
+    def defense_probe(self, h):
+        """Bind a short read to the open WGC session. Never select a backend here."""
+        backend, sig = self.cam, self.sig
+        if (backend is None or self.method not in ('WGC','WGC HDR') or not sig
+                or sig[0] != h or self.prev is None or self.validator is not None):
+            return None
+
+        def sample():
+            # The backend serializes probe requests with lifecycle changes.
+            # Only read from the captured instance. Do not modify health,
+            # retry timers or the ordinary stream's last accepted frame.
+            if self.cam is not backend or self.sig != sig:
+                return None
+            frame = backend.get_frame_for_probe(.024)
+            _, width, height, pid = sig
+            if (self.cam is not backend or self.sig != sig or frame is None
+                    or frame.ndim != 3 or frame.shape[2] not in (3, 4)
+                    or frame.shape[:2] != (height, width) or frame.dtype != np.uint8
+                    or w.GetClientRect(h)[2:] != (width, height)
+                    or win32process.GetWindowThreadProcessId(h)[1] != pid or not is_game(h)):
+                return None
+            thumb = frame[::13,::13,:3]
+            if np.max(thumb)<3 or np.array_equal(thumb,self.prev):
+                return None
+            # Never retain a backend-owned buffer across a new capture.
+            return (cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR) if frame.shape[2] == 4
+                    else frame[:,:,:3].copy())
+        return sample
 
     def grab(self, h):
         valid=self.validator or is_game
@@ -459,11 +502,13 @@ class Capture:
                 try:build=sys.getwindowsversion().build
                 except Exception:build='unknown'
                 logging.warning('Windows build %s 不支持 WGC（需要 18362+），直接使用「窗口 RenderFull」',build)
+        wgc_choices=any(name.startswith('WGC') for name,_ in choices)
         for name,ctor in choices:
             if time.monotonic()<self.backoff.get(name,0):
                 continue
             try:
-                if not self.cam:
+                opened=not self.cam
+                if opened:
                     self._open(h,width,height,sig,name,ctor)
                 frame=self.cam.get_frame_for_probe(1.5)
                 if frame is None:
@@ -502,6 +547,8 @@ class Capture:
                 self.resources.frame(thumb=self.prev)
                 self.failures.pop(name,None)
                 self.backoff.pop(name,None)
+                if opened and name=='窗口 RenderFull' and preference!='窗口 RenderFull' and wgc_choices:
+                    self._note_fallback(preference,name)
                 return np.ascontiguousarray(frame[:, :, :3])
             except StaleFrame:
                 raise
@@ -511,6 +558,13 @@ class Capture:
                 self._fail_backend(name)
                 self.close()
         raise CaptureUnavailable("窗口画面不可用，等待游戏恢复")
+
+    def _note_fallback(self,preferred,name):
+        now=time.monotonic()
+        if now-self._fallback_noticed_at<self.fallback_notice_interval:
+            return
+        self._fallback_noticed_at=now
+        logging.warning('首选 %s 未返回有效帧，回退使用「%s」',preferred,name)
 
     def _open(self,h,width,height,sig,name,ctor):
             self.resources.begin(sticky=self.sticky_fallback,backend=name)

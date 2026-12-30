@@ -7,6 +7,9 @@ from vision import Seen
 
 with np.load(ASSETS / 'simple_hud.npz',allow_pickle=False) as src:
     T={k:src[k] for k in src}
+# Only text differs. Both settings pages share the same controls and checks.
+with np.load(ASSETS / 'simple_hud_en.npz',allow_pickle=False) as src:
+    T.update((k,src[k]) for k in src)
 NAMES=('操作模式','辅助化解','进攻辅助','自动释放处决','自动释放大招','自动释放切人')
 EXPANSIONS={'展开'+name:('选择简化模式' if i==0 else '开启'+name) for i,name in enumerate(NAMES)}
 ARROW_X=1221
@@ -14,24 +17,24 @@ VERIFIED='简化模式及五项辅助已确认 · 按 Esc 退出战斗设置'
 LEAVE_MENU='按 Esc 关闭游戏菜单，返回大世界'
 
 
-_verified_this_run=False
+_verified_game=None
 
 
-def verified_this_run():
-    """A successful check covers the rest of this assistant process only."""
-    return _verified_this_run
+def verified_this_run(identity):
+    """Reuse settings only for the same window, process and creation time."""
+    return bool(identity and identity==_verified_game)
 
 
-def remember_verified():
-    """Remember a successful check until the assistant is restarted."""
-    global _verified_this_run
-    _verified_this_run=True
+def remember_verified(identity):
+    global _verified_game
+    _verified_game=identity or None
 
 
-def forget_verified():
-    """Reset the session mark (tests and an explicit in-process reset)."""
-    global _verified_this_run
-    _verified_this_run=False
+def forget_verified(identity=None):
+    """Clear all checks on session switch, or a contradicted check for one game."""
+    global _verified_game
+    if identity is None or _verified_game==identity:
+        _verified_game=None
 
 
 def find(g,name,x,y,dx=5,dy=5,threshold=.76,contrast=.34):
@@ -53,6 +56,14 @@ def menu_gear(g):
     gear=find(g,'gear',1039,217,dx=16,dy=55)
     if not title or not gear or abs(gear-title-15)>6:return 0
     return gear
+
+
+def combat_menu_visible(img):
+    """Veto an animation hold on a menu, including non-combat settings tabs."""
+    # Capture may not include a hardware cursor, especially in the background.
+    # The menu title alone and a generic close button are both ambiguous.
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+    return bool(menu_gear(g) or (find(g,'config',50,43) and find(g,'close',1230,42)))
 
 
 SWITCH_TAB='切换战斗设置'
@@ -84,12 +95,16 @@ def combat_tab(g):
     return int(650+x+14)
 
 
+def _english_title(g):
+    return find(g,'en_combat',100,53,threshold=.82)
+
+
 def page(g):
     if find(g,'config',50,43) and find(g,'close',1230,42):
         x=combat_tab(g)
         if not x:return ''
         selected=find(g,'tab_on',x,43)
-        title=find(g,'combat',91,51)
+        title=find(g,'combat',91,51) or _english_title(g)
         if selected and title:return 'combat'
         if not selected and not title:return 'settings'
         return ''
@@ -109,32 +124,46 @@ class Step:
         return Seen(self.label,self.action,(2*self.x,2*self.y) if self.x else ())
 
 
-def row_y(g,i):
-    # Search by label. The scroll offset can be fractional.
-    return find(g,'label'+str(i),80 if i<3 else 96,365,7,279,.78)
+def row_y(g,i,english=False,*,expected=None):
+    # The English labels start at one left edge but have different lengths.
+    key=('en_label' if english else 'label')+str(i)
+    x=44+T[key].shape[1]//2 if english else (80 if i<3 else 96)
+    # After the first row anchors the scroll offset, search only its siblings'
+    # expected positions. Several auto-assist labels share a prefix.
+    if expected is not None:return find(g,key,x,expected,7,4,.78)
+    return find(g,key,x,365,7,279,.78)
 
 
 def inspect_settings(g,*,verified=False):
-    y=row_y(g,0)
+    english=bool(_english_title(g))
+
+    def value(name,y,*,dy=5,contrast=.34):
+        # Keep one language for the entire page. 'On' and 'Off' can score
+        # up to .78 against each other on a highlighted option.
+        return find(g,'en_'+name if english else name,1087,y,dy=dy,
+                    threshold=.83 if english else .76,contrast=contrast)
+
+    y=row_y(g,0,english)
     if not y:
-        if row_y(g,4) or row_y(g,5):return Step('上滚至操作模式','scroll_up',686,412)
+        if row_y(g,4,english) or row_y(g,5,english):return Step('上滚至操作模式','scroll_up',686,412)
         return None
-    classic=find(g,'classic',1087,y)
-    simple=find(g,'simple',1087,y)
+    classic=value('classic',y)
+    simple=value('simple',y)
     if bool(classic)==bool(simple):return None
-    if classic:
-        if find(g,'open',1221,y):
-            if (find(g,'classic',1087,y+58,dy=7) and find(g,'selected',1220,y+58,dy=7)
-                    and (opt:=find(g,'simple',1087,y+107,dy=8))):
-                return Step('选择简化模式','click',1087,opt)
-            return None
-        if find(g,'shut',1221,y):return Step('展开操作模式','click',1087,y)
-        return None
-    if find(g,'open',1221,y):return Step('收起操作模式','click',1087,y)
+    if find(g,'open',1221,y):
+        if classic or english:
+            first=value('classic',y+58,dy=7)
+            second=value('simple',y+107,dy=8)
+            if not first or not second:return None
+            if bool(find(g,'selected',1220,first,dy=7))!=bool(classic):return None
+            if bool(find(g,'selected',1220,second,dy=7))!=bool(simple):return None
+            if classic:return Step('选择简化模式','click',1087,second)
+        return Step('收起操作模式','click',1087,y)
     if not find(g,'shut',1221,y):return None
+    if classic:return Step('展开操作模式','click',1087,y)
     # Handle an already open dropdown before scrolling. At the top of
     # the list the last row is still below the bottom of the viewport.
-    rows=[row_y(g,i) for i in range(1,6) if y+65*i<=643]
+    rows=[row_y(g,i,english,expected=y+65*i) for i in range(1,6) if y+65*i<=643]
     if any(abs(r-y-65*i)>4 for i,r in enumerate(rows,1)):return None
     # A dropdown can also open above its row, near the bottom of the list.
     opened=[i for i,r in enumerate(rows,1) if find(g,'open',1221,r)]
@@ -142,12 +171,12 @@ def inspect_settings(g,*,verified=False):
         if len(opened)!=1:return None
         idx=opened[0]
         r=rows[idx-1]
-        on,off=find(g,'on',1087,r),find(g,'off',1087,r)
+        on,off=value('on',r),value('off',r)
         if bool(on)==bool(off):return None
         for offset in (58,-107):
-            up=find(g,'on',1087,r+offset,dy=10,threshold=.76,contrast=.24)
+            up=value('on',r+offset,dy=10,contrast=.24)
             if not up:continue
-            down=find(g,'off',1087,up+49,dy=6,contrast=.24)
+            down=value('off',up+49,dy=6,contrast=.24)
             if not down:continue
             selected_on=find(g,'selected',1220,up,dy=7)
             selected_off=find(g,'selected',1220,down,dy=7)
@@ -164,7 +193,7 @@ def inspect_settings(g,*,verified=False):
         if idx>len(rows):continue
         r=rows[idx-1]
         if not find(g,'shut',1221,r):return None
-        on,off=find(g,'on',1087,r),find(g,'off',1087,r)
+        on,off=value('on',r),value('off',r)
         if bool(on)==bool(off):return None
         if not on:return Step('展开'+NAMES[idx],'click',1087,r)
     return Step(VERIFIED,'menu')
@@ -224,7 +253,10 @@ class Setup:
             previous=self.history[-1]
             if state!='combat':return None
             current=inspect_settings(g)
-            if current and current.label==EXPANSIONS[previous.label]:return current
+            if current and current.label==EXPANSIONS[previous.label]:
+                # An open list can move by one wheel notch before the next
+                # frame. Its arrow must still belong to the row we clicked.
+                return current if find(g,'open',ARROW_X,previous.y,dy=3) else None
             if current and current.label==previous.label and abs(current.y-previous.y)<=3:
                 return Step(current.label,'click',ARROW_X,current.y)
             return None

@@ -1908,6 +1908,25 @@ class HotelSetupTests(unittest.TestCase):
         self.assertIn('选择难度 I',self.frame(.6,hotel_difficulty=1).label)
         self.assertIn('未解锁',self.frame(.8,hotel_difficulty=5).label)
 
+    def test_temporary_difficulty_gap_recovers_but_never_assumes_unlock(self):
+        def step(t):return self.frame(t,hotel_difficulty=3)
+        self.assertFalse(step(0.).action)
+        self.assertFalse(step(2.).action)
+        self.assertFalse(self.entry.halted)
+        self.a[640:660,460:520]=220
+        self.assertFalse(step(2.7).action)
+        self.assertEqual(step(2.9).action,'click')
+
+    def test_locked_difficulty_still_blocks_after_rereading(self):
+        for t in (1.,2.,6.9):
+            seen=self.frame(t,hotel_difficulty=5)
+            self.assertIn('未解锁',seen.label)
+            self.assertFalse(seen.action)
+            self.assertFalse(self.entry.halted)
+        seen=self.frame(7.6,hotel_difficulty=5)
+        self.assertTrue(self.entry.halted)
+        self.assertFalse(seen.action)
+
     def test_level_title_recheck_requires_exact_title_and_same_tier(self):
         def words(img,x,y,r,b,confidence,scale):
             if x==20 and scale==2:return [('希尔怕特旅馆',100,32),(TIERS[0],112,53)]
@@ -2070,6 +2089,44 @@ class HotelRewards(unittest.TestCase):
         self.assertEqual(offer(self.cfg,0,240),0)
         self.assertFalse(self.frame('',0).action)
         self.assertTrue(self.hotel.reward_page)
+
+    def test_overflow_cost_and_receipt_are_bound_to_one_stay(self):
+        self.cfg.update(hotel_double=True,hotel_budget=180)
+        self.open()
+        self.words[1136]=[('３６０／２４０＋',1198,40)]
+        self.assertFalse(self.frame('',1).action)
+        pay=self.frame('',1.3)
+        self.assertEqual(pay.point,(1808,1012))
+        chest=self.hotel.chest
+        self.assertEqual(chest.payment(pay),120)
+        self.assertTrue(chest.payment_visible(self.v,self.img,120))
+        # A fresh insufficient or unreadable counter must cancel the press.
+        for t in ('119/240','360/300','1000/240','03/240','-320/240','24 1/240','300/240+60'):
+            self.words[1136]=[(t,1198,40)]
+            self.assertFalse(chest.payment_visible(self.v,self.img,120),t)
+        self.words[1136]=[('360/240',1198,40)]
+        self.hotel.record(pay,1.4)
+        self.assertEqual(chest.spent,120)
+        self.assertFalse(self.frame('',2.5).action)
+        from hotel_chest import offer
+        self.assertEqual(offer(self.cfg,chest.spent,360),60)
+        self.assertEqual(offer(self.cfg,180,360),0)
+        self.assertEqual(offer(dict(self.cfg,hotel_budget=300),0,360),0)
+        for bad in (True,1000,300.0,'300',-1):
+            self.assertEqual(offer(self.cfg,0,bad),0)
+
+    def test_overflow_rejects_mismatched_or_missing_second_read(self):
+        from hotel_chest import price_page
+        def read(img,x,*args):
+            if x==1136 and args[-1]==3:return second
+            return self.words.get(x,[])
+        self.v.words.side_effect=read
+        self.words[1136]=[('270/240',1198,40)]
+        for second in ([],[('70/240',1198,40)],[('271/240',1198,40)],
+                       [('270/240',1198,40)]*2,[('270/240',940,40)]):
+            self.assertIsNone(price_page(self.v,self.img))
+        second=[('270/240+',1198,40)]
+        self.assertEqual(price_page(self.v,self.img),270)
 
     def test_unknown_prices_and_low_balance_never_pay(self):
         self.open()

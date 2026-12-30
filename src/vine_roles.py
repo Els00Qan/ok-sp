@@ -98,3 +98,15 @@ def apply_role_weights(weights,hero):
     for name,delta in policy.boost.items():
         result[name]=result.get(name,0)+delta
     return result
+
+
+def role_deck(hero):
+    """Initial physical deck for offline simulation and paired shop trials."""
+    from vine_rules import DECK, FACE_CARDS, RANKS
+    if type(hero) is not int or hero not in ROLE_POLICIES:
+        raise ValueError(f'角色应为 1 到 6 的整数，收到 {hero!r}')
+    if hero==3:
+        return tuple(card for card in DECK if card not in FACE_CARDS)
+    if hero==6:
+        return tuple(rank+suit for rank in RANKS for suit in 'YG' for _ in range(2))
+    return DECK

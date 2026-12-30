@@ -1,5 +1,5 @@
 diff --git a/index.html b/index.html
-index adb7e96..fab3b45 100644
+index adb7e96..c2fef3e 100644
 --- a/index.html
 +++ b/index.html
 @@ -2,9 +2,9 @@
@@ -10,7 +10,7 @@ index adb7e96..fab3b45 100644
 +    <link rel="icon" type="image/x-icon" href="/src-tauri/icons/icon.ico" />
      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 -    <title>PyAppify</title>
-+    <title>OK-SP</title>
++    <title>发条雀 · SilverPinion</title>
    </head>
 
    <body>
@@ -28,7 +28,7 @@ index 8b75006..b35e8f5 100644
      let temp_path = path.with_file_name(format!(".app.json.{}.{sequence}.tmp", std::process::id()));
 
 diff --git a/src-tauri/src/app_service.rs b/src-tauri/src/app_service.rs
-index ac85797..702336d 100644
+index ac85797..2734450 100644
 --- a/src-tauri/src/app_service.rs
 +++ b/src-tauri/src/app_service.rs
 @@ -71,10 +71,16 @@ fn check_python_env_exists(app_name: &str) -> bool {
@@ -198,7 +198,7 @@ index ac85797..702336d 100644
 +    let _guard = lock.lock().await;
 +    let mut latest = get_app_by_name(&app_name).await?;
 +    if latest.running {
-+        return Err(err!("Stop OK-SP before checking versions"));
++        return Err(err!("Stop SilverPinion before checking versions"));
 +    }
 +    let method = STARTUP_OVERRIDES.lock().await.update_method.clone();
 +    let preview = method
@@ -301,7 +301,32 @@ index ac85797..702336d 100644
              );
 
              set_app_running(app_name, true).await;
-@@ -1694,8 +1830,44 @@ except BaseException as _error:
+@@ -1652,6 +1788,7 @@ if _python_path:
+
+ _main_script = {main_script}
+ _app_name = {app_name}
++_display_name = "SilverPinion" if _app_name.lower() == "ok-sp" else _app_name
+ _show_error_dialog = {show_error_dialog}
+
+ if not _show_error_dialog:
+@@ -1676,14 +1813,14 @@ def _show_failure(message):
+     ctypes.windll.user32.MessageBoxW(
+         None,
+         message,
+-        f"{{_app_name}} - Application Error",
++        f"{{_display_name}} - Application Error",
+         0x00000010 | 0x00010000,
+     )
+
+ try:
+     _result = subprocess.run([sys.executable, _main_script], env=os.environ)
+ except BaseException as _error:
+-    _show_failure(f"Failed to start {{_app_name}}.\n\n{{type(_error).__name__}}: {{_error}}")
++    _show_failure(f"Failed to start {{_display_name}}.\n\n{{type(_error).__name__}}: {{_error}}")
+     sys.exit(1)
+
+ # Do not show a second Windows dialog for a native child failure. In particular,
+@@ -1694,8 +1831,44 @@ except BaseException as _error:
  }
 
  #[tauri::command]
@@ -324,7 +349,7 @@ index ac85797..702336d 100644
 +                return Ok(());
 +            }
 +            return Err(err!(
-+                "OK-SP is busy. Finish the current task before starting another instance."
++                "SilverPinion is busy. Finish the current task before starting another instance."
 +            ));
 +        }
 +        let method = STARTUP_OVERRIDES.lock().await.update_method.clone();
@@ -336,7 +361,7 @@ index ac85797..702336d 100644
 +            target.or(action.as_deref()).unwrap_or("open"),
 +        )?;
 +        if !check_running_on_start(&app_name).await? {
-+            return Err(err!("OK-SP did not start"));
++            return Err(err!("SilverPinion did not start"));
 +        }
 +        emit_success_finish!(app_name);
 +        return Ok(());
@@ -347,7 +372,7 @@ index ac85797..702336d 100644
      *AUTO_START_CHECKED.lock().await = true;
      info!("Attempting to start app: {}", app_name);
      ensure_app_is_ready_to_start(&app_name).await?;
-@@ -1773,7 +1945,7 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
+@@ -1773,7 +1946,7 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
      }
 
      let pyappify_version = app_handle.package_info().version.to_string();
@@ -356,7 +381,7 @@ index ac85797..702336d 100644
          &app_name,
          &profile_to_run_with,
          app_snapshot.current_version.clone(),
-@@ -1781,6 +1953,9 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
+@@ -1781,6 +1954,9 @@ pub async fn start_app(app_handle: AppHandle, app_name: String) -> Result<(), Er
          app_snapshot.update_note.clone(),
          pyappify_version,
      );
@@ -366,7 +391,7 @@ index ac85797..702336d 100644
      execute_python::run_python_script(
          app_name.as_str(),
          profile_to_run_with.main_script.as_str(),
-@@ -1972,6 +2147,9 @@ fn parse_app_preferences(json: &str) -> Result<(String, bool)> {
+@@ -1972,6 +2148,9 @@ fn parse_app_preferences(json: &str) -> Result<(String, bool)> {
  }
 
  pub async fn watch_app_config_changes() {
@@ -376,7 +401,7 @@ index ac85797..702336d 100644
      let mut ticker = interval(Duration::from_millis(500));
      let mut observed_contents: Option<String> = None;
      info!("Starting app.json preference watcher (500ms interval).");
-@@ -2047,6 +2225,14 @@ pub async fn periodically_update_app_running_status(app_handle: AppHandle) {
+@@ -2047,6 +2226,14 @@ pub async fn periodically_update_app_running_status(app_handle: AppHandle) {
          let Some(app_name) = APP.lock().await.as_ref().map(|app| app.name.clone()) else {
              continue;
          };
@@ -435,7 +460,7 @@ index 0843519..af4d079 100644
                  get_config_payload,
 diff --git a/src-tauri/src/package_ui.rs b/src-tauri/src/package_ui.rs
 new file mode 100644
-index 0000000..8cbba6b
+index 0000000..f56ff77
 --- /dev/null
 +++ b/src-tauri/src/package_ui.rs
 @@ -0,0 +1,372 @@
@@ -545,7 +570,7 @@ index 0000000..8cbba6b
 +pub fn require_git() -> Result<()> {
 +    ensure!(
 +        portable::package_dir().is_none(),
-+        "Open the OK-SP package controls for this installation"
++        "Open the SilverPinion package controls for this installation"
 +    );
 +    Ok(())
 +}
@@ -571,8 +596,8 @@ index 0000000..8cbba6b
 +    let notes = fs::read_to_string(dir.join("working/CHANGELOG.md")).unwrap_or_default();
 +    for line in notes.lines() {
 +        let Some(tag) = line
-+            .strip_prefix("## OK-SP ")
-+            .and_then(|line| line.split_whitespace().next())
++            .strip_prefix("## ")
++            .and_then(|line| line.split_whitespace().find(|part| TAG.is_match(part)))
 +        else {
 +            continue;
 +        };
@@ -663,7 +688,7 @@ index 0000000..8cbba6b
 +        .context("Version check timed out")??;
 +    ensure!(
 +        result.status.success(),
-+        "Update check failed. Check the source and proxy in OK-SP."
++        "Update check failed. Check the source and proxy in SilverPinion."
 +    );
 +    let mut tags: Vec<String> = serde_json::from_slice(&result.stdout)?;
 +    tags.retain(|tag| TAG.is_match(tag) && (preview || !tag.contains(".dev")));
@@ -812,7 +837,7 @@ index 0000000..8cbba6b
 +    }
 +}
 diff --git a/src-tauri/src/portable.rs b/src-tauri/src/portable.rs
-index 3c3e343..cee19d0 100644
+index 3c3e343..670b975 100644
 --- a/src-tauri/src/portable.rs
 +++ b/src-tauri/src/portable.rs
 @@ -1,9 +1,60 @@
@@ -877,7 +902,7 @@ index 3c3e343..cee19d0 100644
  pub fn try_launch() -> bool {
      let Ok(exe) = env::current_exe() else {
          return false;
-@@ -13,10 +64,38 @@ pub fn try_launch() -> bool {
+@@ -13,28 +64,63 @@ pub fn try_launch() -> bool {
      };
      let app_dir = root.join("data/apps").join(name);
      let package = app_dir.join("pyappify-package.json").is_file();
@@ -902,6 +927,7 @@ index 3c3e343..cee19d0 100644
          return false;
      }
 -    if let Err(error) = launch(&exe, &app_dir, package) {
+-        let message = format!("Could not start the portable app.\n\n{error:#}\n\nExtract the complete archive and try again.\0");
 +    let result = if package {
 +        Launch::decode(&args).and_then(|request| launch(&exe, &app_dir, true, request, args, wait))
 +    } else {
@@ -913,12 +939,17 @@ index 3c3e343..cee19d0 100644
 +        Err(error) => error,
 +    };
 +    if wait {
-+        eprintln!("Could not start OK-SP: {error:#}");
++        eprintln!("Could not start SilverPinion: {error:#}");
 +    } else {
-         let message = format!("Could not start the portable app.\n\n{error:#}\n\nExtract the complete archive and try again.\0");
++        let message = format!("Could not start SilverPinion.\n\n{error:#}\n\nExtract the complete archive and try again.\0");
          let wide = message.encode_utf16().collect::<Vec<_>>();
++        let title = "SilverPinion\0".encode_utf16().collect::<Vec<_>>();
          unsafe {
-@@ -27,14 +106,20 @@ pub fn try_launch() -> bool {
+             MessageBoxW(
+                 std::ptr::null_mut(),
+                 wide.as_ptr(),
+-                std::ptr::null(),
++                title.as_ptr(),
                  MB_OK | MB_ICONERROR,
              );
          }
@@ -943,7 +974,7 @@ index 3c3e343..cee19d0 100644
      let working = dir.join("working");
      let yaml = working.join("pyappify.yml");
      let config = if yaml.is_file() {
-@@ -50,22 +135,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -50,22 +136,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
          entry.starts_with(working.canonicalize()?) || entry.starts_with(python.canonicalize()?),
          "Entry point outside the portable app"
      );
@@ -965,7 +996,7 @@ index 3c3e343..cee19d0 100644
 +    if (view.is_some() || args.is_empty()) && focus_running(&python) {
 +        ensure!(
 +            !view.as_ref().is_some_and(|item| item.target != "open"),
-+            "Close OK-SP before changing versions or profiles"
++            "Close SilverPinion before changing versions or profiles"
 +        );
 +        return Ok(None);
      }
@@ -997,7 +1028,7 @@ index 3c3e343..cee19d0 100644
      }
      let mut command = if entry
          .extension()
-@@ -91,11 +200,23 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -91,11 +201,23 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
              command.env_remove(key);
          }
      }
@@ -1021,7 +1052,7 @@ index 3c3e343..cee19d0 100644
      } else if !dir.join("repo").exists() {
          if let Some(version) = &saved.current_version {
              command
-@@ -103,17 +224,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -103,17 +225,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
                  .env("PYAPPIFY_APP_STARTING_VERSION", version);
          }
      }
@@ -1073,7 +1104,7 @@ index 3c3e343..cee19d0 100644
  }
 
  /// Verify and restore the package's files from its full ZIP with the bundled Python client.
-@@ -148,7 +298,7 @@ fn repair(exe: &Path, dir: &Path, working: &Path, python: &Path, package: bool)
+@@ -148,7 +299,7 @@ fn repair(exe: &Path, dir: &Path, working: &Path, python: &Path, package: bool)
  }
 
  /// Bring the main window of a process running this app's interpreter to the front.
@@ -1146,9 +1177,16 @@ index b58412b..9229eff 100644
      )
  }
 diff --git a/src/App.tsx b/src/App.tsx
-index d6c4996..edbb5d4 100644
+index d6c4996..2d85e7c 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
+@@ -1,5 +1,5 @@
+ // src/App.tsx
+-import './i18n';
++import {displayAppName} from './i18n';
+ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
+ import {invoke} from "@tauri-apps/api/core";
+ import {listen, UnlistenFn} from "@tauri-apps/api/event";
 @@ -22,6 +22,7 @@ import {
      type AppInfo,
      type InlineConsoleKind,
@@ -1167,12 +1205,23 @@ index d6c4996..edbb5d4 100644
  function App() {
      const {t} = useTranslation();
      const [app, setApp] = useState<AppInfo | null>(null);
-@@ -154,13 +158,22 @@ function App() {
+@@ -120,8 +124,7 @@ function App() {
+     }, [themeMode]);
+
+     useEffect(() => {
+-        if (!app?.name) return;
+-        const launcherName = t('appLauncherName', {appName: app.name});
++        const launcherName = t('appLauncherName', {appName: displayAppName(app?.name ?? 'ok-sp')});
+         document.title = launcherName;
+         getCurrentWindow().setTitle(launcherName).catch((error) => {
+             console.warn('Failed to update launcher window title:', error);
+@@ -154,34 +157,45 @@ function App() {
          updateStatus({messageLoading: true});
          await invokeTauriCommandWrapper<void>(
              'update_app_preferences',
 -            {appName, updateMethod, autoStart},
 -            () => updateStatus({info: t('App settings updated successfully.'), messageLoading: false}),
+-            (errorMessage) => updateStatus({error: `Failed to update ${appName}: ${errorMessage}`, messageLoading: false}),
 +            {
 +                appName,
 +                updateMethod,
@@ -1184,7 +1233,7 @@ index d6c4996..edbb5d4 100644
 +                    void handleCheckForUpdates(appName);
 +                }
 +            },
-             (errorMessage) => updateStatus({error: `Failed to update ${appName}: ${errorMessage}`, messageLoading: false}),
++            (errorMessage) => updateStatus({error: `Failed to update ${displayAppName(appName)}: ${errorMessage}`, messageLoading: false}),
          );
      };
 
@@ -1193,7 +1242,8 @@ index d6c4996..edbb5d4 100644
          clearMessages();
          setActionLoading(appName, true);
          setStartingAppName(appName);
-@@ -168,13 +181,15 @@ function App() {
+-        beginConsoleSession(appName, `Attempting to start app: ${appName}...`);
++        beginConsoleSession(appName, `Attempting to start app: ${displayAppName(appName)}...`);
          setIsStartAppProcessRunning(true);
          setInlineConsoles(prev => ({...prev, [appName]: 'start'}));
 
@@ -1216,7 +1266,21 @@ index d6c4996..edbb5d4 100644
      };
 
      const handleInstallWithProfile = async (appName: string, profileName: string) => {
-@@ -230,6 +245,11 @@ function App() {
+         clearMessages();
+         setActionLoading(appName, true);
+         setStartingAppName(appName);
+-        beginConsoleSession(appName, `Initiating install for '${appName}' with profile '${profileName}'...`);
++        beginConsoleSession(appName, `Initiating install for '${displayAppName(appName)}' with profile '${profileName}'...`);
+         setIsInstallProcessRunning(true);
+         setCurrentPage('installConsole');
+
+@@ -225,11 +239,16 @@ function App() {
+                 );
+                 ensureActiveConsoleSession(
+                     app.name,
+-                    `${getVersionActionProgressKey(actionType)} '${app.name}' to version '${app.update_target_version ?? 'unknown'}'`,
++                    `${getVersionActionProgressKey(actionType)} '${displayAppName(app.name)}' to version '${app.update_target_version ?? 'unknown'}'`,
+                 );
              }
              appUpdateStatesRef.current[app.name] = app.update_state;
              setApp(app);
@@ -1228,7 +1292,7 @@ index d6c4996..edbb5d4 100644
              const newSelectedTargets: Record<string, string> = {};
              const inlineLogUpdates: Record<string, InlineUpdateLogState> = {};
              if (app.update_state !== 'idle' && app.update_target_version) {
-@@ -345,12 +365,21 @@ function App() {
+@@ -345,12 +364,21 @@ function App() {
          updateStatus({messageLoading: true});
          setActionLoading(appName, true);
 
@@ -1242,21 +1306,30 @@ index d6c4996..edbb5d4 100644
 +            await invokeTauriCommandWrapper<void>("manage_package_files", {appName}, () => {},
 +                (errorMessage, rawError) => {
 +                    console.error(`Failed to open package files for ${appName}:`, rawError);
-+                    updateStatus({error: `Open package files for ${appName} failed: ${errorMessage}`});
++                    updateStatus({error: `Open package files for ${displayAppName(appName)} failed: ${errorMessage}`});
 +                }
 +            );
 +        } else {
 +            await invokeTauriCommandWrapper<void>("delete_app", {appName}, () => {},
 +                (errorMessage, rawError) => {
 +                    console.error(`Failed to delete app ${appName}:`, rawError);
-+                    updateStatus({error: `Delete app ${appName} failed: ${errorMessage}`});
++                    updateStatus({error: `Delete app ${displayAppName(appName)} failed: ${errorMessage}`});
 +                }
 +            );
 +        }
          updateStatus({messageLoading: false});
          setActionLoading(appName, false);
      };
-@@ -391,6 +420,14 @@ function App() {
+@@ -378,7 +406,7 @@ function App() {
+         await invokeTauriCommandWrapper<void>("stop_app", {appName}, () => {},
+             (errorMessage, rawError) => {
+                 console.error(`Failed to stop app ${appName}:`, rawError);
+-                updateStatus({error: `Stop app ${appName} failed: ${errorMessage}`});
++                updateStatus({error: `Stop app ${displayAppName(appName)} failed: ${errorMessage}`});
+             }
+         );
+         updateStatus({messageLoading: false});
+@@ -391,6 +419,14 @@ function App() {
          currentAppVersion: string | null,
          availableVersions: readonly string[] = [],
      ) => {
@@ -1271,7 +1344,7 @@ index d6c4996..edbb5d4 100644
          setSelectedTargetVersions(p => ({...p, [appName]: targetVersion}));
          if (!targetVersion) {
              // Version cleared — hide inline log
-@@ -408,6 +445,10 @@ function App() {
+@@ -408,6 +444,10 @@ function App() {
      };
 
      const handleConfirmVersionChange = async (params: VersionChangeRequest) => {
@@ -1282,7 +1355,34 @@ index d6c4996..edbb5d4 100644
          clearMessages();
          activeUpdateAppsRef.current.add(params.appName);
          setActionLoading(params.appName, true);
-@@ -539,13 +580,23 @@ function App() {
+@@ -417,7 +457,7 @@ function App() {
+             [params.appName]: {...(prev[params.appName] ?? {version: params.version, actionType: params.actionType}), isConfirming: true, completed: false, failed: false}
+         }));
+         setStartingAppName(params.appName);
+-        beginConsoleSession(params.appName, `Initiating ${params.actionType} for '${params.appName}' to version '${params.version}'...`);
++        beginConsoleSession(params.appName, `Initiating ${params.actionType} for '${displayAppName(params.appName)}' to version '${params.version}'...`);
+         setInlineConsoles(prev => ({...prev, [params.appName]: 'update'}));
+
+         await invokeTauriCommandWrapper<void>("update_to_version", {appName: params.appName, version: params.version}, () => {},
+@@ -438,7 +478,7 @@ function App() {
+     const handleOpenRunningAppConsole = (appName: string) => {
+         clearMessages();
+         setStartingAppName(appName);
+-        const consoleTitle = (app?.running && !app.installed) ? `Installation console for: ${appName}` : `Console for running app: ${appName}`;
++        const consoleTitle = (app?.running && !app.installed) ? `Installation console for: ${displayAppName(appName)}` : `Console for running app: ${displayAppName(appName)}`;
+         seedConsoleSession({message: consoleTitle, app_name: appName});
+         setIsRunningAppConsoleOpen(true);
+         setCurrentPage('runningAppConsole');
+@@ -509,7 +549,7 @@ function App() {
+         setActionLoading(appName, true);
+         setStartingAppName(appName);
+         setProfileChangeData({appName, newProfile: newProfileName});
+-        beginConsoleSession(appName, `Initiating profile change for '${appName}' to '${newProfileName}'...`);
++        beginConsoleSession(appName, `Initiating profile change for '${displayAppName(appName)}' to '${newProfileName}'...`);
+         setIsProfileChangeProcessRunning(true);
+         setCurrentPage('profileChangeConsole');
+
+@@ -539,13 +579,23 @@ function App() {
          clearMessages();
          setActionLoading(appName, true);
          setCheckingUpdateForApp(appName);
@@ -1313,7 +1413,16 @@ index d6c4996..edbb5d4 100644
          setActionLoading(appName, false);
          setCheckingUpdateForApp(null);
      };
-@@ -568,6 +619,7 @@ function App() {
+@@ -556,7 +606,7 @@ function App() {
+         setAddingDefenderExclusionForApp(appName);
+         await invokeTauriCommandWrapper<void>("add_defender_exclusion", {appName},
+             () => {
+-                updateStatus({info: t('defenderExclusionAdded', {appName})});
++                updateStatus({info: t('defenderExclusionAdded', {appName: displayAppName(appName)})});
+                 setHiddenDefenderButtons(prev => new Set(prev).add(appName));
+             },
+             (errorMessage, rawError) => {
+@@ -568,6 +618,7 @@ function App() {
          setActionLoading(appName, false);
      };
 
@@ -1321,7 +1430,41 @@ index d6c4996..edbb5d4 100644
      const isInlineConsoleVisible = currentPage === 'list' && !!app && !!inlineConsoles[app.name];
      const consolePage = (title: string, appName: string, isProcessing: boolean) => (
          <ConsolePage title={title} appName={appName} logs={consoleLogs[appName] ?? []} onBack={handleBackFromConsole} isProcessing={isProcessing}/>
-@@ -663,7 +715,8 @@ function App() {
+@@ -575,12 +626,12 @@ function App() {
+     let pageContent;
+
+     if (currentPage === 'installConsole' && startingAppName) {
+-        pageContent = consolePage(t('Installing App: {{appName}}', {appName: startingAppName}), startingAppName, isInstallProcessRunning);
++        pageContent = consolePage(t('Installing App: {{appName}}', {appName: displayAppName(startingAppName)}), startingAppName, isInstallProcessRunning);
+     } else if (currentPage === 'runningAppConsole' && startingAppName) {
+-        pageContent = consolePage(t('Console: {{appName}}', {appName: startingAppName}), startingAppName, isRunningAppConsoleOpen);
++        pageContent = consolePage(t('Console: {{appName}}', {appName: displayAppName(startingAppName)}), startingAppName, isRunningAppConsoleOpen);
+     } else if (currentPage === 'profileChangeConsole' && profileChangeData && startingAppName) {
+         pageContent = consolePage(
+-            t("Changing Profile: {{appName}} to '{{newProfile}}'", {appName: profileChangeData.appName, newProfile: profileChangeData.newProfile}),
++            t("Changing Profile: {{appName}} to '{{newProfile}}'", {appName: displayAppName(profileChangeData.appName), newProfile: profileChangeData.newProfile}),
+             startingAppName,
+             isProfileChangeProcessRunning,
+         );
+@@ -590,7 +641,7 @@ function App() {
+         pageContent = (
+             <ProfileSelectPage
+                 app={profileChoiceApp}
+-                title={t('Choose Profile for {{appName}}', {appName: profileChoiceApp.name})}
++                title={t('Choose Profile for {{appName}}', {appName: displayAppName(profileChoiceApp.name)})}
+                 selectLabel={t('Profile')}
+                 selectedProfile={selectedProfileForInstall}
+                 onSelectProfile={setSelectedProfileForInstall}
+@@ -606,7 +657,7 @@ function App() {
+         pageContent = (
+             <ProfileSelectPage
+                 app={appForProfileChange}
+-                title={t('Change Profile for {{appName}}', {appName: appForProfileChange.name})}
++                title={t('Change Profile for {{appName}}', {appName: displayAppName(appForProfileChange.name)})}
+                 subtitle={t('Current Profile: {{profile}}', {profile: appForProfileChange.current_profile})}
+                 selectLabel={t('New Profile')}
+                 selectedProfile={selectedNewProfileName}
+@@ -663,7 +714,8 @@ function App() {
                          onOpenConsole={() => handleOpenRunningAppConsole(app.name)}
                          onInstall={() => handleInstallClick(app)}
                          onAddDefenderExclusion={() => handleAddDefenderExclusion(app.name)}
@@ -1331,7 +1474,7 @@ index d6c4996..edbb5d4 100644
                          onDelete={() => handleDeleteClick(app.name)}
                          onOpenSettings={() => setCurrentPage('settings')}
                          onCheckForUpdates={() => handleCheckForUpdates(app.name)}
-@@ -675,9 +728,20 @@ function App() {
+@@ -675,9 +727,20 @@ function App() {
                      />
                  )}
                  <Dialog open={isConfirmDeleteDialogOpen} onClose={handleCancelDelete}>
@@ -1342,8 +1485,8 @@ index d6c4996..edbb5d4 100644
 +                    <DialogContent>
 +                        <DialogContentText>
 +                            {appToDelete && (httpPackage
-+                                ? t('Open the {{appName}} folder in Explorer? Your installation and settings will be kept.', {appName: appToDelete})
-+                                : t('Are you sure you want to delete {{appName}}?', {appName: appToDelete}))}
++                                ? t('Open the {{appName}} folder in Explorer? Your installation and settings will be kept.', {appName: displayAppName(appToDelete)})
++                                : t('Are you sure you want to delete {{appName}}? This action cannot be undone.', {appName: displayAppName(appToDelete)}))}
 +                        </DialogContentText>
 +                    </DialogContent>
 +                    <DialogActions>
@@ -1356,10 +1499,18 @@ index d6c4996..edbb5d4 100644
              </Container>
          );
 diff --git a/src/AppCard.tsx b/src/AppCard.tsx
-index 818b29c..b81efbc 100644
+index 818b29c..b67dab5 100644
 --- a/src/AppCard.tsx
 +++ b/src/AppCard.tsx
-@@ -47,6 +47,8 @@ import {
+@@ -31,6 +31,7 @@ import {
+ } from '@mui/icons-material';
+ import {alpha} from '@mui/material/styles';
+ import {useTranslation} from 'react-i18next';
++import {displayAppName} from './i18n';
+ import AppIcon from "./AppIcon";
+ import ConsolePage, {type MessagePayload} from "./ConsolePage";
+ import UpdateLogPage from "./UpdateLogPage";
+@@ -47,6 +48,8 @@ import {
      type InlineUpdateLogState,
      UPDATE_METHOD_OPTIONS,
      type VersionChangeRequest,
@@ -1368,16 +1519,30 @@ index 818b29c..b81efbc 100644
  } from "./types";
 
  interface AppCardProps {
-@@ -115,6 +117,8 @@ export default function AppCard({
+@@ -115,6 +118,9 @@ export default function AppCard({
  }: AppCardProps) {
      const {t} = useTranslation();
 
++    const displayName = displayAppName(app.name);
 +    const httpPackage = isHttpPackageUpdateMethod(app.update_method);
 +    const nativeUpdateMethod = httpPackage ? getNativeUpdateMethod(app.update_method) : app.update_method;
      const isEffectivelyInstalling = app.running && !app.installed;
      const persistedActionType = getVersionActionType(
          app.update_target_version ?? '',
-@@ -238,13 +242,13 @@ export default function AppCard({
+@@ -172,10 +178,10 @@ export default function AppCard({
+                                         onClick={onOpenWebsite}
+                                         sx={{fontWeight: 500, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left'}}
+                                     >
+-                                        {app.name}
++                                        {displayName}
+                                     </Link>
+                                 ) : (
+-                                    <Typography variant="h6" noWrap>{app.name}</Typography>
++                                    <Typography variant="h6" noWrap>{displayName}</Typography>
+                                 )}
+                                 {app.installed && !app.running && (
+                                     <FormControlLabel
+@@ -238,13 +244,13 @@ export default function AppCard({
                          {app.show_add_defender && showDefenderButton && (
                              <Button variant="outlined" color="secondary" size="small" startIcon={isActionLoading && isAddingDefenderExclusion ? <CircularProgress size={16}/> : <Build/>} onClick={onAddDefenderExclusion} disabled={disableRowActions}>{t("Add Defender Exclusion")}</Button>
                          )}
@@ -1394,7 +1559,7 @@ index 818b29c..b81efbc 100644
                                          {actionIcon(<Delete fontSize="small"/>, 18)}
                                      </IconButton>
                                  </span>
-@@ -275,7 +279,7 @@ export default function AppCard({
+@@ -275,7 +281,7 @@ export default function AppCard({
                                  <FormControl size="small" sx={{minWidth: {xs: '100%', sm: 220}}} disabled={disableUpdateControls}>
                                      <InputLabel>{t('Update Method')}</InputLabel>
                                      <Select
@@ -1403,7 +1568,7 @@ index 818b29c..b81efbc 100644
                                          label={t('Update Method')}
                                          onChange={(event) => onPreferenceChange(event.target.value, null)}
                                      >
-@@ -284,7 +288,7 @@ export default function AppCard({
+@@ -284,7 +290,7 @@ export default function AppCard({
                                          ))}
                                      </Select>
                                  </FormControl>
@@ -1412,7 +1577,7 @@ index 818b29c..b81efbc 100644
                                      <FormControl size="small" sx={{minWidth: {xs: '100%', sm: 220}}} disabled={disableUpdateControls}>
                                          <InputLabel>{t('Change version...')}</InputLabel>
                                          <Select
-@@ -297,6 +301,7 @@ export default function AppCard({
+@@ -297,6 +303,7 @@ export default function AppCard({
                                              onChange={(e) => onSelectVersion(e.target.value)}
                                          >
                                              <MenuItem value=""><em>{t('Change version...')}</em></MenuItem>
@@ -1420,7 +1585,18 @@ index 818b29c..b81efbc 100644
                                              {otherVersions.map(v => (
                                                  <MenuItem key={v} value={v}>
                                                      {v} {t(getVersionChannelLabelKey(v))}
-@@ -328,7 +333,7 @@ export default function AppCard({
+@@ -319,8 +326,8 @@ export default function AppCard({
+                             <ConsolePage
+                                 inline
+                                 title={inlineConsoleKind === 'start'
+-                                    ? t('Starting App: {{appName}}', {appName: app.name})
+-                                    : t('{{actionType}} App: {{appName}}', {actionType: t(inlineUpdateAction), appName: app.name})}
++                                    ? t('Starting App: {{appName}}', {appName: displayName})
++                                    : t('{{actionType}} App: {{appName}}', {actionType: t(inlineUpdateAction), appName: displayName})}
+                                 appName={app.name}
+                                 logs={logs}
+                                 onBack={onCloseInlineConsole}
+@@ -328,7 +335,7 @@ export default function AppCard({
                                  progress={inlineConsoleKind === 'update' ? calculateVersionChangeProgress(logs, isUpdateProcessing) : undefined}
                                  progressAction={inlineConsoleKind === 'update' ? t(inlineUpdateAction) : undefined}
                              />
@@ -1429,7 +1605,7 @@ index 818b29c..b81efbc 100644
                              <UpdateLogPage
                                  appName={app.name}
                                  version={inlineUpdateEntry.version}
-@@ -341,7 +346,7 @@ export default function AppCard({
+@@ -341,7 +348,7 @@ export default function AppCard({
                                  onOpenConsole={onOpenUpdateConsole}
                                  onCancel={onCancelVersionChange}
                              />
@@ -1481,11 +1657,75 @@ index 11a9936..2d75820 100644
              alt=""
              sx={{width: 46, height: 46, objectFit: 'contain', flexShrink: 0}}
          />
+diff --git a/src/ConsolePage.tsx b/src/ConsolePage.tsx
+index 6975e50..91c4f1a 100644
+--- a/src/ConsolePage.tsx
++++ b/src/ConsolePage.tsx
+@@ -3,6 +3,7 @@ import {openUrl} from '@tauri-apps/plugin-opener';
+ import {Alert, Box, Button, CircularProgress, Container, LinearProgress, Link, Paper, Typography} from "@mui/material";
+ import {alpha} from '@mui/material/styles';
+ import {useTranslation} from 'react-i18next';
++import {displayAppName} from './i18n';
+ import type {VersionChangeProgress} from './updateProgress';
+
+ export type MessagePayload = {
+@@ -197,7 +198,7 @@ const ConsolePage: React.FC<ConsolePageProps> = ({
+                     </Typography>
+                 ))}
+                 {logs.length === 0 && !internalIsProcessing &&
+-                    <Typography>{t('No logs received yet for {{appName}}.', {appName})}</Typography>}
++                    <Typography>{t('No logs received yet for {{appName}}.', {appName: displayAppName(appName)})}</Typography>}
+             </Paper>
+
+             <Box sx={{pt: 2, display: 'flex', justifyContent: 'flex-end'}}>
+diff --git a/src/UpdateLogPage.tsx b/src/UpdateLogPage.tsx
+index 03f2a6c..8bc2809 100644
+--- a/src/UpdateLogPage.tsx
++++ b/src/UpdateLogPage.tsx
+@@ -4,6 +4,7 @@ import {invoke} from "@tauri-apps/api/core";
+ import {Alert, Box, Button, CircularProgress, Link, Paper, Stack, Typography} from "@mui/material";
+ import {openUrl} from '@tauri-apps/plugin-opener';
+ import {useTranslation} from 'react-i18next';
++import {displayAppName} from './i18n';
+ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+ import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
+ import type {VersionActionType} from './updateProgress';
+@@ -78,11 +79,11 @@ const UpdateLogPage: React.FC<UpdateLogPanelProps> = ({
+         prevFailedRef.current = failed;
+
+         if (!wasCompleted && completed) {
+-            const title = `${t(`${actionType} success`)}: ${appName}`;
++            const title = `${t(`${actionType} success`)}: ${displayAppName(appName)}`;
+             const body = notes ? `${version}\n${notes}` : version;
+             sendOsNotification(title, body);
+         } else if (!wasFailed && failed) {
+-            const title = `${t(`${actionType} failed`)}: ${appName}`;
++            const title = `${t(`${actionType} failed`)}: ${displayAppName(appName)}`;
+             const body = notes ? `${version}\n${notes}` : version;
+             sendOsNotification(title, body);
+         }
+@@ -90,7 +91,7 @@ const UpdateLogPage: React.FC<UpdateLogPanelProps> = ({
+
+     const handleConfirm = () => {
+         // Send notification when user manually triggers update/downgrade
+-        const title = `${t(actionType)}: ${appName}`;
++        const title = `${t(actionType)}: ${displayAppName(appName)}`;
+         const body = notes ? `${version}\n${notes}` : version;
+         sendOsNotification(title, body);
+         onConfirm({appName, version, actionType});
 diff --git a/src/i18n.ts b/src/i18n.ts
-index 6905f7c..e1065d6 100644
+index 6905f7c..6fc069a 100644
 --- a/src/i18n.ts
 +++ b/src/i18n.ts
-@@ -41,6 +41,9 @@ const resources = {
+@@ -8,6 +8,7 @@ const resources = {
+         translation: {
+             "appMadeWith": "App made with {{name}}",
+             "appLauncherName": "{{appName}} Launcher",
++            "brandName": "SilverPinion",
+             "Installed": "Installed",
+             "defenderExclusionAdded": "Defender exclusion for '{{appName}}' added successfully.",
+             "failedToAddExclusion": "Failed to add exclusion: {{errorMessage}}",
+@@ -41,6 +42,9 @@ const resources = {
              "Starting...": "Starting...",
              "Install": "Install",
              "Deleting...": "Deleting...",
@@ -1495,7 +1735,15 @@ index 6905f7c..e1065d6 100644
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "Are you sure you want to delete {{appName}}? This action cannot be undone.",
              "Change Profile": "Change Profile",
              "Changing...": "Changing...",
-@@ -163,6 +166,9 @@ const resources = {
+@@ -130,6 +134,7 @@ const resources = {
+             "Confirm Deletion": "确认删除",
+             "appMadeWith": "使用 {{name}} 打包",
+             "appLauncherName": "{{appName}} 启动器",
++            "brandName": "发条雀 · SilverPinion",
+             "Installed": "已安装",
+             "Settings": "设置",
+             "Loading app...": "正在加载应用...",
+@@ -163,6 +168,9 @@ const resources = {
              "Delete": "删除",
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "您确定要删除 {{appName}} 吗？此操作无法撤销。",
              "Deleting...": "正在删除...",
@@ -1505,7 +1753,15 @@ index 6905f7c..e1065d6 100644
              "Change Profile": "切换配置",
              "Changing...": "正在切换...",
              "Change version...": "更改版本...",
-@@ -284,6 +290,9 @@ const resources = {
+@@ -253,6 +261,7 @@ const resources = {
+             "Confirm Deletion": "確認刪除",
+             "appMadeWith": "使用 {{name}} 打包",
+             "appLauncherName": "{{appName}} 啟動器",
++            "brandName": "发条雀 · SilverPinion",
+             "Installed": "已安裝",
+             "Settings": "設定",
+             "Loading app...": "正在載入應用程式...",
+@@ -284,6 +293,9 @@ const resources = {
              "Delete": "刪除",
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "您確定要刪除 {{appName}} 嗎？此操作無法復原。",
              "Deleting...": "正在刪除...",
@@ -1515,7 +1771,7 @@ index 6905f7c..e1065d6 100644
              "Change Profile": "切換設定檔",
              "Changing...": "正在切換...",
              "Change version...": "變更版本...",
-@@ -405,6 +414,9 @@ const resources = {
+@@ -405,6 +417,9 @@ const resources = {
              "Delete": "削除",
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "{{appName}} を削除してもよろしいですか？この操作は元に戻せません。",
              "Deleting...": "削除中...",
@@ -1525,7 +1781,7 @@ index 6905f7c..e1065d6 100644
              "Change Profile": "プロファイルを変更",
              "Changing...": "変更中...",
              "Change version...": "バージョンを変更...",
-@@ -526,6 +538,9 @@ const resources = {
+@@ -526,6 +541,9 @@ const resources = {
              "Delete": "삭제",
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "{{appName}}을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
              "Deleting...": "삭제 중...",
@@ -1535,7 +1791,7 @@ index 6905f7c..e1065d6 100644
              "Change Profile": "프로필 변경",
              "Changing...": "변경 중...",
              "Change version...": "버전 변경...",
-@@ -647,6 +662,9 @@ const resources = {
+@@ -647,6 +665,9 @@ const resources = {
              "Delete": "Eliminar",
              "Are you sure you want to delete {{appName}}? This action cannot be undone.": "¿Está seguro de que desea eliminar {{appName}}? Esta acción no se puede deshacer.",
              "Deleting...": "Eliminando...",
@@ -1545,6 +1801,15 @@ index 6905f7c..e1065d6 100644
              "Change Profile": "Cambiar Perfil",
              "Changing...": "Cambiando...",
              "Change version...": "Cambiar versión...",
+@@ -749,4 +770,8 @@ i18n
+         },
+     });
+
++// Commands, log keys and paths always use the original application name.
++export const displayAppName = (name: string): string =>
++    name.toLowerCase() === 'ok-sp' ? i18n.t('brandName') : name;
++
+ export default i18n;
 diff --git a/src/types.ts b/src/types.ts
 index cab2577..148b7f3 100644
 --- a/src/types.ts

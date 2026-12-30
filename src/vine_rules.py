@@ -7,15 +7,40 @@ import time
 
 RANKS='23456789TJQKA'
 SUITS='YBRG'
-STRATEGIES={'smart':'综合速通','flush':'同色优先','classic':'原版估分','growth':'孤行成长流（试验）'}
-DEFAULT_STRATEGY='flush'
-STRATEGIES['highscore']='高分稳过（试验）'
+# Retain older engines for replay and growth's fallback. Only offer the three
+# current strategies in the desktop app, including imported task presets.
+LEGACY_STRATEGIES={'smart':'综合速通','flush':'同色优先','classic':'原版估分'}
+PLAY_STRATEGIES={'growth':'孤行成长流（试验）','highscore':'高分稳过（试验）','precision':'智能精算'}
+STRATEGIES={**LEGACY_STRATEGIES,**PLAY_STRATEGIES}
+DEFAULT_STRATEGY='precision'
+
+
+def saved_strategy(value):
+    """Migrate known retired choices, leaving invalid preset values for validation."""
+    return DEFAULT_STRATEGY if isinstance(value,str) and value in LEGACY_STRATEGIES else value
+
+
 SUIT_NAMES={'Y':'月牙','B':'雪花','R':'蔷薇','G':'羽毛','YR':'月牙和蔷薇','BG':'雪花和羽毛'}
 SUIT_BONUS={'Y':'gold_moon','R':'rose_bonus','B':'snow','G':'wind'}
 BASE={'族中秘闻':(100,10),'四家族':(80,8),'三二互证':(60,6),'同族':(50,6),
       '连环':(40,4),'三方':(40,3),'双发':(40,2),'成对':(30,2),'散证':(10,1)}
 VALUES=dict(zip(RANKS,range(2,15)))
 POINTS={r:min(v,10) if r!='A' else 11 for r,v in VALUES.items()}
+
+
+# Only effects fully determined by the scored cards and Rules. Extra-card
+# effects and changes to deck composition require separate handling.
+SCORING_EFFECTS=frozenset({
+    'alliance','even','odd','encore','even_mult','debut','elite','coronation',
+    'heir',*SUIT_BONUS.values(),'crown','chain','blood','flush_mult','pair_mult',
+    'two_pair_mult','spare','rhythm','triple_mult','run_mult','five_mult','trust',
+    'saving','partners','love_flush','straight_x3','last_stand','twin','pairs_plus',
+    'rapport','two_in','mutual',
+})
+
+
+def display_key(card):
+    return -VALUES[card[0]],SUITS.index(card[1])
 
 
 def mark_key(cards,i):
@@ -35,6 +60,7 @@ class Rules:
     last_play:bool=False
     unscored:int=0  # confirmed non-scoring cards since buying 孤行之冠
     moon_feather:bool=False
+    cunning:int=0  # confirmed 狡猾 informants, independent of the 宿命 marker
 
     def score(self,name,hand,slots=(),*,extras=0):
         chips,mult=self.levels.get(name,BASE[name])
@@ -60,6 +86,7 @@ class Rules:
         has_elite='elite' in inf_set
         has_coronation='coronation' in inf_set
         has_heir='heir' in inf_set
+        unmarked=0
         suit_mult={s for s,k in SUIT_BONUS.items() if k in inf_set}
         for j,c in enumerate(hand):
             mark=(marks.get(slots[j],marks.get(c)) if slots else marks.get(c)) if marks else None
@@ -81,10 +108,12 @@ class Rules:
                 if co:mult*=2
                 if mark=='quill':mult+=4
                 elif mark=='gift':mult*=2
-            # 储君之冠 counts unmarked cards, not each extra scoring trigger.
-            if has_heir and not mark:
-                chips+=3
-                mult+=2
+            if has_heir and not mark:unmarked+=1
+        # 储君之冠 counts each unmarked card once, after the scoring
+        # cards. Its bonus is not itself doubled by a later K or Q.
+        if unmarked:
+            chips+=3*unmarked
+            mult+=2*unmarked
         # Slots can be moved. Additive and multiplicative effects are kept
         # separate so a different slot order cannot change the estimate.
         if 'orphan' in inf_set:mult+=4*(self.unscored+extras)
@@ -121,7 +150,9 @@ class Rules:
             elif effect=='rapport' and name in ('双发','三二互证'):chips+=60
             elif effect=='two_in' and len(hand)==2:mult+=15
             elif effect=='mutual' and len(hand)>=2 and len({c[0] for c in hand})==len(hand):chips+=60
-        return int(chips*mult*extra)
+        # With an unknown order of slot multipliers, take only the
+        # confirmed addition, never an inferred amplification of it.
+        return int(chips*(mult*extra+10*self.cunning))
 
 
 @dataclass(frozen=True)
@@ -145,7 +176,9 @@ def pattern(hand,alliance=False):
     ranks=[c[0] for c in hand]
     freq=tuple(sorted(Counter(ranks).values(),reverse=True))
     # Under 同盟 two different faces of a rank can count toward one family.
-    if len(hand)==5 and (len(freq)==5 or (alliance and len(freq)>=3)):
+    # Repeated ranks still form 同族; keeping two-distinct-rank hands out of
+    # this branch preserves 三二互证 and 四家族 priority.
+    if len(hand)==5 and len(freq)>=3:
         values=[VALUES[r] for r in ranks]
         straight=len(freq)==5 and (max(values)-min(values)==4 or set(values)=={14,2,3,4,5})
         flush=len({_family(c,alliance) for c in hand})==1
@@ -424,19 +457,24 @@ def _followup(cards,rules,top,gap,left):
     return Choice('弃牌',drop,0) if drop else top
 
 
+def _cycle_core(cards,slots,alliance):
+    """Scoring slots of a mixed play, or empty if every card scores."""
+    if len(slots)==5 and pattern([cards[i] for i in slots],alliance):return ()
+    ranks=Counter(cards[i][0] for i in slots)
+    core=tuple(i for i in slots if ranks[cards[i][0]]>1)
+    if not core:core=(max(slots,key=lambda i:VALUES[cards[i][0]]),)
+    return core if len(core)<len(slots) else ()
+
+
 def _cycle(cards,slots,rules):
     """Play spare cards together. Infer exactly which cards score."""
     slots=tuple(sorted(slots))
-    ranks=Counter(cards[i][0] for i in slots)
-    if len(slots)==5 and pattern([cards[i] for i in slots],'alliance' in rules.informants):
-        return None  # already in _choices
-    core=tuple(i for i in slots if ranks[cards[i][0]]>1)
-    if not core:
-        core=(max(slots,key=lambda i:VALUES[cards[i][0]]),)
-    if len(core)==len(slots):return None
+    core=_cycle_core(cards,slots,'alliance' in rules.informants)
+    if not core:return None
     name=pattern([cards[i] for i in core])
     if not name:return None
     return Choice(name,slots,rules.score(name,[cards[i] for i in core],core,extras=len(slots)-len(core)))
+
 
 def _highscore_holds(cards,rules,moves):
     """Generate informant-aware drop candidates (e.g. K/Q for 加冕, 4-card runs, marks)."""
@@ -596,7 +634,8 @@ def _continue_score(cards,rules,top,gap,left):
     return top
 
 
-def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_discards=False,highscore=False):
+def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_discards=False,
+              highscore=False,precision=False):
     discard=action.name=='弃牌'
     left=plays-int(not discard)
     context=replace(rules,discards=discards-int(discard),
@@ -604,6 +643,8 @@ def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_di
                     rhythm_runs=rules.rhythm_runs+int(action.name in ('连环','族中秘闻')),
                     last_play=left==1)
     hand=list(cards)
+    rank_order=(precision and 'coronation' in context.informants and not rules.marks
+                and sorted(cards,key=display_key)==hand)
     total=action.score
     offset=0
     picks=action.picks
@@ -613,8 +654,12 @@ def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_di
         for i in picks:
             hand[i]=sample[offset]
             offset+=1
+        # K/Q multipliers must follow the game's order after a draw. Never
+        # move an imprint to a different physical copy when its slot is known.
+        if rank_order:
+            hand.sort(key=display_key)
         turn=best(hand,context)
-        if highscore:
+        if highscore or precision:
             turn=_continue_score(hand,context,turn,needed-total,left)
         elif full:
             turn=_followup(hand,context,turn,needed-total,left)
@@ -635,12 +680,13 @@ def _play_out(cards,rules,needed,plays,discards,sample,action,full=False,with_di
 
 
 def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,deadline=None,
-              save_clues=False,highscore=False,margin=None,progress=None):
+              save_clues=False,highscore=False,margin=None,progress=None,precision=False):
     """Compare actions on identical unseen decks. Only the first action is real."""
     deck=_unseen(cards,seen,rules.moon_feather)
     if len(deck)<5:
         return _redraw(cards,rules,moves,needed,plays,discards,seen) if plays==1 and discards else moves[0]
-    samples=_samples(cards,seen,192 if highscore else 48 if full else 24,moon_feather=rules.moon_feather)
+    sample_count=96 if precision else 192 if highscore else 48 if full else 24
+    samples=_samples(cards,seen,sample_count,moon_feather=rules.moon_feather)
     if highscore and margin is None:margin=needed+(needed+4)//5
     if not samples:return moves[0]
     options=[] if plays==1 else [moves[0]]
@@ -648,7 +694,7 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
         spare=next((m for m in moves if set(m.picks).issubset(draws[0].picks)),None)
         if spare and spare!=moves[0]:options.append(spare)
     drops={d.picks:d for d in draws} if discards else {}
-    hs_drops=list(_highscore_holds(cards,rules,moves)) if highscore else []
+    hs_drops=list(_highscore_holds(cards,rules,moves)) if highscore or precision else []
     if discards:
         for drop in hs_drops:
             drops.setdefault(drop,Choice('弃牌',drop,0,'按知情者构筑保留核心牌'))
@@ -657,7 +703,10 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
                 drops.setdefault(drop,Choice('弃牌',drop,0,'比较补牌后保留高分组合'))
     options.extend(drops.values())
     if full and plays>1:
-        if highscore and 'orphan' not in rules.informants:
+        # Mixed plays can cycle non-scoring cards. In the solver, require
+        # fully modelled effects and no marked cards for this shortcut.
+        uncertain=precision and (rules.marks or set(rules.informants)-SCORING_EFFECTS)
+        if highscore and 'orphan' not in rules.informants and not uncertain:
             for drop in dict.fromkeys([a.picks for a in draws]+hs_drops+list(_discard_options(cards,moves))):
                 if drop:
                     cycle=_cycle(cards,drop,rules)
@@ -683,9 +732,20 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
     for action in options:unique.setdefault((action.name,action.picks),action)
     options=list(unique.values())
     if full:options=options[:28 if highscore else 16]
+    if precision and plays>1:
+        from vine_precision_extras import attach_extras
+        # A safe kicker is a candidate, not a compulsory change to a move
+        # that already won the simulation with fewer replacements.
+        for lead in tuple(options):
+            cycle=attach_extras(cards,rules,lead,needed,plays,seen=seen)
+            key=cycle.name,cycle.picks
+            if key not in unique:
+                unique[key]=cycle
+                options.append(cycle)
     if not options:return moves[0]
     totals={action:[0,0,0,0,0] for action in options}
     rollout_options={"highscore":True} if highscore else {}
+    if precision:rollout_options["precision"]=True
     evaluated=0
     try:
         for start in range(0,len(samples),4):
@@ -713,11 +773,10 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
                     return wins+points/needed*.25,safe,raw
                 options=sorted(options,key=rank,reverse=True)[:max(3,len(options)//2)]
             # A slow CPU must not change the highscore decision.
-            if highscore:
-                if progress:progress(evaluated,len(samples))
-            elif deadline is not None and time.monotonic()>=deadline:break
+            if progress:progress(evaluated,len(samples))
+            if not highscore and deadline is not None and time.monotonic()>=deadline:break
     except Exception:
-        if highscore:raise  # Includes cancellation from the progress callback.
+        if highscore or progress:raise  # Never swallow cancellation from the progress callback.
         if full:return _forecast(cards,rules,moves,needed,plays,discards,seen,draws,
                                  save_clues=save_clues)
         raise
@@ -732,6 +791,7 @@ def _forecast(cards,rules,moves,needed,plays,discards,seen,draws,full=False,dead
     winner=max(options,key=outcome)
     if highscore:
         wins,_,_,safe,_=totals[winner]
+        if precision:return replace(winner,reason=f'智能精算 · 模拟达标 {wins}/{evaluated}')
         return replace(winner,reason=f'模拟达标 {wins}/{evaluated}，达到回合目标的120% {safe}/{evaluated}')
     return winner
 
@@ -829,12 +889,54 @@ def _seal_finish(cards,rules,needed,plays,stamps):
     return max(options,key=lambda opt:opt[1].score,default=None)
 
 
+def _precision_move(cards,rules,moves,needed,plays,discards,stamps,seen,save_clues,progress):
+    """One decision only. Every real draw must be read from the table again."""
+    from vine_precision_end import final_redraw
+    from vine_precision_finish import finish_two
+
+    top=moves[0]
+    if plays==1:
+        if not discards:return '',top
+        if discards==1:
+            drop=final_redraw(cards,rules,needed,seen,progress=progress)
+            if drop is not None:return '',drop
+        if _redraw_dominated(rules,top.score,needed,stamps):
+            return '',replace(top,reason='保留弃牌次数加成')
+    else:
+        # Never add kickers to the first half of a verified finish.
+        first=(finish_two(cards,rules,needed,progress=progress) if plays==2
+               else _finish(moves,needed,2))
+        if first:return '',first
+        if stamps:
+            line=_seal_finish(cards,rules,needed,plays,stamps)
+            if line:return line
+
+        # A made five-card hand also cycles five cards. Do not throw it
+        # away to chase a speculative draw. With only two plays, the
+        # hand must cover at least half the gap to force this shortcut.
+        if (len(top.picks)==5 and top.score*(plays+int(plays>2))>=needed
+                and 'last_stand' not in rules.informants):
+            return '',replace(top,reason='保留弃牌次数，先打成型牌')
+
+    # Compare the same unseen decks for each action. A smaller draw pool
+    # or a bonus the exact solver cannot represent still has a legal path.
+    move=_forecast(cards,rules,moves,needed,plays,discards,seen,
+                   _flush_draws(cards,rules,seen),full=True,
+                   save_clues=save_clues,progress=progress,precision=True,highscore=True)
+    if move.name=='弃牌' and not move.reason:
+        move=replace(move,reason='模拟补牌后比较达标机会')
+    return '',move
+
+
 def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(),
          save_clues=False,round_target=None,progress=None):
     """Use a seal only for an estimated finish. Replan after every actual draw."""
     if strategy not in STRATEGIES:raise ValueError('未知红藤打法')
     if 'last_stand' in rules.informants and rules.last_play!=(plays==1):
         rules=replace(rules,last_play=plays==1)
+    if strategy=='precision':
+        if progress:progress(0,1)
+        rules=replace(rules,discards=discards,last_play=plays==1)
     if strategy=='growth':
         key,normal=plan(cards,rules,needed,plays,discards,stamps,strategy='smart',
                         seen=seen,save_clues=save_clues)
@@ -847,6 +949,13 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
         return '',normal
     moves=_choices(cards,rules)
     play=moves[0]
+    if (strategy=='precision' and play.score<needed
+            and ('orphan' in rules.informants or 'discard_child' in rules.informants)):
+        from vine_precision_finish import bonus_plays
+        bonus=max(bonus_plays(cards,rules),key=lambda m:m.score,default=None)
+        if bonus and bonus.score>play.score and (plays==1 or bonus.score>=needed):
+            play=bonus
+            moves.insert(0,play)
     highscore=strategy=='highscore'
     # Only the base gap shrinks after scoring. The bonus is 20% of the round.
     if round_target is None:round_target=needed
@@ -875,6 +984,8 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
                 seal_options.append(option)
     if seal_options:
         return max(seal_options,key=lambda option:option[1].score)
+    if strategy=='precision':
+        return _precision_move(cards,rules,moves,needed,plays,discards,stamps,seen,save_clues,progress)
     if highscore:
         if play.score>=needed or (plays==1 and not discards):return '',play
         boosted=plays==2 and 'last_stand' in rules.informants

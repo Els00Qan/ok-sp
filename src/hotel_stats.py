@@ -15,6 +15,20 @@ DISPLAY={'background':'后台','foreground':'前台','mixed':'中途切窗'}
 SOURCES={'tier':'层级页','hall':'大厅','':'未核实'}
 
 
+def parse_energy(word,*,labelled=False):
+    """The right side is the regeneration cap. The left can exceed it."""
+    if not isinstance(word,str):return
+    text=unicodedata.normalize('NFKC',word).strip()
+    if labelled:text=re.sub(r'^(?:精力|体力)\s*','',text)
+    # Keep the full /240 label and the same three-digit field as training.
+    m=re.fullmatch(r'(0|[1-9][0-9]{0,2})\s*/\s*240\s*\+?',text)
+    if m:return int(m[1])
+
+
+def valid_energy(n):
+    return type(n) is int and 0<=n<=999
+
+
 def energy_meter(reader,img):
     """Only use a complete energy fraction on the verified hotel page.
 
@@ -29,9 +43,8 @@ def energy_meter(reader,img):
     amounts=[]
     for word,x,y in words:
         if not (1006<=x<=1240 and 28<=y<=54):continue
-        text=unicodedata.normalize('NFKC',word).replace(' ','')
-        m=re.fullmatch(r'(?:精力|体力)?(0|[1-9][0-9]{0,2})/240\+?',text)
-        if m and int(m[1])<=240:amounts.append((int(m[1]),x,y))
+        amount=parse_energy(word,labelled=True)
+        if amount is not None:amounts.append((amount,x,y))
     if len(amounts)==1:return amounts[0]
 
 
@@ -76,7 +89,7 @@ class Receipt:
                 type(self.unstuck_attempts) is not int or not 0<=self.unstuck_attempts<=12):
             raise ValueError('无效的复位尝试次数')
         for n in (self.start_energy,self.end_energy):
-            valid=type(n) is int and 0<=n<=240 if self.source else n is None
+            valid=valid_energy(n) if self.source else n is None
             if not valid:
                 raise ValueError('无效的精力记录')
 

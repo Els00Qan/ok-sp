@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import actions
+import key_catalog
 from key_bindings import (ACTIONS, CATALOG, DEFAULTS, FILE, OPTIONS, KeyBindings,
                           build_maps, key_codes, normalize_key, read_bindings,
                           recover_bindings, validate_binding, validate_bindings)
@@ -18,6 +19,7 @@ class KeyBase(TestCase):
         self.folder=Path(self.tmp.name)
         self._scans=dict(actions.SCANS)
         self._virtual=dict(actions.VIRTUAL)
+        self.addCleanup(key_catalog.set_hotkey,key_catalog.hotkey_name())
         self.addCleanup(self._restore)
 
     def _restore(self):
@@ -33,8 +35,11 @@ class Validation(KeyBase):
         self.assertEqual(recover_bindings(original),dict(DEFAULTS,**original))
         bindings=dict(DEFAULTS,walk='Up',left='D',right='A',back='K')
         self.assertEqual(recover_bindings(bindings),bindings)
-        for key in ('F8','Escape','Ctrl','Shift','Space','8','F3','F'):
+        for key in ('F8','Escape','Ctrl','Shift','Space','F'):
             with self.assertRaises(ValueError):validate_binding('walk',key,bindings)
+        for key in ('8','F3','PageUp'):
+            self.assertEqual(validate_binding('walk',key,bindings),key)
+        self.assertEqual(validate_binding('todo','W',bindings),'W')
 
     def test_arrow_key_includes_extended_flag_and_near_alias(self):
         kb=KeyBindings(None,self.folder)
@@ -64,7 +69,7 @@ class Validation(KeyBase):
 
     def test_rejects_duplicate_motion_and_reserved_keys(self):
         current=dict(DEFAULTS)
-        for bad in ('Q','W','A','S','D','Up','Left','F8','F1','Escape','Tab'):
+        for bad in ('Q','W','A','S','D','F8','Escape','Esc'):
             with self.assertRaises(ValueError):
                 validate_binding('F',bad,current)
         self.assertEqual(validate_binding('F','G',current),'G')
@@ -81,6 +86,110 @@ class Validation(KeyBase):
         self.assertEqual(scans['Space'],57)
         self.assertEqual(virtual['settings_next'],ord('E'))
 
+    def test_only_padlocked_keyboard_keys_are_reserved(self):
+        from key_bindings import RESERVED_KEYS
+        self.assertEqual(RESERVED_KEYS,{'Ctrl','Space','Escape','Alt','Tab','Enter'})
+        self.assertEqual(set(OPTIONS),set(CATALOG)-RESERVED_KEYS)
+        for key in OPTIONS:
+            with self.subTest(key=key):
+                for action in set(ACTIONS)-{'assistant','Space'}:
+                    self.assertEqual(validate_binding(action,key.lower()),key)
+        for name in (*RESERVED_KEYS,'esc','ctrl','ALT','tab'):
+            with self.assertRaisesRegex(ValueError,'保留键'):
+                validate_binding('todo',name)
+            self.assertEqual(recover_bindings({'todo':name}),DEFAULTS)
+        self.assertEqual(validate_binding('Space','space'),'Space')
+        with self.assertRaisesRegex(ValueError,'锁定'):validate_binding('Space','G')
+
+    def test_bad_legacy_rows_do_not_break_unrelated_swaps_or_cascade_duplicates(self):
+        data=dict(DEFAULTS,Space='K',F='Tab',left='D',right='A',todo='F1',walk='F',back='W')
+        self.assertEqual(recover_bindings(data),dict(DEFAULTS,left='D',right='A',todo='F1'))
+        self.assertEqual(recover_bindings({'todo':'F8','assistant':'F2'}),
+                         dict(DEFAULTS,assistant='F2',todo='F8'))
+        self.assertEqual(recover_bindings({'assistant':'Space','todo':'F1'}),dict(DEFAULTS,todo='F1'))
+        self.assertEqual(recover_bindings({'assistant':'K'}),DEFAULTS)
+
+    def test_assistant_is_a_conflict_not_a_reserved_key_and_reload_is_atomic(self):
+        kb=KeyBindings(None,self.folder)
+        with self.assertRaisesRegex(ValueError,'助手启停'):kb.set_binding('todo','F8')
+        with self.assertRaisesRegex(ValueError,'待办'):kb.set_binding('assistant','F2')
+        with self.assertRaises(ValueError):kb.set_binding('assistant','K')
+        with patch('key_bindings.atomic_write_text',side_effect=OSError('disk')):
+            self.assertFalse(kb.set_binding('assistant','F12'))
+        self.assertEqual(key_catalog.hotkey_vk(),0x77)
+        kb.set_binding('assistant','f12')
+        kb.set_binding('todo','F8')
+        self.assertEqual(key_catalog.hotkey_vk(),0x7B)
+        self.assertNotIn('assistant',actions.SCANS)
+        self.assertNotIn('assistant',actions.VIRTUAL)
+        self.assertEqual(actions.VIRTUAL['todo'],0x77)
+        key_catalog.set_hotkey('F8')
+        reloaded=KeyBindings(None,self.folder)
+        self.assertEqual(key_catalog.hotkey_name(),'F12')
+        self.assertEqual(reloaded.bindings['todo'],'F8')
+        reloaded.reset()
+        self.assertEqual(key_catalog.hotkey_vk(),0x77)
+        self.assertEqual(actions.VIRTUAL['todo'],0x71)
+
+    def test_tasks_read_the_configured_shortcut_and_ignore_old_f8(self):
+        from threading import Event
+        import coffee,entry,game_exit
+        from key_bindings import load_trial_bindings
+        (self.folder/FILE).write_text('{"assistant":"F9"}',encoding='utf8')
+        load_trial_bindings(self.folder)
+        self.assertEqual(key_catalog.hotkey_name(),'F9')
+        kb=KeyBindings(None,self.folder/'runtime'/'automation')
+        kb.set_binding('assistant','F11')
+        kb.set_binding('walk','F8')
+        key_catalog.set_hotkey('F8')
+        load_trial_bindings(self.folder)
+        held={0x77}
+        stop=Event()
+        with patch('coffee.down',side_effect=held.__contains__),patch('entry.down',side_effect=held.__contains__), \
+             patch('actions.down',side_effect=held.__contains__),patch('game_exit.close_client') as close:
+            self.assertFalse(coffee.stop_requested(stop))
+            self.assertFalse(entry.pressed())
+            job=game_exit.ManagedExit((11,22,123.),None)
+            job.run()
+            cancel=close.call_args.args[4]
+            self.assertFalse(cancel(0))
+            held.add(0x7A)
+            self.assertTrue(entry.pressed())
+            self.assertTrue(coffee.stop_requested(stop))
+            self.assertTrue(cancel(0))
+            held.clear()
+            self.assertTrue(coffee.stop_requested(stop))
+
+    def test_todo_sends_the_configured_key_to_both_backends(self):
+        from vision import Seen
+        cfg=dict(actions.DEFAULTS,background=True,daily_nav=True,prepare_combat=True)
+        kb=KeyBindings(None,self.folder)
+        with (patch('actions.w') as win,patch('actions.down',return_value=False),
+              patch('actions.win32process.GetWindowThreadProcessId',return_value=(1,2)),
+              patch('actions.is_game',return_value=True),patch('actions.duration',return_value=0),
+              patch('actions.u.SendInput',return_value=1) as sent):
+            win.GetForegroundWindow.return_value=11
+            win.IsIconic.return_value=False
+            win.GetClientRect.return_value=(0,0,1280,720)
+            kb.set_binding('assistant','F12')
+            for key in ('F1','F8','F11','Left','End','PageUp','PageDown','Delete','Insert','Home'):
+                with self.subTest(key=key):
+                    kb.set_binding('todo',key)
+                    scan,vk=CATALOG[key]
+                    ext=int(key in ('Left','End','PageUp','PageDown','Delete','Insert','Home'))
+                    sent.reset_mock()
+                    actions.send('todo',False)
+                    actions.send('todo',True)
+                    self.assertEqual([(c.args[1]._obj.event.key.scan,c.args[1]._obj.event.key.flags)
+                                      for c in sent.call_args_list],[(scan,8|ext),(scan,10|ext)])
+                    win.PostMessage.reset_mock()
+                    self.assertTrue(actions.background_input(10,'todo',Seen('每日任务','todo'),
+                                                             cfg,lambda:True,(720,1280)))
+                    bits=(scan<<16)|1|(ext<<24)
+                    self.assertEqual([c.args for c in win.PostMessage.call_args_list],
+                                     [(10,actions.wc.WM_KEYDOWN,vk,bits),
+                                      (10,actions.wc.WM_KEYUP,vk,bits|0xc0000000)])
+
     def test_recover_keeps_valid_rows_and_rejects_bad_ones(self):
         out=recover_bindings({'F':'G','settings_prev':'Z','settings_next':'G',
                               'todo':'F8','hotel_card':3,'dodge':'W','extra':'X'})
@@ -94,6 +203,16 @@ class Validation(KeyBase):
 
 
 class Prompts(KeyBase):
+    def test_special_interaction_keys_have_verifiable_badges(self):
+        from vision import interaction_label,interaction_badge
+        for key,text in [('Up','↑'),('Down','↓'),('Right','→'),('Left','←'),('Delete','Del'),
+                         ('PageUp','PgUp'),('F1','[Ｆ１]'),('CapsLock','Caps Lock')]:
+            with self.subTest(key=key):
+                self.kb.set_binding('F',key)
+                self.assertEqual(interaction_label(),key)
+                self.assertTrue(interaction_badge(self.img,None,[(text,632,375)]))
+                self.assertFalse(interaction_badge(self.img,None,[('F',632,375)]))
+
     def test_quest_requires_matching_badge_and_matching_named_target(self):
         from quest import Quest,Objective
         obj=Objective('桥上的调查','询问莉莉丝',3)
@@ -248,6 +367,7 @@ class Storage(KeyBase):
     def test_init_applies_defaults_and_keeps_fixed_mappings(self):
         kb=KeyBindings(None,self.folder)
         for action,key in DEFAULTS.items():
+            if action=='assistant':continue
             scan,vk=CATALOG[key]
             self.assertEqual(actions.SCANS[action],scan)
             self.assertEqual(actions.VIRTUAL[action],vk)
@@ -320,6 +440,58 @@ class Page(KeyBase):
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
         cls.qt=QApplication.instance() or QApplication([])
+
+    def test_todo_accepts_f1_and_restores_it_after_reload(self):
+        kb=KeyBindings(None,self.folder)
+        page=kb.page
+        combo=kb.combos['todo']
+        self.assertEqual(combo.currentText(),'F2')
+        self.assertGreaterEqual(combo.findText('F8'),0)
+        for key in ('Ctrl','Alt','Space','Escape','Tab','Enter'):
+            self.assertEqual(combo.findText(key),-1)
+        self.assertFalse(kb.combos['Space'].isEnabled())
+        self.assertEqual(kb.combos['Space'].currentText(),'Space')
+        self.assertEqual(kb.combos['Space'].count(),1)
+        shortcut=kb.combos['assistant']
+        self.assertEqual(shortcut.currentText(),'F8')
+        self.assertEqual([shortcut.itemText(i) for i in range(shortcut.count())],
+                         [f'F{i}' for i in range(1,13)])
+        combo.setCurrentIndex(combo.findText('F1'))
+        self.qt.processEvents()
+        self.assertEqual(combo.currentText(),'F1')
+        self.assertEqual(read_bindings(kb.path)['todo'],'F1')
+        self.assertIn('待办',kb.status_label.text())
+        self.assertNotIn('保留键',kb.status_label.text())
+        reloaded=KeyBindings(None,self.folder)
+        second_page=reloaded.page
+        self.assertEqual(reloaded.combos['todo'].currentText(),'F1')
+        self.assertEqual((actions.SCANS['todo'],actions.VIRTUAL['todo']),(0x3B,0x70))
+        self.assertEqual(actions.VIRTUAL['menu'],0x1B)
+        with self.assertRaisesRegex(ValueError,'待办'):
+            reloaded.set_binding('F','F1')
+        reloaded.reset()
+        self.assertEqual((actions.SCANS['todo'],actions.VIRTUAL['todo']),(0x3C,0x71))
+        second_page.deleteLater()
+        page.deleteLater()
+
+    def test_hotkey_templates_translate_without_replacing_game_keys(self):
+        import i18n
+        self.addCleanup(i18n.set_language,i18n.get_language())
+        kb=KeyBindings(None,self.folder)
+        page=kb.page
+        self.addCleanup(page.deleteLater)
+        kb.set_binding('assistant','F11')
+        i18n.set_language('en_US')
+        self.assertIn('F11',kb.status_label.text())
+        self.assertIn('F11',i18n.t('停止任务    {hotkey}'))
+        self.assertEqual(i18n.translate_event('开局引导 · 等待松开 F11'),'Intro guide · Release F11 to continue')
+        kb.set_binding('todo','F8')
+        self.assertIn('Agenda',kb.status_label.text())
+        self.assertIn('F8',kb.status_label.text())
+        self.assertNotIn('F11',kb.status_label.text())
+        self.assertIn('Start / Stop Assistant',i18n.translate_event('F11 已被「助手启停」使用'))
+        i18n.set_language('zh_CN')
+        self.assertIn('待办',kb.status_label.text())
 
     def test_page_shows_hint_and_bindings_and_rejects_duplicate(self):
         from PySide6.QtWidgets import QWidget

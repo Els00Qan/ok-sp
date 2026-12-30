@@ -1,14 +1,18 @@
 """Shared window controls for the game selected by the host application."""
 import os
 from pathlib import Path
-from PySide6.QtCore import Qt,QPoint
-from PySide6.QtWidgets import QFrame,QHBoxLayout,QButtonGroup,QFileDialog,QMessageBox
+from PySide6.QtCore import QEvent,QPoint,QRectF,Qt,QTimer
+from PySide6.QtGui import QColor,QPainter
+from PySide6.QtWidgets import QGridLayout,QHBoxLayout,QButtonGroup,QFileDialog,QMessageBox,QSizePolicy
 from qfluentwidgets import FluentIcon as Icon,RadioButton
-from panel_kit import Button,label,caption,layout,scroll,rule,toggle,colors,stylesheet
+from panel_kit import Button,label,caption,layout,scroll,rule,surface,toggle,colors,stylesheet
 from screen import CAPTURE_HEALTH,Capture
 from diagnostics import build_diagnostics,with_child_capture
 from update_ui import VERSION
 import i18n
+import liquid_glass
+import glass_fluent
+import glass_styles
 
 
 METHODS=(
@@ -34,21 +38,28 @@ def configure(p,cfg):
     p.mouse_guard=cfg.get('mouse_guard',True)
 
 
-class WindowPanel(QFrame):
+class WindowPanel(liquid_glass.GlassBar):
     def __init__(self,p,logs):
-        super().__init__(p,Qt.Popup | Qt.FramelessWindowHint)
+        super().__init__('windowOptions')
+        self.setParent(p,Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
         self.p=p
         self.logs=logs
-        self.setObjectName('windowOptions')
         self.setAttribute(Qt.WA_DeleteOnClose,False)
-        root=layout(self,margins=(16,12,14,12),gap=8)
+        root=layout(self,margins=(16,13,16,12),gap=8)
         head=QHBoxLayout()
         root.addLayout(head)
-        head.addWidget(label('游戏窗口',17,True))
+        title=label('游戏窗口',17,True,elide=True)
+        title.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Preferred)
+        title.setMinimumWidth(60)
+        head.addWidget(title)
         self.status=label('',12,ink='chip')
         head.addWidget(self.status)
         head.addStretch()
-        head.addWidget(Button('flat',icon=Icon.CLOSE,slot=self.hide,height=28))
+        self.dismiss=Button('flat',icon=Icon.CLOSE,slot=self.hide,height=28)
+        self.dismiss.setFixedWidth(28)
+        i18n.bind_attr(self.dismiss,'setAccessibleName','收起')
+        head.addWidget(self.dismiss)
         row=QHBoxLayout()
         root.addLayout(row)
         row.addWidget(label('PC  ·  SilverPalaceClient-Win64-Shipping.exe',12,ink='dim',elide=True,tr=False),1)
@@ -57,9 +68,10 @@ class WindowPanel(QFrame):
         i18n.bind_attr(row.itemAt(1).widget(),'setToolTip','重新检测游戏窗口')
         self.preview=Button('secondary','截图预览',Icon.CAMERA,self.probe,31)
         row.addWidget(self.preview)
-        area=scroll()
+        self.area=area=scroll()
+        area.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Ignored)
         root.addWidget(area,1)
-        content=layout(area.widget(),margins=(0,0,6,1),gap=5)
+        content=layout(area.widget(),margins=(0,0,9,1),gap=6)
         content.setAlignment(Qt.AlignTop)
         self.interact=self.radios(content,'交互方式',INPUTS,self.input)
         self.child=Button('secondary','打开独立桌面（测试）',Icon.FULL_SCREEN,self.child_desktop,34)
@@ -76,7 +88,7 @@ class WindowPanel(QFrame):
         content.addLayout(cursor)
         title='前后台鼠标操作短时保护'
         self.guard=toggle(p.mouse_guard,title)
-        i18n.bind_attr(self.guard,'setToolTip','移动、点击、滚轮和转向时短暂忽略实体鼠标输入，单次最多 0.2 秒。持续普攻不长锁，切换游戏焦点或按 F8 即解除。键盘仍可用。')
+        i18n.bind_attr(self.guard,'setToolTip','移动、点击、滚轮和转向时短暂忽略实体鼠标输入，单次最多 0.2 秒。持续普攻不长锁，切换游戏焦点或按 {hotkey} 即解除。键盘仍可用。')
         self.guard.checkedChanged.connect(self.set_guard)
         guard=QHBoxLayout()
         guard.addWidget(caption(title),1)
@@ -89,29 +101,40 @@ class WindowPanel(QFrame):
         marks.addWidget(self.marks)
         content.addLayout(marks)
         rule(root)
-        footer=QHBoxLayout()
-        root.addLayout(footer)
-        footer.setSpacing(3)
-        footer.addWidget(Button('flat','导出诊断包',Icon.DOWNLOAD,self.export))
-        footer.addWidget(Button('flat','日志目录',Icon.FOLDER,self.open_logs))
-        footer.addWidget(Button('flat','查看日志',Icon.HISTORY,lambda:self.navigate('logs')))
+        self.footer=QGridLayout()
+        root.addLayout(self.footer)
+        self.footer.setSpacing(3)
         self.ocr=Button('flat','OCR',Icon.SEARCH,lambda:self.probe(ocr=True),tr=False)
         i18n.bind_attr(self.ocr,'setToolTip','只识别当前游戏画面中的文字，结果仅在本机显示')
-        footer.addWidget(self.ocr)
-        footer.addStretch()
+        self.footer_buttons=(Button('flat','导出诊断包',Icon.DOWNLOAD,self.export),
+                             Button('flat','日志目录',Icon.FOLDER,self.open_logs),
+                             Button('flat','查看日志',Icon.HISTORY,lambda:self.navigate('logs')),self.ocr)
+        self._columns=0
+        self._fit_actions(516)
+        # Move and Resize arrive together while dragging a corner. Read the
+        # anchor after the toolbar has laid out its new contents.
+        self._reposition=QTimer(self)
+        self._reposition.setSingleShot(True)
+        self._reposition.timeout.connect(self._place_if_open)
+        p.installEventFilter(self)
+        p.capture_link.installEventFilter(self)
 
     def radios(self,content,title,spec,select):
-        heading=caption(title)
-        heading.setContentsMargins(0,5,0,2)
+        heading=label(title,13,True,ink='dim')
+        heading.setContentsMargins(4,4,0,1)
         content.addWidget(heading)
+        frame=surface('inset')
+        content.addWidget(frame)
+        options=layout(frame,margins=(4,4,4,4),gap=2)
         group=QButtonGroup(self)
         rows={}
         for key,name,hint in spec:
-            row=Button('task',height=55)
+            row=Button('task',height=51)
             row.setCheckable(True)
             i18n.bind_attr(row,'setAccessibleName',name)
+            i18n.bind_attr(row,'setToolTip',hint)
             group.addButton(row)
-            line=layout(row,True,(11,0,10,0),6)
+            line=layout(row,True,(11,3,10,3),6)
             indicator=RadioButton()
             indicator.setFixedWidth(23)
             indicator.setFocusPolicy(Qt.NoFocus)
@@ -119,12 +142,12 @@ class WindowPanel(QFrame):
             row.toggled.connect(indicator.setChecked)
             line.addWidget(indicator)
             texts=layout(None,gap=1)
-            texts.addWidget(label(name,13,True))
+            texts.addWidget(label(name,13,True,elide=True))
             texts.addWidget(label(hint,12,ink='dim',elide=True))
             line.addLayout(texts,1)
             row.clicked.connect(lambda _,value=key:select(value))
             rows[key]=row
-            content.addWidget(row)
+            options.addWidget(row)
         return rows
 
     def refresh(self):
@@ -155,18 +178,90 @@ class WindowPanel(QFrame):
         self.hide()
         request_desktop(self.p)
 
+    @property
+    def _glass(self):
+        # Qt.Popup is a window in its own right. Its buttons and switches
+        # look up the material on this window, not on the owning shell.
+        return getattr(self.p,'_glass',None)
+
+    def _material(self):
+        scene=self._glass
+        if not scene:self.clear_material()
+        extra=(liquid_glass.stylesheet(scene.dark,scene.frosted)+glass_styles.fields(scene.dark)
+               if scene else '')
+        self.setStyleSheet(stylesheet(colors())+extra)
+        glass_fluent.apply(self)
+        for button in self.findChildren(Button):button.refresh()
+        self.update()
+
+    def paintEvent(self,event):
+        scene=self._glass
+        if not scene or scene.frosted:
+            # A separate popup does not inherit the shell's native blur.
+            # Provide contrast under the shared lens without squaring its corners.
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                if not scene:
+                    palette=colors()
+                    painter.setPen(QColor(palette['edge']))
+                    painter.setBrush(QColor(palette['panel']))
+                    painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5,.5,-.5,-.5),10,10)
+                    return
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(11,22,43,232) if scene.dark else QColor(241,247,255,234))
+                painter.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),23,23)
+        super().paintEvent(event)
+
+    def eventFilter(self,obj,event):
+        if self.isVisible() and (obj is self.p or obj is self.p.capture_link):
+            if event.type() in (QEvent.Move,QEvent.Resize):
+                self._reposition.start(0)
+            elif event.type()==QEvent.StyleChange and obj is self.p:self._material()
+            elif event.type()==QEvent.Hide:self.hide()
+        return super().eventFilter(obj,event)
+
+    def event(self,event):
+        if event.type()==QEvent.WindowDeactivate and self.isVisible():self.hide()
+        return super().event(event)
+
+    def _fit_actions(self,width):
+        needed=sum(button.sizeHint().width() for button in self.footer_buttons)+3*self.footer.spacing()
+        columns=4 if needed<=width-34 else 2
+        if columns!=self._columns:
+            self._columns=columns
+            for index,button in enumerate(self.footer_buttons):
+                self.footer.addWidget(button,*divmod(index,columns))
+
     def open_panel(self):
         self.refresh()
-        anchor=self.p.capture_link
-        rect=anchor.screen().availableGeometry()
-        self.setStyleSheet(stylesheet(colors())+'#windowOptions{background:%s;border:1px solid %s;border-radius:10px}'%
-                           (colors()['panel'],colors()['edge']))
-        self.resize(496,min(540,rect.height()-22))
-        pos=anchor.mapToGlobal(QPoint(0,anchor.height()+6))
-        self.move(max(rect.left(),min(pos.x(),rect.right()-self.width())),
-                  max(rect.top(),min(pos.y(),rect.bottom()-self.height())))
+        self._material()
+        self._position_panel()
+        self.area.verticalScrollBar().setValue(0)
         self.show()
         self.raise_()
+
+    def _place_if_open(self):
+        if self.isVisible():
+            self._position_panel()
+
+    def _position_panel(self):
+        anchor=self.p.capture_link
+        rect=anchor.screen().availableGeometry().adjusted(8,8,-8,-8)
+        pos=anchor.mapToGlobal(QPoint(0,anchor.height()+6))
+        above=anchor.mapToGlobal(QPoint(0,-6)).y()-rect.top()
+        below=rect.bottom()+1-pos.y()
+        width=min(516,rect.width())
+        self._fit_actions(width)
+        self.layout().activate()
+        # Only the body scrolls. Reserve exactly the fixed header/footer and
+        # leave the remaining space for the hints at their actual wrap width.
+        margins=self.layout().contentsMargins()
+        body=self.area.widget().layout().heightForWidth(width-margins.left()-margins.right())
+        height=min(self.minimumSizeHint().height()+body,rect.height(),max(320,above,below))
+        self.resize(width,height)
+        y=pos.y() if below>=above else rect.top()+above-self.height()
+        self.move(max(rect.left(),min(pos.x(),rect.right()+1-self.width())),
+                  max(rect.top(),min(y,rect.bottom()+1-self.height())))
 
     def prefer(self,key):
         configure(self.p,dict(capture_preference=key,show_marks=self.p.show_marks,cursor_sync=self.p.cursor_sync,

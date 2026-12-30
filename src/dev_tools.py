@@ -19,7 +19,7 @@ from shiboken6 import isValid as _qt_is_valid
 
 from diagnostics import VERSION, build_diagnostics, with_child_capture
 import i18n
-from panel_kit import Button, Glyph, caption, label, layout, rule, scroll, surface
+from panel_kit import split_row, Button, Glyph, caption, label, layout, rule, scroll, surface
 
 try:
     from screen import CAPTURE_HEALTH, game_window_issue, locate, read_only, redact_preview_uid
@@ -389,13 +389,12 @@ class DeveloperTools:
 
         viewer = surface()
         box = layout(viewer, margins=(18, 15, 18, 15), gap=10)
-        row = layout(None, True, gap=10)
-        box.addLayout(row)
-        row.addWidget(label('模板库', 13, True))
+        bank, row = split_row(box)
+        bank.addWidget(label('模板库', 13, True))
         self.bank_combo = ComboBox()
         self.bank_combo.setMinimumWidth(190)
         self.bank_combo.currentIndexChanged.connect(self._bank_changed)
-        row.addWidget(self.bank_combo)
+        bank.addWidget(self.bank_combo)
         row.addWidget(label('模板', 13, True))
         self.template_combo = ComboBox()
         self.template_combo.setMinimumWidth(310)
@@ -408,9 +407,7 @@ class DeveloperTools:
         self.preview_label = QLabel(i18n.t('暂无可用模板'))
         self.preview_label.setAlignment(Qt.AlignCenter)
         self.preview_label.setFixedSize(220, 160)
-        self.preview_label.setStyleSheet(
-            'background:#101016;color:#abb9c8;border-radius:6px;'
-            'font:13px "Microsoft YaHei UI"')
+        self.preview_label.setProperty('preview', True)
         preview_row.addWidget(self.preview_label)
         details = layout(None, gap=5)
         preview_row.addLayout(details, 1)
@@ -441,9 +438,7 @@ class DeveloperTools:
         self.live_label = QLabel(i18n.t('等待只读检测画面'))
         self.live_label.setAlignment(Qt.AlignCenter)
         self.live_label.setFixedSize(320, 180)
-        self.live_label.setStyleSheet(
-            'background:#101016;color:#abb9c8;border-radius:6px;'
-            'font:13px "Microsoft YaHei UI"')
+        self.live_label.setProperty('preview', True)
         result_row.addWidget(self.live_label)
         right = layout(None, gap=8)
         result_row.addLayout(right, 1)

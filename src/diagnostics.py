@@ -29,7 +29,7 @@ except Exception:
 LOG_LIMIT=2_000_000
 EVENT_LIMIT=200_000
 SENSITIVE_KEY=re.compile(r'(^|_)(path|token|secret|password|passwd|account|uid|user|username|'
-                         r'hwnd|pid|window_title|email|cdkey|cd_key|key)($|_)',re.I)
+                         r'hwnd|pid|window_title|email|cdkey|cd_key|key|webhook|nickname|authorization|recipient|chat_id)($|_)',re.I)
 PROFILE_PATH=re.compile(r'(?i)[a-z]:[\\/]users[\\/][^\\/\r\n"<>|]+(?=[\\/])')
 PRIVATE_VALUE=re.compile(r'(?i)(?:\b(?:uid|hwnd|pid|account|password|passwd|token|secret|cd[-_]?key)\b|账号|帐号)'
                          r'\s*[:=：#]\s*(?:"[^"\r\n]*"|[^\s，,;；]+)')
@@ -151,15 +151,31 @@ class MemorySpan:
         self.number=0
 
 
+# Redact credential-bearing callback URLs before the more general ID rules
+# split them. The same filter protects notification history and diagnostic ZIPs.
+PUSH_URL=re.compile(
+    r'(?i)https?://(?:qyapi\.weixin\.qq\.com/cgi-bin/webhook/'
+    r'|(?:canary\.|ptb\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/'
+    r'|api\.telegram\.org/bot|(?:www\.)?pushplus\.plus/send\?)'
+    r'[^\s"<>，；]+')
+PUSH_AUTH=re.compile(
+    r'(?i)(?:\bauthorization|[?&](?:access_token|token|key))\s*[:=：]\s*'
+    r'(?:(?:bot|bearer|basic)\s+)?[^\s"<>，；&]+')
+
+
+def redact_delivery(value):
+    return PUSH_AUTH.sub('<redacted>',PUSH_URL.sub('<redacted>',str(value)))
+
+
 def redact_text(value):
-    text=PROFILE_PATH.sub(r'C:/Users/redacted',str(value))
+    text=PROFILE_PATH.sub(r'C:/Users/redacted',redact_delivery(value))
     text=PATH_VALUE.sub('<path>',text)
     text=PRIVATE_VALUE.sub('<redacted>',text)
     return UID_TEXT.sub('<id>',EMAIL.sub('<email>',text))
 
 
 def redact(value,key=''):
-    if key and SENSITIVE_KEY.search(str(key)):return '<redacted>'
+    if key and SENSITIVE_KEY.search(str(key).replace(' ','_')):return '<redacted>'
     if isinstance(value,dict):
         return {str(k):redact(v,k) for k,v in value.items()}
     if isinstance(value,(list,tuple)):
@@ -207,7 +223,7 @@ def _combat_files(rows, status):
     summary=dict(current=status,defense_sent=counts,segments=segments,
                  note='仅统计本次日志窗口内已发送的按键，含补按。提示消失不能证明化解或闪避成功。')
     events=[r for r in rows if r.get('kind') in
-            ('defense_feedback','attack_feedback','attack_resumed','skill_feedback')]
+            ('defense_feedback','defense_hp','defense_skipped','attack_feedback','attack_resumed','skill_feedback')]
     return {'input-health.json':_json(summary),'combat-feedback.json':_json(events)}
 
 

@@ -2,6 +2,13 @@
 import cv2
 import numpy as np
 
+from resource_slots import slot_names, slot_ready
+from resource_marks import heavy_round, magazine_rounds, track_visible
+
+# 15012 needs 25 units out of 80 in the normal stance. Round up when
+# comparing with an integer percentage, so that 31 percent cannot authorize it.
+FIRE_MIN_PERCENT=(25*100+80-1)//80
+
 # The reactor meter is the disc between the four portraits. Its centre is the
 # centroid of the portrait slots, so it stays put whatever the party order is.
 PORTRAIT_CENTRES=((130,534),(78,606),(149,659),(196,589))
@@ -32,7 +39,7 @@ def reactor(img):
     the charge surface is uneven and the full glow clips it. A frame that
     cannot be measured returns None rather than a guess.
     """
-    if not isinstance(img,np.ndarray) or img.shape!=(720,1280,3):
+    if not _hud(img):
         return None
     hsv=cv2.cvtColor(img[_RY,_RX].reshape(1,-1,3),cv2.COLOR_BGR2HSV)
     # A covered or solid frame cannot establish either empty or full.
@@ -63,176 +70,241 @@ def reactor_state(reading):
     return 'empty' if percent<=REACTOR_EMPTY else 'partial'
 
 
+def _hud(img):
+    return isinstance(img, np.ndarray) and img.shape == (720, 1280, 3) and img.dtype == np.uint8
+
+
+def _prefix(lit, tolerance=5):
+    """A bar fills from one end. Reject effects or disconnected highlights."""
+    n = int(lit.sum())
+    if len(lit) == 0 or np.count_nonzero(~lit[:n]) > tolerance:
+        return None
+    return round(100*n / len(lit))
+
+
 def gauge(img, rid):
     """Percent fill and a lit centre sword. Missing evidence is not zero."""
-    if img is None or img.shape != (720, 1280, 3):
+    if not _hud(img):
         return None
     sword = False
     if rid == '1501':
         # The gold bar sits above HP. The central sword lights on the last stack.
         b, g, r = img[650:654, 566:747].mean(axis=0).T
-        if (img[648:650, 567:740, 2].max(axis=0) > 140).mean() < .65:
+        blue, green, red = img[648:650, 567:740].mean(axis=0).T
+        rim = (red > 130) & (red-blue > 55) & (red-green > 22)
+        if rim.mean() < .65:
             return None
         lit = (g > 145) & (r > 190) & (r - b > 50)
         blade = img[619:637, 644:649]
         sword = bool(((blade[:, :, 1] > 170) & (blade[:, :, 2] > 210)
                       & (blade[:, :, 0] < 160)).mean() > .60)
     elif rid == '1502':
-        # Blue shield resource has a silver rim. Area effects may wash it out.
+        # A silver edge under the blue shield. A similarly bright red or
+        # purple gauge from the preceding character cannot prove an empty bar.
         b, g, r = img[654:658, 554:738].mean(axis=0).T
-        if (img[659, 559:736].max(axis=1) > 100).mean() < .70:
+        blue, green, red = img[659, 559:736].astype(np.int16).T
+        silver = (blue > 92) & (blue >= red-12) & (green > 85) & (blue-green < 32)
+        if silver.mean() < .63 or (r > b+14).mean() > .25:
             return None
         lit = (b > 137) & (g > 113) & (b - r > 13)
+        # On character entry the shield briefly paints a full grey strip
+        # before its actual blue fill. Never use that flash as a spend baseline.
+        if lit.mean() > .75 and (b-r)[lit].mean() < 40:
+            return None
     else:
         return None
-    fill = int(lit.sum())
-    if (~lit[:fill]).sum() > 7 or ((b > 245) & (r > 245)).mean() > .95:
+    if ((b > 245) & (r > 245)).mean() > .95 or np.ptp(img[646:662, 559:735, 1]) < 12:
         return None
-    return round(100 * fill / len(lit)), sword
+    value = _prefix(lit, 7)
+    return None if value is None else (value, sword)
+
+
+# Both detective variants have six bullets and 100 gravity units. Read the
+# marks and the fill separately so one obscured bar never zeros the other.
+DETECTIVES = ('1001', '1002')
+
+
+def _gravity_track(img):
+    # The purple stroke runs along the bottom and the fill sits just above it.
+    b, g, r = img[659, 541:738].astype(np.int16).T
+    blue_edge = (b > 52) & (b-g > 12) & (b-r > 9)
+    if blue_edge.mean() < .66:
+        # The full-state pulse washes the bottom border white. It must
+        # still have an unbroken purple top rail, a white fill along its
+        # entire length, and the six signed cartridge marks above it.
+        rail = img[651:654, 541:738].mean(axis=0)
+        bright = img[654:658, 533:747].min(axis=2).mean(axis=0)
+        if (np.min(bright) < 170 or np.mean(bright) < 210
+                or (rail[:, 0]-rail[:, 1] > 32).mean() < .75
+                or (rail[:, 0]-rail[:, 2] > 20).mean() < .80
+                or magazine_rounds(img) is None):
+            return False
+    top = img[652:654, 541:738].mean(axis=0)
+    return bool((top[:, 0] > top[:, 1]+8).mean() >= .6 and
+                np.ptp(img[651:661, 541:738, 0]) > 22)
 
 
 def bullets(img, rid):
-    """Round-mark resource such as ammo pips, as a percentage of capacity."""
-    if img is None or img.shape != (720, 1280, 3):
+    """Read the six diagonal marks. Empty requires a visible track."""
+    if rid not in DETECTIVES or not _hud(img):
         return None
-    if rid == '1001' or rid == '1509':
-        # Six bright marks left of the gravity bar. Same window as the trial.
-        pips = img[639:650, 533:605].min(axis=2) > 185
-        marks = pips.reshape(11, 6, 12).sum(axis=(0, 2)) > 13
-        if np.any(marks[1:] & ~marks[:-1]) or pips.mean() > .61:
-            return None
-        count = int(marks.sum())
-        # All six dark is the same picture as no HUD at all. Only report a
-        # reading when the track itself is present, which shows as at least
-        # one lit mark; otherwise "not full" would be true on any frame.
-        if count == 0:
-            return None
+    return ammo_marks(img) if _gravity_track(img) else None
+
+
+def ammo_marks(img):
+    """Low-level mark count for a previously located detective HUD."""
+    count = magazine_rounds(img)
+    if count is not None:
         return round(100 * count / 6)
-    return None
-
-
-# Some characters carry two bars stacked: 雾宁 has the ammo marks above and a
-# charge bar below. The two are read separately so a script can branch on
-# either; the slot table maps each role to the one it is configured for.
-CHARGE_TRACK=(495,720)      # 720p x span of the charge track
-CHARGE_ROW=655              # 720p y of the fill, one row through its middle
-CHARGE_PALE=165             # the fill is brighter than the empty track
-CHARGE_SAT=95               # and much less saturated
+    pips = img[639:650, 533:605].min(axis=2) > 185
+    marks = pips.reshape(11, 6, 12).sum(axis=(0, 2)) > 13
+    if np.any(marks[1:] & ~marks[:-1]) or pips.mean() > .61:
+        return None
+    return round(100*int(marks.sum()) / 6)
 
 
 def charge(img, rid):
-    """Percent fill of the charge bar under the ammo marks, or None.
-
-    雾宁's second bar. It fills continuously rather than in pips, so the fill
-    is read as the fraction of the track that is pale. A frame where the track
-    cannot be located returns None rather than a guess.
-    """
-    if img is None or img.shape != (720, 1280, 3):
+    """Gravity below the bullets, including both ends of the actual track."""
+    if rid not in DETECTIVES or not _hud(img):
         return None
-    if rid != '1001':
-        return None
-    row = img[CHARGE_ROW:CHARGE_ROW + 2, CHARGE_TRACK[0]:CHARGE_TRACK[1]]
-    if row.size == 0:
-        return None
-    hsv = cv2.cvtColor(row, cv2.COLOR_BGR2HSV)
-    # A single column counts as filled when either of its two rows is pale,
-    # because the bar is a few pixels tall and the fill is uneven.
-    pale = (hsv[..., 2] > CHARGE_PALE) & (hsv[..., 1] < CHARGE_SAT)
-    filled = pale.any(axis=0)
-    total = int(filled.size)
-    if total < 20:
-        return None
-    # The track has a frame at both ends; require it so a missing bar is not
-    # read as a full one.
-    ends = int(pale[:, :3].any()) + int(pale[:, -3:].any())
-    if ends == 0:
-        return None
-    return round(100 * int(filled.sum()) / total)
+    return gravity_fill(img) if _gravity_track(img) else None
 
 
-# 汀思黎 carries three cartridges along a lance under the HP bar. A charged
-# cartridge has a pale cyan core; an empty one is just dark blue. Percent is
-# the number of charged cartridges out of three.
-LANCE_CARTRIDGES=((520,572),(574,616),(618,662))
-LANCE_ROW=(639,654)
-LANCE_CORE_V=215
-LANCE_CORE_S=150
-LANCE_CORE_SHARE=.30
+def gravity_fill(img):
+    strip = img[654:658, 533:747]
+    lit = strip.min(axis=2).mean(axis=0) > 121
+    if (strip[:, :, 2].mean(axis=0) > strip[:, :, 0].mean(axis=0)+25).mean() > .2:
+        return None
+    return _prefix(lit, 8)
 
 
 def lance(img, rid):
-    """Percent of 汀思黎's three charged cartridges, or None without a HUD."""
-    if rid != '1509' or img is None or img.shape != (720, 1280, 3):
+    """Three cartridges. The dark-blue track is required even at zero."""
+    if rid != '1509' or not _hud(img):
         return None
-    band = img[LANCE_ROW[0]:LANCE_ROW[1], 520:662]
-    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
-    if (hsv[..., 2] < 130).mean() > .8:
+    band = img[639:654, 520:662]
+    b, g, r = band.astype(np.int16).transpose(2, 0, 1)
+    blue = (b > 102) & (b-r > 26) & (b-g > 6)
+    if blue.mean() < .47 or np.ptp(img[637:657, 517:664, 0]) < 26:
         return None
-    filled = 0
-    for x0, x1 in LANCE_CARTRIDGES:
-        patch = hsv[:, x0 - 520:x1 - 520]
-        core = (patch[..., 2] > LANCE_CORE_V) & (patch[..., 1] < LANCE_CORE_S)
-        filled += int(core.mean() >= LANCE_CORE_SHARE)
-    return round(100 * filled / len(LANCE_CARTRIDGES))
+    # Cartridges discharge from the left. During firing the second can
+    # remain loaded while the first is already empty. Ignore the blue flare.
+    core = cv2.cvtColor(band[7:14], cv2.COLOR_BGR2GRAY) > 199
+    marks = [core[:, x:x+31].mean() >= .21 for x in (13, 57, 101)]
+    return round(100*sum(marks)/3)
 
 
-# Each character carries its own resource bars under the portraits, drawn in its
-# own colour at its own place. A role may have more than one: 雾宁 has ammo marks
-# and a charge bar stacked. These are the readers calibrated so far; the rest are
-# added one character at a time, each needing its own window measured against
-# real captures. Adding a row is all a new character needs.
-SLOT_READERS={
-    '1501':(gauge,),
-    '1502':(gauge,),
-    '1001':(bullets,charge),   # ammo marks above, charge below
-    '1509':(lance,),
-}
-# Names a script may use to pick a slot explicitly, for roles with several.
-SLOT_NAMES={'ammo':bullets,'charge':charge,'gauge':gauge,'lance':lance}
-
-
-def slot_meter(img,rid=None,name=None):
-    """Percent of the on-field character's resource bar, or None.
-
-    ``name`` picks one bar when the role has several, as 雾宁 does: ``ammo``
-    is the marks above, ``charge`` the fill below. Without a name the role's
-    first bar is read, which is the one a single-bar role has.
-
-    ``None`` means the bar cannot be read: an uncalibrated character, a frame
-    that is not a battle HUD, or a bar hidden behind an effect. A script that
-    branches on this must treat None as "condition not met", never as zero.
-    """
-    if rid is None:
+def rpm(img, rid):
+    """Chainsaw speed (120 units). Keep the two fixed diamonds out of fill."""
+    if rid != '1011' or not _hud(img):
         return None
-    readers=SLOT_READERS.get(rid)
-    if not readers:
+    for x in (631, 691):
+        diamond = img[648:663, x-2:x+3].min(axis=2)
+        if (diamond.max(axis=1) > 150).sum() < 9:
+            return None
+    # Before reaching 40, the prefix is silver. After that it turns pink.
+    track = img[654:658, 577:750].mean(axis=0)
+    lit = (track[:, 2] > 142) & (track[:, 1] > 75)
+    for x in (631-577, 691-577):
+        lit[x-4:x+4] = lit[x-5] and lit[x+4]
+    if np.ptp(img[647:664, 615:710, 1]) < 34:
+        return None
+    return _prefix(lit)
+
+
+def _candy_track(img):
+    # Orange borders on both sides of the horizontal meter. These remain
+    # visible at zero, well away from the moving glow and the separate jar.
+    b, g, r = img[(652, 659), 532:746].astype(np.int16).transpose(2, 0, 1)
+    return bool(((r > 117) & (r-b > 38) & (r > g+15)).mean(axis=1).min() >= .66
+                and np.ptp(img[649:662, 526:750, 1]) > 23)
+
+
+def fluff(img, rid):
+    """Jump stacks, in quarters. Ignore the travelling highlight between steps."""
+    if rid != '1505' or not _hud(img) or not _candy_track(img):
+        return None
+    b, g, r = img[654:658, 528:749].mean(axis=0).T
+    value = _prefix((r > 166) & (g > 81) & (r >= b))
+    if value is None:
+        return None
+    step = round(value/25)*25
+    return step if abs(value-step) <= 6 else None
+
+
+def sugar(img, rid):
+    """The candy jar fills vertically and independently of the jump stacks."""
+    if rid != '1505' or not _hud(img) or not _candy_track(img):
+        return None
+    cap = img[645:653, 768:789].mean(axis=1)
+    if not ((cap[:, 2] > 105) & (cap[:, 2] > cap[:, 0]+35)).any():
+        return None
+    b, g, r = img[654:677, 773:784].mean(axis=1).T
+    return _prefix(((r > 143) & (g > 80) & (r > b+12))[::-1], 1)
+
+
+def _fist_track(img):
+    # The fist's two circular markers are to the right of the gold bar.
+    # Both must be either dark holes or highlighted gold, never plain scenery.
+    out = []
+    for x in (716, 729):
+        b, g, r = img[650:655, x-2:x+3].mean(axis=(0, 1))
+        if r > 184 and g > 152 and r-b > 17:
+            out.append(True)
+        elif max(r, g, b) < 148:
+            out.append(False)
+        else:
+            return None
+    if out[1] and not out[0]:
+        return None
+    rim = img[644:649, 696:742].max(axis=2)
+    if (rim > 148).mean() < .5 or np.ptp(img[645:664, 697:748, 0]) < 27:
+        return None
+    return sum(out)
+
+
+def experience(img, rid):
+    """Street experience (60 units)."""
+    if rid != '1006' or not _hud(img) or _fist_track(img) is None:
+        return None
+    b, g, r = img[651:656, 540:705].mean(axis=0).T
+    if ((b > r+15) | (g > r+16)).mean() > .12:
+        return None
+    lit = (r > 115) & (g > 92) & (r > b+29)
+    # Sparks from the gold dots cross an otherwise dark track. Count only
+    # the prefix before the first clear gap. A long second band is ambiguous.
+    gaps = np.flatnonzero(~lit[:-2] & ~lit[1:-1] & ~lit[2:])
+    if gaps.size:
+        if lit[gaps[0]:].sum() > 8:
+            return None
+        lit[gaps[0]:] = False
+    return _prefix(lit)
+
+
+def instinct(img, rid):
+    """Combat instinct, two separate dots."""
+    if rid != '1006' or not _hud(img):
+        return None
+    count = _fist_track(img)
+    return None if count is None else 50*count
+
+
+SLOT_NAMES = {'ammo': bullets, 'charge': charge, 'lance': lance, 'heavy': heavy_round, 'gauge': gauge,
+              'rpm': rpm, 'fluff': fluff, 'sugar': sugar,
+              'experience': experience, 'instinct': instinct}
+
+
+def slot_meter(img, rid=None, name=None):
+    """Return one named reading, defaulting to the first bar. None is unknown."""
+    names = slot_names(rid)
+    if not names:
         return None
     if name is None:
-        reader=readers[0]
-    else:
-        reader=SLOT_NAMES.get(name)
-        if reader is None or reader not in readers:
-            return None
-    reading=reader(img,rid)
-    if reading is None:
+        name = names[0]
+    if name not in names or not track_visible(img, rid):
         return None
-    return reading[0] if isinstance(reading,tuple) else reading
-
-
-def slot_names(rid=None):
-    """The bars this role has, in the order a script may name them."""
-    readers=SLOT_READERS.get(rid) or ()
-    out=[]
-    for reader in readers:
-        for name,fn in SLOT_NAMES.items():
-            if fn is reader and name not in out:
-                out.append(name)
-    return tuple(out)
-
-
-def slot_ready(rid=None):
-    """Whether this character has a calibrated resource bar."""
-    return rid in SLOT_READERS
+    reading = SLOT_NAMES[name](img, rid)
+    return reading[0] if isinstance(reading, tuple) else reading
 
 
 def reactor_full(img):

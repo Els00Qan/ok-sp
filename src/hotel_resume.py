@@ -2,7 +2,7 @@
 import re
 import numpy as np
 from hotel_setup import TIERS, ROMAN, names, level_info, tier_target, StayRetry
-from hotel_route import NAV_RECHECK_MAX, PREFIX, floor_number, room_view
+from hotel_route import NAV_RECHECK_MAX, PREFIX, floor_number, room_view, scenery_delta
 from vision import Seen
 import detail_log
 
@@ -175,9 +175,26 @@ def reset_message(v,img):
 def weekly_overlay(v,img):
     """Week rollover can cover the saved-room controls with a reward grid."""
     rows=v.words(img,345,196,965,310,.8,2)
-    if not any(t=='每周报酬' and abs(x-452)<16 and abs(y-231)<10 for t,x,y in rows):return
-    if [t for t,x,y in rows if abs(y-275)<8]!=['500','1000','1500','2000','2500','3000']:return
-    if any(t=='功绩进度' and abs(x-1070)<22 and abs(y-505)<12
+    cn=any(t=='每周报酬' and abs(x-452)<16 and abs(y-231)<10 for t,x,y in rows)
+    en=any(t=='WeeklyEarnings' and abs(x-504)<16 and abs(y-231)<10 for t,x,y in rows)
+    if cn==en:return
+    cells=[(t,x) for t,x,y in rows if abs(y-275)<8]
+    marks=['500','1000','1500','2000','2500','3000']
+    if en:
+        cells.sort(key=lambda p:p[1])
+        # The progress fill can split off the leading 1 of 1500. Require a
+        # separate exact read of that cell, not an assumed threshold.
+        if (len(cells)==7 and cells[2][0]=='1' and 560<=cells[2][1]<=580
+                and cells[3][0]=='500' and 590<=cells[3][1]<=610):
+            cells.pop(2)
+        if len(cells)!=6 or any(abs(x-(392+100*i))>16 for i,(_,x) in enumerate(cells)):return
+        if cells[2][0]=='500':
+            retry=v.words(img,542,260,639,290,.8,2)
+            if len(retry)!=1 or retry[0][0]!='1500' or abs(retry[0][1]-592)>16 or abs(retry[0][2]-275)>7:return
+            cells[2]=('1500',retry[0][1])
+    if [t for t,x in cells]!=marks:return
+    label='功绩进度' if cn else 'MeritProgress'
+    if any(t==label and abs(x-1070)<22 and abs(y-505)<12
            for t,x,y in v.words(img,994,469,1247,580,.8,2)):
         return (640,577)  # blank strip below the reward grid, above difficulty tabs
 
@@ -214,6 +231,7 @@ class DoorRecovery:
         self.menu_retry=StayRetry()
         self.weekly_closed=False
         self.phase=''
+        self.pause_message=PAUSE_LABEL
         self.last=None
         self.since=self.floor=None
         self.stall_probe=None
@@ -231,6 +249,7 @@ class DoorRecovery:
         self.retry.cancel()
         self.menu_retry.cancel()
         self.reset_probe=None
+        self.pause_message=PAUSE_LABEL
         self.last=None
         self.stall_probe=None
         self.since=None
@@ -289,11 +308,15 @@ class DoorRecovery:
                 return
         if early or (total_rooms and isinstance(img,np.ndarray)):
             # The ordinary timeout must not bypass the fresh-frame check
-            # used by an early stall. Ignore the HUD and isolated pixel noise.
-            sample=img[150:555:8,124:1156:8].copy() if isinstance(img,np.ndarray) else None
+            # used by an early stall. Exclude the HUD, isolated pixel noise
+            # and uniform changes in exposure. Compare all colour channels.
+            sample=None
+            if isinstance(img,np.ndarray):
+                area=img[150:555:8,124:1156:8]
+                if area.size:sample=area.copy().reshape(len(area),-1)
             if (probe and self.last==('pause',floor) and sample is not None and probe[4] is not None
                     and sample.shape==probe[4].shape
-                    and np.count_nonzero(np.abs(sample.astype(np.int16)-probe[4])>=3)<8):
+                    and np.count_nonzero(scenery_delta(probe[4],sample)>=3)<8):
                 self.stall_probe=probe
                 return Seen(PREFIX+'等待新的房间画面核对选门目标')
             self.stall_probe=(floor,total_rooms,stalled if early else '',now,sample)
@@ -333,6 +356,9 @@ class DoorRecovery:
             self.candidate=current
             return Seen(PREFIX+'再次核对原层级和难度')
         self.expected=current
+        # Keep the exact menu token for input authorization. An early stall
+        # has a verified cause and must not be reported as a timer expiry.
+        self.pause_message=PREFIX+stalled+' · 打开暂停菜单' if early else PAUSE_LABEL
         return Seen(PAUSE_LABEL,'menu')
 
     def stop(self,text,retry_kind=''):

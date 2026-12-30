@@ -4,6 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from config_store import atomic_write_text
+from combat_resources import DETECTIVES
 from rotation_trial import CINDERELLA, DETECTIVE, LONGWIND
 
 TEAMS = {
@@ -22,10 +23,40 @@ def preset(team):
     return plan
 
 
+def for_confirmed_roster(plan,roster):
+    """Adapt a validated preset in memory only. Custom role scripts stay separate."""
+    original,alternate=DETECTIVES
+    if roster[0]!=alternate or TEAMS[plan['team']][1][0]!=original:
+        return plan
+    running=deepcopy(plan)
+    for field in ('roles','buffs'):
+        mapping=running.get(field,{})
+        if original in mapping:
+            mapping[alternate]=mapping.pop(original)
+    for step in running.get('axis',{}).get('steps',()):
+        if step['role']==original:
+            step['role']=alternate
+    return running
+
+
 def automatic_rotation(*,instance=False):
-    # The public selector only runs built-in plans, never an imported axis.
+    # The public selector uses presets or a runtime policy, never an imported axis.
     plans={team:dict(preset(team),adaptive=True) for team in TEAMS}
-    return dict(selected=plans['cinderella'], plans=plans, instances=instance, sound=False)
+    return dict(selected=plans['cinderella'], plans=plans, instances=instance, sound=False,
+                free_rotation=True)
+
+
+def automatic_party(roster):
+    """Generated rotations need one unambiguous detective, or none."""
+    from silver_match import valid_party
+    return valid_party(roster) and not all(rid in roster for rid in DETECTIVES)
+
+
+def free_rotation(roster):
+    """Build a runtime-only skill policy from the four actual portrait IDs."""
+    if not automatic_party(roster):return None
+    return dict(team='free',adaptive=True,roles=dict.fromkeys(roster,'EQ'),
+                grace_ms=600,fast_support=False)
 
 
 def validate(data):
@@ -183,16 +214,24 @@ class Workshop:
         def set_status(text):
             self._status_raw=text
             self.status.setText(i18n.translate_event(text))
+        def show_names():
+            team=self.team.currentData()
+            if team not in TEAMS:return
+            for i,((name,_),rid) in enumerate(zip(self.roles,TEAMS[team][1]),1):
+                ids=DETECTIVES if rid in DETECTIVES else (rid,)
+                names=' / '.join(i18n.t(ROLES[key]['name']) for key in ids)
+                name.setText(f"{i} · {names}")
         def retranslate():
             if not _qt_is_valid(panel):return
+            show_names()
             self.summary.setText(i18n.translate_event(self._summary_raw))
             self.axis_label.setText(i18n.translate_event(self._axis_raw))
             self.status.setText(i18n.translate_event(self._status_raw))
         def show(plan):
             self._summary_raw='固定轴 · '+{
                 'cinderella':'厄什栗起手，库拉蒂与队友铺垫，厄什栗爆发后由馨西亚接回。',
-                'detective':'仅雾宁与汀思黎两人轮换，依照子弹和势能安排蓄力。下排两人仅用于编队核对。',
-                'longwind':'四人轮换，雾宁首次短驻场保留蓄力，第二次驻场按势能释放。'
+                'detective':'仅侦探与汀思黎两人轮换，依照子弹和势能安排蓄力。下排两人仅用于编队核对。',
+                'longwind':'四人轮换，侦探首次短驻场保留蓄力，第二次驻场按势能释放。'
             }[plan['team']]
             self.summary.setText(i18n.translate_event(self._summary_raw))
             self.axis=plan.get('axis')
@@ -200,9 +239,9 @@ class Workshop:
             self.mode.setCurrentIndex(2 if self.axis else int(plan.get('adaptive',False)))
             self.grace.setValue(plan['grace_ms'])
             self.fast.setChecked(plan['fast_support'])
-            for i,((name,choice),rid) in enumerate(zip(self.roles,TEAMS[plan['team']][1]),1):
+            show_names()
+            for i,((_,choice),rid) in enumerate(zip(self.roles,TEAMS[plan['team']][1]),1):
                 self.buffs[i-1].setValue(plan.get('buffs',{}).get(rid,0))
-                name.setText(f"{i} · {ROLES[rid]['name']}")
                 choice.setCurrentIndex(('EQ','E','Q','').index(plan['roles'][rid]))
         def selection(*_):
             key=self.team.currentData()

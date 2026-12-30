@@ -1,4 +1,5 @@
 """Silver Palace startup. Only use an existing one-click account, never type credentials."""
+from key_catalog import hotkey_vk
 from dataclasses import dataclass,field
 from pathlib import Path
 from project_paths import ASSETS
@@ -44,8 +45,14 @@ AUTH='需要手动登录 · 请完成账号或验证操作，正在持续识别'
 SAVED_LOGIN='请手动点击「一键登录」 · 正在持续识别，登录后自动继续'
 CHARACTER='请手动处理角色选择、创建或命名 · 完成后自动继续识别'
 TITLE_WAIT='国际服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
+CHILD_TITLE_MOVE='国际服 · 子会话标题页仍无开始提示，已再次发送后台鼠标移动，等待复核'
 TITLE_WAIT_CN='国服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
 TITLE_MOVE='已向游戏标题页发送一次鼠标移动，等待确认开始提示'
+TITLE_CHECK='国服 · 已核实标题和菜单，等待开始提示。若仍未出现，将再次核对后尝试进入一次'
+TITLE_PROBE='国服 · 唤醒后仍无开始提示，已复核完整标题页并尝试进入一次，等待画面变化'
+TITLE_PENDING='国服 · 已尝试进入，仍在标题页，请手动检查游戏窗口'
+TITLE_TIMEOUT='标题页未能进入游戏，已停止。请手动进入大世界后重新运行任务'
+ENTRY_TIMEOUT='等待进入游戏超时，已停止。请检查游戏窗口，进入大世界后重新运行任务'
 LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN,
              'server':'请手动确认游戏区服 · 选服完成后自动继续'}
 STAGE_NAMES={'server':'手动选服','auth':'账号登录或验证','saved_login':'已有账号 · 一键登录',
@@ -54,11 +61,18 @@ STAGE_NAMES={'server':'手动选服','auth':'账号登录或验证','saved_login
              'reward':'奖励页 · 点击空白处继续','resources':'资源下载或校验',
              'loading':'游戏加载中','connecting':'正在连接服务器','confirm':'游戏更新完成',
              'review':'协议或异常提示 · 请手动检查'}
-PERMISSION='仅可识别 · 游戏或启动器权限较高，或权限无法核实。已停止输入，请让游戏和 OK-SP 以相同权限运行'
+PERMISSION='仅可识别 · 游戏或启动器权限较高，或权限无法核实。已停止输入，请让游戏和发条雀以相同权限运行'
 STOP='已停止进入游戏'
 READY='已进入大世界 · 任务完成'
 WAIT='正在识别登录、月卡或日常任务进度 · 未确认页面时不会点击'
 WORLD_GRACE=8.  # The world HUD can precede the login overlay by several seconds.
+TITLE_WAKE_GRACE=10.
+TITLE_MOVE_RETRY_DELAY=3.
+TITLE_ACTIVATION_WAIT=.12
+TITLE_LOGO_READS=3
+TITLE_RECHECK_LIMIT=5
+READ_ONLY_GRACE=45.
+LATE_LOAD_GRACE=360.  # Allow a slow client/update to finish, without repeating input.
 RESTART_GRACE=90.
 CONFIRM_RETRY=5.
 # Time the whole observation, including a blocked capture and OCR.
@@ -72,6 +86,7 @@ OTHER_ACTION=re.compile(r'是否|[确確][定认認]|取消|同意|[选選][择�
                         r'confirm|cancel|agree|accept|[连連][接线線]失[败敗]|操作失[败敗]|'
                         r'[请請][检檢]查(?:您的?)?[网網][络絡路]')
 TITLE_POINT=(640,509)
+TITLE_RETRY_CAPTIONS=('','CLICK','CLICKTO','CLICKSTART','TOSTART','START')
 RECEIPT_HEADINGS={'月卡奖励','小月卡奖励','获得道具','登录奖励','每日登录奖励'}
 EN_PROGRESS=re.compile(
     r'(?:(?P<resources>(?:checking|verifying)(?:game)?(?:resourceintegrity|resources|fileintegrity)|'
@@ -195,6 +210,33 @@ def discover():
     return ''
 
 
+NEED_GAME='请先打开游戏，或勾选启动游戏'
+RUNNING_REQUIRED='已开启「仅接管已运行游戏」。请先打开白银之城，再运行任务。'
+MANUAL_RESTART='已开启「仅接管已运行游戏」。请手动完成游戏更新和重启，再运行任务。'
+
+
+def resolve_launcher(path,profile):
+    """Resolve the selected channel without starting a launcher or a game."""
+    candidate=path or discover()
+    if not official(candidate):
+        if path:return '','已保存的启动器无效，请在「设置 → 游戏启动器」重新选择'
+        return '','未找到唯一的官方启动器，请在「设置 → 游戏启动器」选择国服或国际服启动器'
+    target=launcher_entry(candidate)
+    channel=launcher_channel(target)
+    if channel and (channel==GLOBAL_LAUNCHER)!=profile.international:
+        return '','区服与启动器不符，请在「设置 → 游戏启动器」核对区服'
+    return target,''
+
+
+def cold_start_problem(launch,path,profile):
+    """Reject only definite cold-start failures. Entry still checks again at use."""
+    if binding() is not None or locate() or game_pids():return ''
+    if not launch:return NEED_GAME
+    _,problem=resolve_launcher(path,profile)
+    # A client may have appeared while shortcuts were being resolved.
+    return '' if problem and (game_pids() or locate()) else problem
+
+
 @dataclass(frozen=True)
 class Cue:
     kind:str
@@ -252,11 +294,70 @@ def international_title(rows):
             and row(r'(?:版本號|Version|Ver\.?)[:：]?v?\d+(?:\.\d+){2,3}',24,655,205,709))
 
 
+def _title_subtitle_tail(s,x,y):
+    # The small SILVER PALACE subtitle can leave just its final letters
+    # in the centre crop. Require their baseline and right-aligned position.
+    text=game_text.token(s)
+    return (3<=len(text)<6 and 'palace'.endswith(text) and 366<=y<=380
+            and abs(x-(692-5*len(text)))<=10)
+
+
+def _cn_logo_fragment(s,x,y):
+    # Animation occasionally drops a glyph. These fragments only permit
+    # another read in the logo box. They never stand in for the full logo.
+    return (580<=x<=700 and 295<=y<=358 and
+            s in ('门银之城','日银之城','银之城','白银城','门银城'))
+
+
 def title_obstructed(rows,*,cn=False):
     return any(290<x<990 and 130<y<600 and not (515<=x<=765 and 270<=y<=400
                and game_text.token(s) in ('白銀之城','白银之城','silverpalace','silver','palace'))
-               and not (cn and 580<=x<=700 and 295<=y<=358 and s in ('门银之城','日银之城'))
+               and not _title_subtitle_tail(s,x,y)
+               and not (cn and _cn_logo_fragment(s,x,y))
                and not (470<=x<=810 and 487<=y<=530) for s,x,y in rows)
+
+
+# Full headlines only. A bare 充值 / 兑换, a price or an action in the same
+# column still vetoes Start. Keep the quoted event name subject to risk checks.
+_LAUNCHER_NEWS=re.compile(
+    # At small font sizes OCR often reads one or both corner quotes as [].
+    r'(?:【(?:公告|活[动動])】)?(?P<name>[「\[][^\[\]「」]{1,24}[」\]])?'
+    r'(?:(?:技[术術][测測][试試])?充值返[还還利](?:[领領]取)?(?:[说說]明|公告)'
+    r'|(?:限[时時]|累[计計])?充值(?:返[还還利])?活[动動]'
+    r'|(?:活[动動])?[奖獎][励勵][兑兌][换換](?:活[动動])?'
+    r'|(?:top[-‐‑]?up|recharge)event|rewards?exchange)'
+    r'(?:公告|[说說]明|[开開][启啟])?[!。.]*')
+
+
+def _launcher_risk(rows):
+    if not game_text.risk(rows):return False
+    # The left carousel and notice list can contain the same headline.
+    # Reassemble only neighbouring fragments on one line, never across the
+    # centre dialog or the button crop. Keep original OCR order for all vetoes.
+    # The ornament before 2026 12.14 can OCR as a dollar sign. Require the
+    # exact launch artwork and its date position, not a general price exception.
+    release=any(s=='全球公测开启' and 320<=x<=370 and 230<=y<=255 for s,x,y in rows)
+    news=set()
+    lines=[]
+    for i,(s,x,y) in sorted(enumerate(rows),key=lambda item:item[1][2]):
+        if release and s=='$202612.14' and 100<=x<=130 and 212<=y<=236:
+            news.add(i)
+            continue
+        if not (30<=x<=460 and 185<=y<=640):continue
+        if not lines or y-lines[-1][0]>8:lines.append((y,[]))
+        lines[-1][1].append((x,i,game_text.token(s)))
+    for y,line in lines:
+        line.sort()
+        start=0
+        for end,(x,_,_) in enumerate(line,1):
+            # Match the entire run, not a substring of e.g. 立即 + 充值活动.
+            if end<len(line) and 12<=line[end][0]-x<=90:continue
+            run=line[start:end]
+            start=end
+            match=_LAUNCHER_NEWS.fullmatch(''.join(part for _,_,part in run))
+            if match and not (match['name'] and game_text.risk([(match['name'],x,y)])):
+                news.update(i for _,i,_ in run)
+    return not news or game_text.risk([row for i,row in enumerate(rows) if i not in news])
 
 
 def launcher_buttons(rows):
@@ -276,7 +377,7 @@ def launcher_buttons(rows):
     return points
 
 
-def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read_button=None):
+def classify(rows,launcher=False,reward=(),*,international=False,read_title=None,read_logo=None,read_button=None):
     """OCR centres use 1280 x 720 coordinates. Only positive matches can click."""
     rows=[(re.sub(r'\s+','',s),x,y) for s,x,y in rows]
     words=''.join(s for s,_,_ in rows)
@@ -322,8 +423,8 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
                      'Downloading|Updating|Verifying',words,re.I):return Cue('busy')
         if re.search('登入|驗證碼|隱私政策|使用者協議|選擇伺服器|SignIn|LogIn|VerificationCode|UserAgreement|PrivacyPolicy|SwitchAccount',words,re.I):
             return Cue('review')
-        if game_text.risk(rows) or game_text.SPENDING.search(warnings) or OTHER_ACTION.search(warnings):
-            return Cue('review')
+        if OTHER_ACTION.search(warnings):return Cue('review',stage='action_or_error')
+        if _launcher_risk(rows):return Cue('review',stage='risk')
         buttons=launcher_buttons(rows)
         if not buttons and read_button:
             # Don't combine partial captions from two independent OCR passes.
@@ -386,19 +487,31 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
         caption=title_caption(rows)
         # A blinking caption may only be partly legible in the full-frame pass.
         # Reread the whole label. Never assemble a click from two partial reads.
-        if read_title and caption in ('','CLICK','CLICKTO','CLICKSTART','TOSTART','START'):
+        if read_title and caption in TITLE_RETRY_CAPTIONS:
             local=read_title()
             if game_text.update_conflict(local):return Cue('idle')
             caption=title_caption(local) or caption
         if caption=='CLICKTOSTART':return Cue('enter',TITLE_POINT)
         return Cue('idle') if caption else Cue('idle',stage='title_hint')
-    # The CN title screen has an English caption, often split into 2–3 OCR boxes.
+    # The simplified Chinese title has an English caption, often split into 2–3 OCR boxes.
     if (one('登出',1190,287,1275,337) and one('公告',1190,159,1275,203)
             and one('设置',1190,224,1275,269)):
-        if title_obstructed(rows,cn=True):return Cue('idle')
+        full_menu=(one('修复',1190,354,1275,408) and one('退出',1190,638,1275,693)
+                   and one(r'版本号[:：]\d+(?:\.\d+){2,3}',24,655,205,709))
+        # Only the Global client's fixed region badge can be excluded from
+        # both obstruction checks. Keep all rows for warnings and captions.
+        badge=None
+        if international and full_menu:
+            badges=[row for row in rows if game_text.token(row[0])=='asia']
+            if len(badges)==1 and 620<=badges[0][1]<=660 and 580<=badges[0][2]<600:
+                badge=badges[0]
+        title_rows=[row for row in rows if row!=badge] if badge else rows
+        if title_obstructed(title_rows,cn=True):return Cue('idle')
         caption=title_caption(rows)
         if caption=='CLICKTOSTART':
             return Cue('enter',TITLE_POINT)
+        # A cropped caption cannot override a different control on the full frame.
+        if badge and caption not in TITLE_RETRY_CAPTIONS:return Cue('idle')
         retry=read_title() if read_title else []
         if game_text.update_conflict(retry):return Cue('idle')
         local=title_caption(retry)
@@ -406,20 +519,21 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
             return Cue('enter',TITLE_POINT)
         # CN 1.0.0.36 can show the title without any start caption. Only
         # accept the unobstructed logo, complete side menu and version footer.
-        if (not caption and not local
-                and one('修复',1190,354,1275,408) and one('退出',1190,638,1275,693)
-                and one(r'版本号[:：]\d+(?:\.\d+){2,3}',24,655,205,709)
+        if (not caption and not local and full_menu
                 and not re.search('登录|登陆|账号|帐号|验证|协议|连接|异常|断线|错误|维护|重连',words)
                 and not any(290<x<990 and 130<y<600
-                            and not (580<=x<=700 and 295<=y<=358 and re.fullmatch('[白门日]银之城',s))
+                            and not (580<=x<=700 and 295<=y<=358 and s=='白银之城')
+                            and not _cn_logo_fragment(s,x,y)
                             and not (560<=x<=720 and 355<=y<=390 and s.upper()=='SILVERPALACE')
-                            for s,x,y in rows)):
+                            for s,x,y in title_rows)):
             logo=one('白银之城',580,295,700,358) or (read_logo() if read_logo else False)
             if logo is None:return Cue('idle')  # An obstructed crop cannot authorize a wake.
             if logo:return Cue('enter',TITLE_POINT,missing_caption=True)
             # A complete side menu and version footer allow a wake only.
             # Missing logo and caption must never authorize a click.
             return Cue('idle',stage='title_hint')
+        # The badge exemption cannot authorize a generic Chinese entry button.
+        if badge:return Cue('idle')
     btn=one(ENTRY,275,414,1205,693)
     if btn:
         # A plain start button inside an event is not sufficient.
@@ -431,7 +545,7 @@ def classify(rows,launcher=False,reward=(),*,read_title=None,read_logo=None,read
     return Cue('idle')
 
 
-def recognize(img,launcher,reader):
+def recognize(img,launcher,reader,international=False):
     if img is None:return Cue('idle')
     h,width=img.shape[:2]
     if launcher:
@@ -447,9 +561,9 @@ def recognize(img,launcher,reader):
         if not point and state=='world':return Cue('world')
         # When the upper shortcuts collapse, only the Alt key remains. Do not
         # treat the Alt key on a title screen or an isolated Tab hint as entry.
-        from daily_vision import world_key
+        from daily_vision import compact_hud,world_key
+        if not point and not state and compact_hud(g):return Cue('world')
         if not point and not state and world_key(g,'mini_tab') and world_key(g,'mini_h'):
-            if world_key(g,'mini_alt'):return Cue('world')
             alt=reader.words(small,1196,53,1252,86,.75,4)
             if any(s.strip().lower()=='alt' and 1207<=x<=1244 and 58<=y<=80 for s,x,y in alt):
                 return Cue('world')
@@ -508,10 +622,18 @@ def recognize(img,launcher,reader):
     if not launcher and receipt_only:
         receipt=classify(full)
         return receipt if receipt.kind in (*CARDS,'reward',*LOGIN_HINTS,'review') else Cue('idle')
-    cue=classify(full,launcher,read_title=read_title,read_logo=read_logo,read_button=read_button)
-    if (not launcher and (cue.stage=='title_hint' or cue.kind=='enter' and cue.point==TITLE_POINT)
-            and title_obstructed(center,cn=not international_title([(re.sub(r'\s+','',s),x,y) for s,x,y in full]))):
-        return Cue('idle')
+    cue=classify(full,launcher,international=international,read_title=read_title,
+                 read_logo=read_logo,read_button=read_button)
+    if not launcher and (cue.stage=='title_hint' or cue.kind=='enter' and cue.point==TITLE_POINT):
+        # A partial prompt is not a blank title. A conflicting control in the
+        # crop must not be overridden by a complete Global full-frame caption.
+        cropped=title_caption(center)
+        if cropped and (cue.missing_caption or international and cue.stage=='title_hint'):
+            return Cue('idle')
+        if international and cropped!='CLICKTOSTART' and cropped not in TITLE_RETRY_CAPTIONS:
+            return Cue('idle')
+        menu=[(re.sub(r'\s+','',s),x,y) for s,x,y in full]
+        if title_obstructed(center,cn=not international_title(menu)):return Cue('idle')
     return cue
 
 
@@ -650,16 +772,17 @@ def focus(h):
 
 
 def pressed():
-    return any(down(k) for k in (1,2,4,16,17,18,91,92,0x77))
+    return any(down(k) for k in (1,2,4,16,17,18,91,92,hotkey_vk()))
 
 
-def wake_login_cursor(identity,stop,*,mouse_guard=False):
+def wake_login_cursor(identity,stop,*,mouse_guard=False,until=None):
     """True after a move, False if unnecessary, None to discard a stale frame."""
     h=identity[0]
     def ready():
         return (not stop.is_set() and w.GetForegroundWindow()==h and is_game(h)
                 and owner(h)==identity and not read_only(h) and not w.IsIconic(h)
-                and w.IsWindowEnabled(h) and not pressed())
+                and w.IsWindowEnabled(h) and not pressed()
+                and (until is None or (time.monotonic()<until and not down(hotkey_vk()))))
     try:
         if w.GetCursorInfo()[0]!=0:return False
         if not ready():return None
@@ -667,43 +790,63 @@ def wake_login_cursor(identity,stop,*,mouse_guard=False):
         if (stop.wait(.35) or last!=win32api.GetLastInputInfo()
                 or w.GetCursorInfo()[0]!=0 or not ready()):return None
         with mouse_gesture(h,mouse_guard,foreground=True):
-            if mouse_guard and (not ready() or w.GetCursorInfo()[0]!=0):return None
+            if (mouse_guard or until is not None) and (not ready() or w.GetCursorInfo()[0]!=0):return None
             win32api.mouse_event(wc.MOUSEEVENTF_MOVE,3,0,0,0)
         return True
     except (OSError,win32api.error):
         return False
 
 
-def wake_background_title(client,layout,stop,*,foreground=False):
+def _child_title_input():
+    """A change to real input or the active Windows session invalidates a delayed wake."""
+    from managed_session import active_child_session
+    if not active_child_session():return None
+    try:
+        stamp=win32api.GetLastInputInfo()
+        return stamp if type(stamp) is int else None
+    except (OSError,win32api.error):
+        return None
+
+
+def wake_background_title(client,layout,stop,*,foreground=False,until=None,retry_input=None):
     """Post one client-local move. Never change focus, click or move the cursor."""
     h=client[0]
     def ready():
-        return (not stop.is_set() and not pressed() and not down(0x77)
+        return (not stop.is_set() and not pressed() and not down(hotkey_vk())
                 and is_game(h) and locate()==h and game_identity(h)==client
                 and not read_only(h) and not w.IsIconic(h) and w.IsWindowEnabled(h)
                 and (w.GetForegroundWindow()==h)==foreground
                 and (not foreground or w.GetCursorInfo()[0]==1)
-                and w.GetClientRect(h)==(0,0,layout.width,layout.height))
+                and w.GetClientRect(h)==(0,0,layout.width,layout.height)
+                and (until is None or time.monotonic()<until))
     try:
+        if retry_input is not None and (foreground or _child_title_input()!=retry_input):return False
         if not ready():return False
-        x,y=client_point(layout,(1286,1018))
+        # A distinct client coordinate avoids sending the same stationary sample twice.
+        x,y=client_point(layout,(1294 if retry_input is not None else 1286,1018))
         if not (0<=x<layout.width and 0<=y<layout.height) or not ready():return False
         if foreground:
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
             return True
         # A cold start can leave the title animation running but the input
         # prompt asleep. Use the same bounded app-state hint as retry_title,
-        # without any mouse button or physical cursor movement. An actual
-        # entry still requires two fresh frames containing the full caption.
+        # without any mouse button or physical cursor movement. A later
+        # decision to enter must use new frames, never this observation.
         target=win32process.GetWindowThreadProcessId(h)
-        if target[1]!=client[1] or not ready() or not _attack_app_state(h,target,True):return False
+        if target[1]!=client[1] or not ready():return False
+        if until is not None and time.monotonic()+TITLE_ACTIVATION_WAIT>=until:return False
+        if not _attack_app_state(h,target,True):return False
         try:
-            if stop.wait(.12) or not ready():return False
+            if stop.wait(TITLE_ACTIVATION_WAIT):return False
+            if retry_input is not None and _child_title_input()!=retry_input:return False
+            if not ready():return False
             w.PostMessage(h,wc.WM_MOUSEMOVE,0,(y<<16)|x)
             stop.wait(.18)
             return True
         finally:
-            _attack_app_state(h,target,False)
+            # A failed restoration cannot undo an already posted move.
+            try:_attack_app_state(h,target,False)
+            except (OSError,w.error):trace_ui('entry','title_wake','restore_failed')
     except (OSError,w.error):return False
 
 
@@ -713,7 +856,7 @@ def click(identity,point,shape,stop,valid,background=False,*,idle_cursor=None,mo
     def safe():
         return (not stop.is_set() and valid(h) and owner(h)==identity and not read_only(h)
                 and (w.GetForegroundWindow()!=h)==background and not w.IsIconic(h) and w.IsWindowEnabled(h)
-                and not down(0x77) and (background or not pressed())
+                and not down(hotkey_vk()) and (background or not pressed())
                 and w.GetClientRect(h)==(0,0,width,height))
     if not safe():return False
     x,y=client_point(shape,(point[0]*2,point[1]*2))
@@ -763,9 +906,9 @@ def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guar
     return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard)
 
 
-def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
+def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False,valid=None):
     if cue.kind!='enter' or cue.missing_caption or not cue.point:return 'changed'
-    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard)
+    return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard,valid=valid)
 
 
 def retry_confirm(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
@@ -773,7 +916,7 @@ def retry_confirm(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guar
     return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard)
 
 
-def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,mouse_guard=False):
+def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,mouse_guard=False,valid=None):
     h=identity[0]
     def ready():
         return (not stop.is_set() and is_game(h) and owner(h)==identity and not read_only(h)
@@ -802,7 +945,7 @@ def _retry_background(identity,cue,layout,stop,refresh,cursor_sync,*,mouse_guard
         # click may have advanced the card while the client resumed rendering.
         if cue.kind in (*CARDS,'confirm','enter') and (not refresh() or not ready()):return 'changed'
         if cursor_sync and not mouse_guard and (old!=w.GetCursorPos() or last!=win32api.GetLastInputInfo()):return 'changed'
-        sent=click(identity,cue.point,layout,stop,is_game,True,idle_cursor=old,mouse_guard=mouse_guard)
+        sent=click(identity,cue.point,layout,stop,valid or is_game,True,idle_cursor=old,mouse_guard=mouse_guard)
         if sent:stop.wait(.15)
     finally:
         _attack_app_state(h,target,False)
@@ -878,6 +1021,8 @@ class Entry(QObject):
     def stopped(self):return STOP
 
     def detect(self,img,launcher,reader):
+        international=not launcher and getattr(self,'server_profile',DEFAULT_SERVER).international
+        if international:return recognize(img,launcher,reader,international)
         return recognize(img,launcher,reader)
 
     def run(self,path,folder):
@@ -917,6 +1062,8 @@ class Entry(QObject):
             return read_uid(task_frame(img),reader,digits=len(profile.uid) or 10)
         login_seen=False
         first_uid=''
+        uid_rechecks=0
+        uid_page=None
         monthly_at=None
         monthly_owner=None
         reward_owner=None
@@ -936,6 +1083,8 @@ class Entry(QObject):
         card_retried=set()
         allow_start=(not retry_identity and getattr(getattr(self,'plan',None),'launch',True)
                      and not getattr(self,'account_locked',False))
+        # This is independent of permission to enter an existing title page.
+        running_only=getattr(getattr(self,'plan',None),'running_game_only',False) is True
         previous_layout=None
         last=''
         def show(text):
@@ -953,8 +1102,15 @@ class Entry(QObject):
         overlap_since=None
         candidate=None
         checked_clients=set()
+        cn_client=global_client=None
+        child_wake=None
         focus_tried=set()
         cursor_woken=set()
+        failed_wakes={}
+        title_wake=None
+        title_evidence=set()
+        title_attempted=False
+        last_title=None
         manual_login=None
         retried_config=False
         config_check=0.
@@ -962,7 +1118,7 @@ class Entry(QObject):
         pauses=resilience.PauseBackoff()
         pause_until=0.
         last_game=paused_owner=None
-        expired=False
+        read_only_until=None  # Absolute end of the read-only phase. Never extended by rechecks.
         snapshots=set()
         world_since=None
         def pause(key,reason):
@@ -974,7 +1130,35 @@ class Entry(QObject):
             paused_owner=paused_owner or last_game
             flow.previous=flow.pending_enter=pending_card=world_since=None
             first_uid=''
-            show(pauses.describe('游戏入口',seconds,reason))
+            if key=='deadline' and last_title and last_title==last_game:
+                show(f'标题页超时 · {int(seconds)} 秒后复核大世界（{pauses.count}/{TITLE_RECHECK_LIMIT}） · 可手动进入，助手不再点击或重启游戏')
+            else:show(pauses.describe('游戏入口',seconds,reason))
+        def title_deadline(when):
+            return min(when+INPUT_FRAME_MAX_AGE,deadline,watch[0] if watch else deadline)
+        def title_current(hwnd):
+            # A HWND and PID can be reused between OCR and mouse-down.
+            return (locate()==hwnd and game_identity(hwnd)==self.run_identity
+                    and not getattr(self,'account_locked',False) and time.monotonic()<input_until)
+        def refresh_title(expected):
+            nonlocal input_until
+            # Only a complete, unobstructed menu with a flickering logo can
+            # request more frames. Never repeat activation or a possible click.
+            reads=TITLE_LOGO_READS if expected.missing_caption else 1
+            for index in range(reads):
+                checked=time.monotonic()
+                try:
+                    raw=cams[0].grab(h)
+                    if Viewport.detect(raw)!=layout:return False
+                    current=self.detect(layout.frame(raw),False,reader)
+                except (RuntimeError,ValueError):return False
+                input_until=title_deadline(checked)
+                if self.stop.is_set() or down(hotkey_vk()) or not title_current(h):return False
+                if expected.matches(current):return True
+                if (not expected.missing_caption or current.kind!='idle' or current.stage!='title_hint'
+                        or pressed() or time.monotonic()>=deadline or getattr(self,'account_locked',False)
+                        or w.GetForegroundWindow()==h or w.IsIconic(h) or read_only(h)):return False
+                if index+1<reads:trace_ui('entry','title_logo','reread')
+            return False
         def save(stage,img):
             # Only the known update and loading screens, never login or the desktop.
             if not folder or stage in snapshots:return
@@ -994,8 +1178,12 @@ class Entry(QObject):
                 show('未能保存加载样本，继续识别')
         try:
             while not self.stop.wait(.23):
+                # Carry the one retry across consecutive, verified hints only.
+                pending_wake,child_wake=child_wake,None
                 now=time.monotonic()
-                if down(0x77):return STOP
+                if down(hotkey_vk()):return STOP
+                if read_only_until is not None and now>=read_only_until:
+                    return TITLE_TIMEOUT if last_title and last_title==last_game else ENTRY_TIMEOUT
                 if retry_identity:
                     original=retry_identity[0]
                     if w.IsIconic(original) and owner(original)==retry_identity[:2]:
@@ -1012,9 +1200,9 @@ class Entry(QObject):
                         return '等待期间游戏窗口已变化，未记账，未继续任务'
                 if now<pause_until:continue
                 pauses.recheck()
-                if not expired and (now>=deadline or watch and now>watch[0]):
+                if read_only_until is None and (now>=deadline or watch and now>watch[0]):
                     finish_card('timeout')
-                    expired=True
+                    read_only_until=now+(LATE_LOAD_GRACE if watch or now>=loading_limit else READ_ONLY_GRACE)
                     pause('deadline','等待进入游戏超时，仅读取当前大世界，不重复启动或点击')
                     continue
                 pids=game_pids()
@@ -1037,11 +1225,11 @@ class Entry(QObject):
                         continue
                 else:
                     overlap_since=candidate=None
-                if flow.wait_exit and not expired:
+                if flow.wait_exit and not read_only_until:
                     pid,when=flow.wait_exit
                     if pid in pids:
                         if now-when>RESTART_GRACE:
-                            expired=True
+                            read_only_until=now+LATE_LOAD_GRACE
                             pause('deadline','更新后旧客户端尚未退出，只读复核，不重复确认或重启')
                             continue
                         text='已确认更新 · 等待旧客户端退出'
@@ -1049,7 +1237,7 @@ class Entry(QObject):
                             client,layout,original,checked=pending_confirm
                             h=client[0]
                             def same_update():
-                                return (not self.stop.is_set() and not down(0x77) and locate()==h
+                                return (not self.stop.is_set() and not down(hotkey_vk()) and locate()==h
                                         and game_identity(h)==client and not read_only(h)
                                         and w.GetForegroundWindow()!=h and not w.IsIconic(h))
                             # Losing continuous observation does not grant a delayed click.
@@ -1103,7 +1291,7 @@ class Entry(QObject):
                         show('日常暂停 · 等待还原原游戏窗口')
                         continue
                     return '游戏窗口已变化，未转交任务或重启游戏'
-                if expired and not h:
+                if read_only_until and not h:
                     pause('deadline','等待游戏窗口，仅重新识别')
                     continue
                 if matched and (h!=matched[0] or owner(h)!=matched[:2]):continue
@@ -1120,7 +1308,10 @@ class Entry(QObject):
                         next_diagnosis=now+5
                     elif not last.startswith('等待游戏窗口'):show('等待游戏窗口出现或还原')
                     continue
-                elif not allow_start:return '请先打开游戏，或勾选启动游戏'
+                # Recheck on every pass, including a client that disappears
+                # between the queue preflight and the first window capture.
+                elif running_only:return RUNNING_REQUIRED
+                elif not allow_start:return NEED_GAME
                 elif flow.exited_at and now-flow.exited_at<10:
                     show('等待游戏自行重启')
                     continue
@@ -1128,19 +1319,13 @@ class Entry(QObject):
                     if watch and watch[2]=='enter':return '进入游戏时客户端已关闭，已停止'
                     if valid_path is None:
                         show('游戏未启动 · 正在检查官方启动器')
-                        candidate_path=path or discover()
-                        valid_path=launcher_entry(candidate_path) if official(candidate_path) else ''
+                        valid_path,problem=resolve_launcher(path,profile)
                         # Recheck after slow discovery before associating a launcher with this game.
                         if game_pids() or locate():
                             valid_path=None
                             continue
-                        if path and not valid_path:return '已保存的启动器无效，请在「设置 → 游戏启动器」重新选择'
-                        if valid_path:
-                            channel=launcher_channel(valid_path)
-                            if channel and (channel==GLOBAL_LAUNCHER)!=profile.international:
-                                return '区服与启动器不符，请在「设置 → 游戏启动器」核对区服'
+                        if problem:return problem
                         self.game_launcher_path=valid_path
-                    if not valid_path:return '未找到唯一的官方启动器，请在「设置 → 游戏启动器」选择国服或国际服启动器'
                     h=launcher_window(valid_path)
                     if not h:
                         flow.previous=None
@@ -1167,7 +1352,7 @@ class Entry(QObject):
                     elif self.run_identity[:2]!=identity or game_identity(h)!=self.run_identity:
                         return '游戏进程已变化，未继续任务'
                     last_game=identity
-                    if expired:paused_owner=identity
+                    if read_only_until:paused_owner=identity
                 if read_only(h):
                     trace_ui('entry','input','read_only')
                     return PERMISSION
@@ -1175,6 +1360,8 @@ class Entry(QObject):
                     channel=game_channel(identity[1])
                     if channel and (channel==GLOBAL_LAUNCHER)!=profile.international:
                         return '运行中的客户端与区服配置不符，请核对「设置 → 游戏启动器 → 区服设置」'
+                    if channel==LAUNCHER:cn_client=self.run_identity
+                    if channel==GLOBAL_LAUNCHER:global_client=self.run_identity
                     checked_clients.add(identity)
                 if launcher and now>config_check and (w.GetForegroundWindow()!=h or not w.IsWindowEnabled(h)):
                     config_check=now+2.
@@ -1186,7 +1373,7 @@ class Entry(QObject):
                         show('启动器获取配置异常（-25），已确认一次，等待重新连接')
                         flow.previous=None
                         continue
-                if not expired and not background and identity not in focus_tried:
+                if not read_only_until and not background and identity not in focus_tried:
                     focus_tried.add(identity)
                     focus(h)
                     flow.previous=None
@@ -1217,13 +1404,16 @@ class Entry(QObject):
                 layout=img.shape if launcher else Viewport.detect(img)
                 if (layout,bg)!=previous_layout:
                     flow.previous=None
+                    title_wake=None
                     previous_layout=layout,bg
                 if not launcher:img=layout.frame(img)
                 cue=self.detect(img,launcher,reader)
-                # A recognized logo identifies the page for account routing. It
-                # cannot authorize an entry click while the caption is absent.
-                if not launcher and cue.missing_caption:
-                    cue=Cue('idle',stage='title_hint')
+                # Keep strong, captionless CN cues distinct from menu-only hints.
+                # Neither is an ordinary clickable button or a retry target.
+                title=cue if not launcher and cue.missing_caption else None
+                # On Global both observations are non-clickable hints, even if
+                # the logo fades in and out between consecutive frames.
+                if title:cue=Cue('idle',stage='title_hint',missing_caption=not profile.international)
                 if self.stop.is_set():return STOP
                 if matched and (cue.kind not in ('world','resume') or sole_current_game(pids)!=matched):
                     flow.previous=None
@@ -1232,6 +1422,7 @@ class Entry(QObject):
                     continue
                 if not valid(h) or (w.GetForegroundWindow()!=h)!=bg or owner(h)!=identity or w.IsIconic(h):
                     flow.previous=None
+                    title_wake=None
                     continue
                 if pending_card and (not bg or pending_card[:2]!=(identity,layout)
                                      or not pending_card[2].matches(cue)):
@@ -1239,20 +1430,30 @@ class Entry(QObject):
                 if getattr(self,'account_locked',False) and (cue.kind in (*LOGIN_HINTS,'enter','confirm')
                                                              or cue.stage=='title_hint'):
                     return '轮换期间登录状态改变，请重新核对账号'
-                if cue.kind=='review':return '需要手动确认协议、验证或异常提示，已停止'
+                if cue.kind=='review':
+                    # Record only the gate that stopped launch, never OCR text.
+                    if launcher:trace_ui('entry','launcher_review',cue.stage or 'prompt')
+                    return '需要手动确认协议、验证或异常提示，已停止'
+                if cue.stage=='title_hint' or (cue.kind=='enter' and cue.point==TITLE_POINT):
+                    last_title=identity
+                elif cue.kind not in ('idle','busy'):
+                    last_title=None
+                    title_wake=None
                 if retry_identity and cue.kind not in ('world','resume'):
                     if cue.kind in (*LOGIN_HINTS,'enter','confirm') or cue.stage=='title_hint':
                         return '重试期间登录状态改变，未重新登录或切换账号'
                     flow.previous=None
                     show('重试中 · 只核对原窗口的大世界或日常任务进度')
                     continue
-                if paused_owner and cue.kind in (*LOGIN_HINTS,'enter','confirm') and not expired:
+                if paused_owner and cue.kind in (*LOGIN_HINTS,'enter','confirm') and not read_only_until:
                     return '暂停期间登录状态改变，请重新核对账号'
-                if expired and cue.kind!='world':
+                if read_only_until and cue.kind!='world':
+                    if last_title==identity and pauses.key=='deadline' and pauses.count>=TITLE_RECHECK_LIMIT:
+                        return TITLE_TIMEOUT
                     pause('deadline','等待确认大世界，仅重新识别')
                     continue
                 if (paused_owner and cue.kind not in ('world','reward',*CARDS)
-                        and not (retry_identity and cue.kind=='resume')):
+                        and not (cue.kind=='resume' and (retry_identity or uid_page=='resume'))):
                     pause('overlay','登录奖励尚未关闭，仅重新识别')
                     continue
                 if launcher or cue.kind in (*LOGIN_HINTS,'enter','connecting','loading','resources','confirm'):
@@ -1279,8 +1480,18 @@ class Entry(QObject):
                     deadline=time.monotonic()+300
                     loading_limit=deadline+900
                     continue
-                stable=flow.stable(identity,cue)
                 now=time.monotonic()
+                title_frame=cue.stage=='title_hint' or cue.kind=='enter' and cue.point==TITLE_POINT
+                input_until=title_deadline(captured)
+                if title_frame and now>=input_until:
+                    # A late first frame must not authorize input on a single fresh read.
+                    flow.previous=None
+                    continue
+                if (pending_wake and cue.stage=='title_hint' and bg and not watch and not pinned
+                        and not manual_login and pending_wake[:2]==(self.run_identity,layout)
+                        and w.IsWindowEnabled(h) and not pressed() and _child_title_input()==pending_wake[3]):
+                    child_wake=pending_wake
+                stable=flow.stable(identity,cue)
                 if not stable:
                     world_since=now if cue.kind=='world' else None
                     # Only sample the UID on transitions. Require two matching reads
@@ -1297,18 +1508,31 @@ class Entry(QObject):
                     show('已离开登录页 · 继续识别游戏')
                 # Do not infer identity from the selected server or a single OCR result.
                 uid=''
+                pair=()
                 if first_uid:
                     second_uid=sample_uid()
+                    pair=(first_uid,second_uid)
                     if second_uid and second_uid!=first_uid and cue.kind in CARDS:
                         finish_card('account_changed')
                         return '月卡账号 UID 发生变化，请手动核对后继续'
                     uid=first_uid if second_uid==first_uid else ''
                     first_uid=''
                 if profile.uid and cue.kind in ('world','resume','reward',*CARDS):
-                    if not uid:return '未能连续核对绑定 UID，请回到显示 UID 的大世界后重试'
-                    if uid!=profile.uid:return '当前 UID 与区服配置不符，未执行日常，请手动确认账号和区服'
+                    if any(value and value!=profile.uid for value in pair):
+                        return '当前 UID 与区服配置不符，未执行日常，请手动确认账号和区服'
+                    if not uid:
+                        # A fading HUD is not proof of another account. Reacquire
+                        # two fresh UID reads on the pinned window, without input.
+                        if uid_rechecks>=2:return '未能连续核对绑定 UID，请回到显示 UID 的大世界后重试'
+                        uid_rechecks+=1
+                        uid_page=cue.kind
+                        pause('retry_uid','绑定 UID 暂未读齐，只复核当前窗口')
+                        continue
+                    uid_rechecks=0
+                    uid_page=None
                 if retry_uid and cue.kind in ('world','resume') and uid!=retry_uid:
-                    if uid:return '重试期间账号已变化，未继续任务'
+                    if any(value and value!=retry_uid for value in pair):
+                        return '重试期间账号已变化，未继续任务'
                     flow.previous=None
                     pause('retry_uid','等待核对原账号，未继续任务')
                     continue
@@ -1321,18 +1545,18 @@ class Entry(QObject):
                         pause('monthly_uid','等待核对月卡账号，未记账')
                         continue
                 if cue.kind in ('world','resume'):
-                    if self.stop.is_set() or down(0x77):return STOP
+                    if self.stop.is_set() or down(hotkey_vk()):return STOP
                     if locate()!=h or game_identity(h)!=self.run_identity or read_only(h):
                         return '游戏窗口或权限已变化，未继续任务'
                 if cue.kind=='resume':
                     self.ready_owner=identity
                     return READY
                 wake_key=(identity,'account' if auto_login else 'title')
-                may_wake=(allow_start and not launcher and not expired and not pinned and not manual_login
+                may_wake=(allow_start and not launcher and not read_only_until and not pinned and not manual_login
                           and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
                           and (identity,'enter') not in flow.used and wake_key not in cursor_woken)
                 if may_wake and not bg and (auto_login or cue.kind=='enter' or cue.stage=='title_hint'):
-                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard)
+                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard,until=input_until)
                     if woke:
                         cursor_woken.add(wake_key)
                         show('登录 · 已轻移隐藏鼠标，重新核对登录画面')
@@ -1342,10 +1566,73 @@ class Entry(QObject):
                 if cue.stage=='title_hint':
                     # A visible cursor can also leave the caption asleep. Use
                     # window messages for that case, including in a child session.
-                    if may_wake and wake_background_title(self.run_identity,layout,self.stop,foreground=not bg):
+                    evidence='cn_logo' if title else 'menu_only'
+                    if evidence not in title_evidence:
+                        title_evidence.add(evidence)
+                        trace_ui('entry','title_hint',evidence,elapsed_ms=(now-captured)*1000)
+                    if child_wake and now>=child_wake[2]:
+                        # Spend the retry before dispatch, even on cancellation. Any
+                        # later click still needs two new full-caption observations.
+                        stamp=child_wake[3]
+                        child_wake=flow.previous=None
+                        sent=wake_background_title(self.run_identity,layout,self.stop,
+                                                   until=input_until,retry_input=stamp)
+                        trace_ui('entry','title_wake','retried' if sent else 'cancelled')
+                        show(CHILD_TITLE_MOVE if sent else TITLE_WAIT)
+                        continue
+                    if may_wake and (now<failed_wakes.get(wake_key,0.) or pressed()
+                                     or (bg and now+TITLE_ACTIVATION_WAIT>=input_until)):
+                        show(TITLE_WAIT if profile.international else TITLE_WAIT_CN)
+                        continue
+                    stamp=None
+                    if (may_wake and bg and profile.international and not watch
+                            and global_client==self.run_identity):
+                        stamp=_child_title_input()
+                    if may_wake and wake_background_title(self.run_identity,layout,self.stop,
+                                                          foreground=not bg,until=input_until):
                         cursor_woken.add(wake_key)
+                        if stamp is not None:
+                            child_wake=(self.run_identity,layout,time.monotonic()+TITLE_MOVE_RETRY_DELAY,stamp)
+                        if bg and profile.rotation_allowed and cn_client==self.run_identity:
+                            title_wake=(self.run_identity,layout,time.monotonic())
                         trace_ui('entry','title_wake','sent')
                         show('国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示' if bg and profile.international else TITLE_MOVE)
+                    elif may_wake:
+                        # A refused window message must not trigger a pair of
+                        # activation notifications on every two frames.
+                        if wake_key in failed_wakes:cursor_woken.add(wake_key)
+                        else:failed_wakes[wake_key]=time.monotonic()+TITLE_MOVE_RETRY_DELAY
+                        trace_ui('entry','title_wake','not_sent')
+                        show(TITLE_WAIT if profile.international else TITLE_WAIT_CN)
+                    elif (title and title.kind=='enter' and title.point==TITLE_POINT
+                          and title_wake and title_wake[:2]==(self.run_identity,layout)
+                          and not title_attempted
+                          and allow_start and bg and not pinned and not watch and not matched
+                          and not getattr(self,'account_locked',False)
+                          and (identity,'enter') not in flow.used):
+                        if now-title_wake[2]<TITLE_WAKE_GRACE:
+                            show(TITLE_CHECK)
+                            continue
+                        if now-captured>INPUT_FRAME_MAX_AGE or pressed():
+                            show(TITLE_WAIT_CN)
+                            continue
+                        # One window-local attempt only. Re-read the complete CN menu,
+                        # logo, version and empty caption before AND after activation.
+                        title_attempted=True
+                        def still_title():
+                            return (refresh_title(title) and not pressed() and time.monotonic()<deadline
+                                    and not getattr(self,'account_locked',False))
+                        result=_retry_background(identity,title,layout,self.stop,still_title,
+                                                 cursor_sync=False,mouse_guard=False,valid=title_current)
+                        trace_ui('entry','title_probe',result)
+                        flow.previous=None
+                        if result=='sent':
+                            flow.mark(identity,'enter',time.monotonic(),title.point)
+                            watch=time.monotonic()+150,TITLE_PENDING,'enter'
+                            login_seen=True
+                            show(TITLE_PROBE)
+                        else:show('国服 · 标题页复核未通过或输入中断，未确认点击，等待手动进入或开始提示')
+                    elif (identity,'enter') in flow.used and not profile.international:show(TITLE_PENDING)
                     else:show(TITLE_WAIT if profile.international else TITLE_WAIT_CN)
                     if may_wake:flow.previous=None
                     continue
@@ -1375,7 +1662,10 @@ class Entry(QObject):
                     if not monthly_enabled:return MONTHLY_DISABLED
                     if monthly_owner and monthly_owner!=identity:return '月卡处理期间窗口已变化，请重新核对后继续'
                     if profile.international and not uid:
-                        return '国际服月卡未能连续核对 UID，请手动处理弹窗后继续'
+                        if uid_rechecks>=2:return '国际服月卡未能连续核对 UID，请手动处理弹窗后继续'
+                        uid_rechecks+=1
+                        pause('monthly_uid','国际服月卡 UID 暂未读齐，只复核当前窗口')
+                        continue
                     if uid:
                         if monthly_uid and monthly_uid!=uid:return '月卡账号 UID 发生变化，请手动核对后继续'
                         monthly_uid=uid
@@ -1451,6 +1741,7 @@ class Entry(QObject):
                         show('游戏正在加载')
                     else:show('游戏正在下载或校验资源')
                     continue
+                if cue.kind=='confirm' and running_only:return MANUAL_RESTART
                 if cue.kind=='confirm' and flow.restarted:return '重启后再次出现更新提示，已停止重复重启'
                 if not allow_start and cue.kind in ('enter','confirm'):
                     show('未勾选启动游戏 · 请手动进入游戏，正在持续识别')
@@ -1461,22 +1752,15 @@ class Entry(QObject):
                     continue
                 if time.monotonic()-captured>INPUT_FRAME_MAX_AGE or (not bg and pressed()):continue
                 if cue.kind=='confirm':save('confirm',img)
+                if title_frame:
+                    # The pointer guard and mouse-down delay can outlive the OCR frame.
+                    valid=title_current
                 retry=cue.kind=='enter' and flow.pending_enter is not None
                 if cue.kind in CARDS:
                     finish_card('page_changed')
                     card_operation=UiOperation('entry',cue.kind,'consecutive_frames',bg)
                 if retry and bg and not launcher:
-                    def refresh_title():
-                        checked=time.monotonic()
-                        try:
-                            raw=cams[0].grab(h)
-                            if Viewport.detect(raw)!=layout:return False
-                            current=self.detect(layout.frame(raw),False,reader)
-                        except (RuntimeError,ValueError):return False
-                        return (cue.matches(current) and not self.stop.is_set() and not down(0x77)
-                                and locate()==h and game_identity(h)==self.run_identity
-                                and time.monotonic()-checked<=INPUT_FRAME_MAX_AGE)
-                    attempt=retry_title(identity,cue,layout,self.stop,refresh_title,
+                    attempt=retry_title(identity,cue,layout,self.stop,lambda:refresh_title(cue),valid=valid,
                                         cursor_sync=getattr(self.plan,'cursor_sync',True),mouse_guard=mouse_guard)
                     if attempt!='sent':
                         flow.previous=None

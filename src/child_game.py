@@ -8,6 +8,7 @@ from PySide6.QtCore import Slot
 from ok.child_session import win_api
 
 import entry
+from game_start import running_only
 import screen
 
 
@@ -44,7 +45,8 @@ class _GameEntry(entry.Entry):
         self.window_only=window_only
         self.verified=None
         self.server_profile=panel.server_profile
-        self.plan=SimpleNamespace(launch=True,background=panel.buttons['background'].isChecked(),
+        self.plan=SimpleNamespace(launch=True,running_game_only=running_only(panel),
+                                  background=panel.buttons['background'].isChecked(),
                                   cursor_sync=panel.cursor_sync,mouse_guard=panel.mouse_guard,
                                   monthly_prompt=False)
         self.cold=False
@@ -66,8 +68,10 @@ class _GameEntry(entry.Entry):
                 return '绑定窗口不可用，请在独立桌面重新绑定' if self.child else '绑定窗口不可用，请重新绑定'
             if entry.multiple_game_windows():
                 return '独立桌面有多个游戏窗口，请只保留一个' if self.child else '有多个游戏窗口，请只保留一个'
+            pids=screen.game_pids()
+            if self.plan.running_game_only and not pids:return entry.RUNNING_REQUIRED
             if not self.plan.launch:return '自动启动已关闭，请先打开游戏'
-            if not screen.game_pids():
+            if not pids:
                 problem=_other_desktop(session)
                 if problem:return problem
         # Never navigate away from an in-progress table, shop, room or battle.

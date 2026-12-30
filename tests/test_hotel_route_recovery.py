@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from unittest.mock import patch
 
 import cv2
+import numpy as np
 
 from actions import DEFAULTS
 from hotel import Hotel
@@ -59,6 +60,17 @@ class RecoveryFlow(unittest.TestCase):
         self.assertFalse(self.h.route.recovery_reason)
         self.assertFalse(self.h.route.space.contacts)
 
+    def test_early_stall_message_is_separate_from_the_authorized_menu_token(self):
+        self.scan()
+        for t,n in ((1.99,1),(2.25,2),(2.4,2)):
+            self.frame(t,n)
+        step=self.frame(2.65,3)
+        self.assertEqual((step.label,step.action),(PAUSE_LABEL,'menu'))
+        self.assertIn('后台转向无响应',self.h.recovery.pause_message)
+        self.assertNotIn('超时',self.h.recovery.pause_message)
+        self.h.recovery.interrupt()
+        self.assertEqual(self.h.recovery.pause_message,PAUSE_LABEL)
+
     def test_frozen_camera_is_not_two_proven_failed_turns(self):
         for t in (.1,.3,.7,1.,1.4,1.6,2.3,2.6):
             self.frame(t,0)
@@ -73,6 +85,7 @@ class RecoveryFlow(unittest.TestCase):
         self.assertFalse(self.h.recovery.used or self.h.recovery.phase)
         self.assertNotIn('menu',self.actions)
         self.assertEqual(self.frame(13.2,1).action,'menu')
+        self.assertEqual(self.h.recovery.pause_message,PAUSE_LABEL)
 
     def test_no_endless_retry_on_renewed_room_with_unresponsive_camera(self):
         self.h.recovery.used.add(1)
@@ -191,6 +204,37 @@ class RecoveryFlow(unittest.TestCase):
         self.assertEqual(self.actions,['turn_right']*2+['left']+['turn_right']*2)
         self.assertFalse(self.h.route.failed_scans or self.h.route.recovery_reason)
         self.assertEqual((self.h.route.reframes,self.h.route.searches),(1,4))
+
+    def open_foreground_pause(self):
+        self.h.route.background=self.cfg['background']=False
+        self.frame(.1,0)
+        self.frame(.3,1,dispatch=False)
+        context=('辉煌岁月层级',4)
+        with patch('hotel_resume.room_context',return_value=context):
+            self.assertFalse(self.frame(10.2,2).action)
+            self.assertEqual(self.frame(10.5,3).action,'menu')
+        self.stage.return_value=''
+        self.assertTrue(self.h.recovery.unstuck_allowed)
+        self.enterContext(patch('hotel_resume.pause_choice',return_value=(context,(127,597))))
+        self.enterContext(patch('hotel_resume.unstuck_button',return_value=(1202,660)))
+
+    def test_foreground_tries_native_reset_before_saving_and_reentering(self):
+        self.open_foreground_pause()
+        self.assertFalse(self.frame(11.1,4).action)
+        reset=self.frame(11.4,5)
+        self.assertIn('脱离卡死',reset.label)
+        self.assertEqual((reset.action,reset.point),('click',(2404,1320)))
+        self.assertEqual(self.h.recovery.unstuck_sent,{1})
+        self.assertFalse(self.frame(12.3,6).action)
+        self.assertEqual(self.actions,['menu','click'])
+
+    def test_focus_change_in_pause_requires_a_new_reset_pair(self):
+        self.open_foreground_pause()
+        self.assertFalse(self.frame(11.1,4).action)
+        self.h.route.background=self.cfg['background']=True
+        self.assertFalse(self.frame(11.4,5).action)
+        self.assertEqual(self.frame(11.7,6).point,(2404,1320))
+        self.assertEqual(self.actions,['menu','click'])
 
     def renew_original_room(self):
         self.scan()
@@ -325,6 +369,27 @@ class RecoveryFlow(unittest.TestCase):
     def test_foreground_rechecks_a_returned_close_door_before_backing_away(self):
         self.reappearing_door(False,[(576,87,False)])
 
+    def test_crest_lower_in_same_lane_after_one_retreat_stops_backing_out(self):
+        self.approach_and_cross(True)
+        self.assertFalse(self.frame(2.3,4).action)
+        self.assertEqual(self.frame(2.55,5).action,'back')
+        mark=[(531,164,False)]
+        self.assertFalse(self.frame(3.2,6,shift=8,markers=mark).action)
+        self.assertFalse(self.frame(3.45,7,shift=10,markers=mark).action)
+        self.assertFalse(self.h.route.recover_at or self.h.route.door_progress)
+        self.assertEqual(self.h.route.reposition_steps,1)
+        self.assertFalse(self.frame(3.7,8,shift=10,markers=mark).action)
+        self.assertEqual(self.frame(3.95,9,shift=10,markers=mark).action,'walk')
+        self.assertEqual(self.actions,['walk','walk','back','walk'])
+
+    def test_lower_crest_in_another_lane_cannot_cancel_retreat(self):
+        self.approach_and_cross(True)
+        self.frame(2.3,4)
+        self.assertEqual(self.frame(2.55,5).action,'back')
+        self.frame(3.2,6,shift=8,markers=[(640,164,False)])
+        self.assertIsNone(self.h.route.retreat_probe)
+        self.assertTrue(self.h.route.recover_at)
+
     def test_competing_nearby_swords_do_not_cancel_a_bounded_detour(self):
         self.approach_and_cross(True)
         markers=[(517,87,False),(590,107,True)]
@@ -454,6 +519,19 @@ class RecoveryGuard(unittest.TestCase):
                   stalled='侧移仍未对准')
         result=self.r.watch(now=t,**(args|overrides))
         return result.action if result else ''
+
+    def test_lighting_alone_cannot_confirm_a_request_to_pause(self):
+        for reason in ('', '侧移仍未对准'):
+            with self.subTest(stalled=reason):
+                self.r=DoorRecovery()
+                img=np.full((720,1280,3),50,np.uint8)
+                self.assertFalse(self.watch(1.,img=img,stalled=''))
+                at=1.2 if reason else 11.2
+                self.assertFalse(self.watch(at,img=img,stalled=reason))
+                img+=8
+                self.assertFalse(self.watch(at+.3,img=img,stalled=reason))
+                img[386:442,548:624]=125
+                self.assertEqual(self.watch(at+.6,img=img,stalled=reason),'menu')
 
     def test_early_pause_must_remain_verified(self):
         for changes in (dict(progress=True),dict(finishing=True),dict(stalled=''),

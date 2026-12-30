@@ -1,37 +1,56 @@
 """Red Vine progression only advances through a verified clear or an unlocked portrait."""
+from dataclasses import dataclass
 import re
 import cv2
+import numpy as np
+import vine_english
+from vine_roles import ROLE_POLICIES
 from vine_vision import BANK, match, corr
 from spcoffee.coffee_bot import BotError
 
 
-def character_page(g):
-    if not (match(g,'role_heading') and match(g,'role_next') and match(g,'challenge')):
-        return False
-    # On entry the challenge button appears before the portrait animation
-    # finishes. The first character has all three numbered portraits on the right.
-    if match(g,'hero'):
-        return all(match(g,'role_'+str(i),.75) for i in (2,3,4))
-    return True
+def character_page(g,reader=None):
+    if match(g,'role_heading') and match(g,'role_next') and match(g,'challenge'):
+        # The button may appear before the portrait animation finishes.
+        if match(g,'hero'):
+            return all(match(g,'role_'+str(i),.75) for i in (2,3,4))
+        return True
+    return bool(reader is not None and isinstance(g,np.ndarray)
+                and vine_english.character_state(reader,g) and actor(reader,g,g,True))
+
+
+def character_page_any(g,reader=None):
+    return character_page(g,reader)
 
 
 def actor(reader,a,g,menu):
+    if a is None:a=g
     rect=(72,178,190,296) if menu else (210,470,336,615)
     for scale in (1.1,1.6,2.3):
-        hits=[int(t) for t,_,_ in reader.words(a,*rect,.76,scale)
-              if re.fullmatch(r'0?[1-5]',t.replace(' ',''))]
+        # Both pages display the active role as a large number (e.g. 06).
+        # Only a supported role may determine deck composition or shop weights.
+        numbers=(t.replace(' ','') for t,_,_ in reader.words(a,*rect,.76,scale))
+        hits=[int(t) for t in numbers if re.fullmatch(r'0?[1-9]',t) and int(t) in ROLE_POLICIES]
         if len(hits)==1:return hits[0]
     if match(g,'hero' if menu else 'hero_label'):return 1
 
 
 def progress(reader,a,g):
-    if not character_page(g):return None
-    for scale in (2.3,4.0,1.6,3.0):
-        label=''.join(t for t,_,_ in reader.words(a,1040,642,1210,686,.74,scale))
-        m=re.search(r'(\d{1,2})\s*[/／]\s*(\d{1,2})',label)
-        if m:
-            cleared,total=int(m[1]),int(m[2])
-            if 0<=cleared<=total and 1<=total<=12:return cleared,total
+    english=(vine_english.character_state(reader,g)
+             if reader is not None and isinstance(g,np.ndarray) else None)
+    if not character_page(g) and not (english and actor(reader,a,g,True)):return None
+    boxes=[(1040,642,1210,686)]
+    if english:boxes.append((820,600,1265,710))
+    for box in boxes:
+        for scale in (2.3,4.0,1.6,3.0):
+            label=''.join(t for t,_,_ in reader.words(a,*box,.74,scale))
+            m=re.search(r'(\d{1,2})\s*[/／]\s*(\d{1,2})',label)
+            if m:
+                if box!=boxes[0] and not re.search(
+                        r'cleared|completed|finished|progress',label,re.I):
+                    continue
+                cleared,total=int(m[1]),int(m[2])
+                if 0<=cleared<=total and 1<=total<=12:return cleared,total
     return None
 
 
@@ -60,7 +79,7 @@ def current_from_cards(g):
 
 
 def overview(reader,a,g,hero_hint=None):
-    if not character_page(g):return
+    if not character_page_any(g,reader):return
     hero=actor(reader,a,g,True)
     if not hero:hero=current_from_cards(g)
     if not hero and hero_hint:hero=hero_hint
@@ -96,14 +115,80 @@ def _locked_text(reader,a):
     for box,scale,threshold in (((380,470,900,720),1.8,.76),((0,0,1280,720),1.2,.74)):
         words=reader.words(a,*box,threshold,scale)
         text=''.join(t for t,_,_ in words)
-        if '未解锁' in text or '解锁条件' in text:return True
+        if ('未解锁' in text or '解锁条件' in text
+                or re.search(r'(?:^|[^a-z])locked|notyetunlocked|unlockconditions?',vine_english.compact(text))):return True
     return False
+
+
+def challenge_point(reader,img):
+    if img is None:return None
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if getattr(img,'ndim',None)==3 else img
+    if match(g,'challenge') and character_page(g):
+        return (1107,632)
+    state=vine_english.character_state(reader,img)
+    if state and actor(reader,img,g,True):
+        return state.challenge
+    return None
+
+
+def difficulty_edge(g):
+    found=[i for i in range(8) if match(g,'edge',.76,
+           (21,round(96+73.5*i),76,round(183+73.5*i)))]
+    return found[0] if len(found)==1 else None
+
+
+@dataclass(frozen=True)
+class StartTarget:
+    role:int
+    cleared:int
+    level:int
+    title:str
+    point:tuple
+
+    def matches(self,other):
+        return (other is not None and self.role==other.role and self.level==other.level
+                and self.cleared==other.cleared and self.title==other.title
+                and max(abs(a-b) for a,b in zip(self.point,other.point))<=8)
+
+
+def english_target(reader,g,state=None):
+    """Read all evidence from this frame. Never reuse OCR after a wait."""
+    state=state or vine_english.start_state(reader,g)
+    if state is None:return None
+    level=difficulty_edge(g)
+    if level is None or state.difficulty!=level+1:return None
+    count=cleared(g)
+    if count is None or level>count or locked(g,level):return None
+    who=actor(reader,g,g,False)
+    if not who:return None
+    return StartTarget(who,count,level,state.stage_title,state.begin)
+
+
+def same_begin(bot,target):
+    img=bot.sample()
+    if not isinstance(img,np.ndarray):return False
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if img.ndim==3 else img
+    return target.matches(english_target(bot.v,g))
+
+
+def _open_level(bot,img,hero,index,delay):
+    if img is None:raise BotError('未确认开始按钮，未开局')
+    g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if getattr(img,'ndim',None)==3 else img
+    if not match(g,'start'):
+        target=english_target(bot.v,g)
+        if (target is None or target.level!=index or not hero or target.role!=hero
+                or target.cleared!=index):
+            raise BotError('未核实所选难度、解锁状态和目标，未开始')
+        bot._start_point=target.point
+        bot.click(*target.point,delay,entry_check=lambda:same_begin(bot,target))
+        return
+    bot.click(1118,660,delay)
 
 
 def _advance_progress(bot,hero,cleared,total):
     """New-style role page: read 已通关 x/y for each role, switch via right arrow.
 
-    The newer game has five roles with three difficulties each and no level list.
+    This layout reports completion separately for each role.
     The 挑战 -> 开始竞秘 flow auto-selects the next uncleared difficulty.
     """
     reader=bot.v
@@ -135,31 +220,42 @@ def _advance_progress(bot,hero,cleared,total):
             continue
         def is_start(a,g):
             if match(g,'start'):return True
+            if isinstance(g,np.ndarray) and vine_english.start_state(reader,g) is not None:
+                return True
             words=reader.words(a,950,600,1250,700,.78,1.5)
             return any('开始竞秘' in t.replace(' ','') for t,_,_ in words)
+        def on_challenge(a,g):
+            return challenge_point(reader,g)
         # The post-victory hero page can still be animating. Make sure the
         # challenge button is actually on a stable hero page, then retry a
         # missed click once if the page is unchanged.
+        point=None
         try:
-            bot.wait(lambda a,g:character_page(g) and match(g,'challenge'),
-                     '未确认角色页挑战按钮',5)
+            point,_=bot.wait(on_challenge,'未确认角色页挑战按钮',5)
         except BotError:
-            pass
-        bot.click(1107,632,.65)
+            raw=bot.sample()
+            if isinstance(raw,np.ndarray):
+                g=cv2.cvtColor(raw,cv2.COLOR_BGR2GRAY)
+                point=on_challenge(None,g)
+                if point is None:raise
+            else:raise
+        bot.click(*point,.65)
         for attempt in range(2):
             try:
                 bot.wait(lambda a,g:'start' if is_start(a,g) else None,'未确认开始竞秘页面',10)
                 break
             except BotError:
                 raw=bot.sample()
-                g=cv2.cvtColor(raw,cv2.COLOR_BGR2GRAY)
-                if attempt==0 and character_page(g) and match(g,'challenge'):
-                    bot.report('角色页挑战按钮未生效 · 重试一次')
-                    bot.click(1107,632,.8)
-                    continue
+                if isinstance(raw,np.ndarray):
+                    g=cv2.cvtColor(raw,cv2.COLOR_BGR2GRAY)
+                    point=on_challenge(None,g)
+                    if attempt==0 and point is not None and character_page_any(g,reader):
+                        bot.report('角色页挑战按钮未生效 · 重试一次')
+                        bot.click(*point,.8)
+                        continue
                 raise
-        bot.wait(is_start,'未确认开始竞秘按钮')
-        bot.click(1118,660,.45)
+        _,img=bot.wait(is_start,'未确认开始竞秘按钮')
+        _open_level(bot,img,hero,cleared,.45)
         if hero:bot.current_level=(hero,cleared)
         bot.difficulty=cleared
         bot.report(f'逐关挑战 · 角色 {hero:02d} · 已通关 {cleared}/{total} · 目标 {target}/{total}')
@@ -172,10 +268,12 @@ def level_y(i):
 
 
 def cleared(g):
+    # The HUD follows width on a short 16:9 client (e.g. 2560x1388).
+    # Accept centre shifts up to 30 px, less than half the 73.5 px row pitch.
     checks=[]
     for i in range(8):
         y=level_y(i)
-        patch=g[y-17:y+17,39:90]
+        patch=g[y-41:y+41,36:99]
         checks.append(corr(patch,BANK['done_mark'])>.76)
     n=sum(checks)
     if checks!=[True]*n+[False]*(8-n):return None
@@ -184,7 +282,7 @@ def cleared(g):
 
 def locked(g,i):
     y=level_y(i)
-    return corr(g[y-17:y+17,39:90],BANK['level_lock'])>.61
+    return corr(g[y-41:y+41,36:99],BANK['level_lock'])>.61
 
 
 def start_next(bot,initial,stage,selected):
@@ -224,7 +322,9 @@ def start_next(bot,initial,stage,selected):
                 expected=next_id
                 continue
             expected=hero
-            bot.click(1107,632,.65)
+            point=challenge_point(reader,img)
+            if point is None:raise BotError('未确认角色页挑战按钮，未开局')
+            bot.click(*point,.65)
         else:
             first=None
 
@@ -249,10 +349,10 @@ def start_next(bot,initial,stage,selected):
             screen='hero'
             continue
         if active!=index:bot.click(106,level_y(index),.55)
-        bot.wait(lambda a,g:choice(a,g)==(hero,index,index),'角色或目标关卡不一致，未开局')
+        (_,img)=bot.wait(lambda a,g:choice(a,g)==(hero,index,index),'角色或目标关卡不一致，未开局')
         bot.current_level=(hero,index)
         bot.difficulty=index
         bot.report(f'逐关挑战 · 角色 {hero:02d} · 第 {index+1}/8 关')
-        bot.click(1118,660,.5)
+        _open_level(bot,img,hero,index,.5)
         return True
     raise BotError('没有找到可继续的关卡')

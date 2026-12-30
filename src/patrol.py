@@ -1,4 +1,5 @@
 """Replay open-world movement with bounded, window-only landmark recovery."""
+from key_catalog import hotkey_name, hotkey_vk
 from pathlib import Path
 import json
 import os
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QLineEdit
 from qfluentwidgets import ComboBox, FluentIcon as Icon
 from shiboken6 import isValid as _qt_is_valid
 import i18n
-from panel_kit import Button, RunIcon, caption, label, layout, scroll, surface
+from panel_kit import split_row, Button, RunIcon, caption, label, layout, scroll, surface
 
 import win32api
 import win32con as wc
@@ -434,7 +435,7 @@ class Patrol(QObject):
             '1. 点击「开始录制」后切回游戏，用设定的移动键行走，停止后命名保存。\n'
             '2. 回放只对开始时的同一个游戏窗口。开启「后台运行」时只向该窗口投递按键消息；'
             '关闭时仅在游戏前台发送。\n'
-            '3. 离开大世界、进入战斗、前台模式失焦或按 F8 时停止并松键。\n'
+            '3. 离开大世界、进入战斗、前台模式失焦或按 {hotkey} 时停止并松键。\n'
             '4. 新路线可从定位点继续。请回到原位置和视角。直行偏离时尝试短步纠偏，确认碰墙时尝试侧移。'
             '画面停滞或定位暂时丢失会先松键，再按 3 秒、5 秒、每 8 秒复核。位置或视角冲突时停止。\n'
             '5. 旧版和分享路线只按时长回放，无定位纠偏。巡游不点击、不交互。'))
@@ -443,14 +444,13 @@ class Patrol(QObject):
         recording=surface()
         box=layout(recording,margins=(18,15,18,15),gap=10)
         box.addWidget(label('录制与保存',14,True))
-        row=layout(None,horizontal=True,gap=10)
-        box.addLayout(row)
+        name,row=split_row(box)
         self.name_edit=QLineEdit()
         i18n.bind_attr(self.name_edit,'setPlaceholderText','路线名称（必填）')
         self.name_edit.setMaxLength(32)
         self.name_edit.setMinimumWidth(230)
         self.name_edit.returnPressed.connect(self.save_recorded)
-        row.addWidget(self.name_edit)
+        name.addWidget(self.name_edit)
         self.record_button=Button('go','开始录制',Icon.CAMERA,self.start_record,36)
         self.save_button=Button('secondary','保存路线',Icon.ACCEPT,self.save_recorded,36)
         self.stop_button=Button('stop','停止',RunIcon.STOP,self.stop,36)
@@ -463,12 +463,11 @@ class Patrol(QObject):
         playback=surface()
         box=layout(playback,margins=(18,15,18,15),gap=10)
         box.addWidget(label('选择与回放',14,True))
-        row=layout(None,horizontal=True,gap=10)
-        box.addLayout(row)
+        route,row=split_row(box)
         self.route_combo=ComboBox()
         self.route_combo.setMinimumWidth(260)
         self.route_combo.currentIndexChanged.connect(self._segments)
-        row.addWidget(self.route_combo)
+        route.addWidget(self.route_combo)
         self.segment_combo=ComboBox()
         self.segment_combo.setMinimumWidth(195)
         row.addWidget(self.segment_combo)
@@ -662,8 +661,8 @@ class Patrol(QObject):
             now=time.monotonic()
             if job.stop.is_set():
                 raise _Stop('已停止')
-            if down(wc.VK_F8):
-                raise _Stop('已停止 · F8')
+            if down(hotkey_vk()):
+                raise _Stop(f'已停止 · {hotkey_name()}')
             if job.abort.is_set():
                 raise _Stop(job.failure() or '未确认大世界')
             if job.ready and job.healthy(now):
@@ -848,8 +847,8 @@ class Patrol(QObject):
                 if job.stop.is_set():
                     reason='已停止录制'
                     break
-                if down(wc.VK_F8):
-                    reason='已停止录制 · F8'
+                if down(hotkey_vk()):
+                    reason=f'已停止录制 · {hotkey_name()}'
                     break
                 if job.abort.is_set():
                     reason='录制已中止：'+(job.failure() or '安全检查未通过')
@@ -904,7 +903,7 @@ class Patrol(QObject):
                 ms=min(ms,max(0,MAX_TOTAL_MS-total))
                 if ms>0:
                     total=self._append_step(steps,held,ms)
-        # F8, a focus change or a duration limit may land inside a pause.
+        # The stop key, a focus change or a duration limit may land inside a pause.
         while steps and not steps[-1]['keys']:
             total-=steps.pop()['ms']
         return steps,total,reason
@@ -988,8 +987,8 @@ class Patrol(QObject):
         now=time.monotonic() if now is None else now
         if job.stop.is_set():
             raise _Stop('已停止回放')
-        if down(wc.VK_F8):
-            raise _Stop('已停止回放 · F8')
+        if down(hotkey_vk()):
+            raise _Stop(f'已停止回放 · {hotkey_name()}')
         if job.abort.is_set():
             raise _Stop('回放已停止：'+(job.failure() or '安全检查未通过'))
         if not self._target_ok(h,owner,size):
@@ -1029,7 +1028,7 @@ class Patrol(QObject):
         check()
         delay=pauses.next(end,task='patrol')
         message=(pauses.describe('巡游',delay,end+' · '+reason) if pauses.count<3 else
-                 f'巡游 · {end} · {reason}，已松键，每 8 秒原地复核，F8 停止')
+                 f'巡游 · {end} · {reason}，已松键，每 8 秒原地复核，{hotkey_name()} 停止')
         if job.pause_message!=message:
             self._notify(message)
             job.pause_message=message

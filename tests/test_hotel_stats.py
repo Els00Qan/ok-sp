@@ -35,11 +35,12 @@ class Meter(unittest.TestCase):
         self.read(text,now+.5,page)
 
     def test_fraction_only_in_verified_region(self):
-        for word,n in [('精力 ２４０／２４０',240),('体力 0/240+',0),('17/240',17)]:
+        for word,n in [('精力 ２４０／２４０',240),('体力 0/240+',0),('17/240',17),
+                       ('241/240',241),('９９９／２４０＋',999)]:
             with self.subTest(word=word):
                 self.rows=[(word,1142,33),('规则说明',1210,43)]
                 self.assertEqual(energy_meter(self,self.img),(n,1142,33))
-        for word in ['241/240','01/240','1/3000','6/12','40/350','150','-3/240',
+        for word in ['1000/240','24 1/240','01/240','1/3000','6/12','40/350','150','-3/240',
                      '150/2400','145/240 +60','精力上限240/240','会员135/240','规则说明']:
             self.rows=[(word,1142,42)]
             self.assertIsNone(energy_meter(self,self.img),word)
@@ -54,6 +55,17 @@ class Meter(unittest.TestCase):
         with patch.object(self,'words',side_effect=RuntimeError):
             self.m.sample(self,self.img,'tier',80)
         self.assertEqual(self.m.current,{})
+
+    def test_overflow_can_cross_regeneration_cap_in_one_verified_stay(self):
+        self.m.observe(True,90)
+        self.pair('精力 ３００／２４０',95,'tier')
+        self.m.registered(100)
+        self.pair('180/240+',119,'tier')
+        r=self.m.close(self.s,150,120)
+        self.assertEqual((r.start_energy,r.end_energy),(300,180))
+        self.assertTrue(r.decreased)
+        self.assertEqual(r.balance_label,'精力 300 → 180')
+        self.assertEqual(Receipt(**asdict(r)),r)
 
     def test_requires_time_amount_position_and_page(self):
         self.read('5/240',91)
@@ -116,7 +128,7 @@ class History(unittest.TestCase):
                    dict(unstuck_attempts=-1),dict(unstuck_attempts=True),
                    dict(unstuck_attempts=13),dict(unstuck_attempts='1'),
                    dict(source='hall'),dict(end_energy=0),
-                   dict(source='tier',start_energy=0,end_energy=241)]:
+                   dict(source='tier',start_energy=0,end_energy=1000)]:
             with self.assertRaises(ValueError,msg=kw):replace(self.r,**kw)
 
     def test_legacy_receipts_keep_unknown_attempts_separate_from_zero(self):

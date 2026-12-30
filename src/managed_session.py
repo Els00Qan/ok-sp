@@ -1,4 +1,5 @@
 """Runtime-only handling of OK-Manager dispatches and child sessions."""
+from key_catalog import hotkey_name
 from pathlib import Path
 import psutil
 
@@ -50,7 +51,7 @@ def closing(panel,log):
         if not expected:
             log('管家 · 未记录本轮游戏窗口，未发送退出')
             return False
-        log('管家 · '+_EXIT_TASKS[task]+'已完成，3 秒后退出游戏并清理官方启动器，F8 取消')
+        log('管家 · '+_EXIT_TASKS[task]+f'已完成，3 秒后退出游戏并清理官方启动器，{hotkey_name()} 取消')
         job=panel._manager_exit=ManagedExit(expected,path)
         job.start()
         return True

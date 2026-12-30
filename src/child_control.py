@@ -1,4 +1,5 @@
 """The main panel owns one dispatch, the Windows child owns all game input."""
+from key_catalog import hotkey_name
 import logging
 import threading
 import time
@@ -90,7 +91,7 @@ class Control(QObject):
         self.sent=self.stopping=False
         self.disabled=[page for name,page in p.pages.items() if name!='logs' and page.isEnabled()]
         for page in self.disabled:page.setEnabled(False)
-        self.status('正在连接独立桌面，按 F8 取消')
+        self.status(f'正在连接独立桌面，按 {hotkey_name()} 取消')
         p.refresh_window()
         run=self.run
         try:

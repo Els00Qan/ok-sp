@@ -1,7 +1,7 @@
 """Optional hotel run. Decisions use a normalized 1280 x 720 client."""
 from project_paths import ASSETS
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 import cv2
@@ -10,6 +10,7 @@ import numpy as np
 from vision import Seen,interaction_badge,interaction_label
 from silver_match import CENTRES,HotelBuild,card_choice
 from hotel_motion import DoorMotion,door_lane
+from hotel_sweep import SweepTracker
 from hotel_gate import GateEvidence
 from hotel_spatial import RoomSpace
 from ui_guard import emit_motion,trace_ui
@@ -28,6 +29,9 @@ CAPTIONS.update({'战斗':'normal','精英战斗':'hard','战斗困难':'hard'})
 # instead of polling silently forever.
 WAIT_TIMEOUT=3.
 UNCOVER_LIMIT=3
+# Bounded recovery for a reliably selected door after its crest is lost.
+TARGET_RECOVERY_LIMIT=4
+TARGET_RECOVERY_SLOP=480
 # Slow navigation OCR may trigger a fresh check, never an old input.
 NAV_RECHECK_MAX=2.0
 
@@ -1075,6 +1079,64 @@ def room_view(g):
                       (96,30),interpolation=cv2.INTER_AREA)
 
 
+def scenery_delta(previous,current):
+    """Ignore a small, uniform exposure step, never a change of viewpoint."""
+    # Both walls may brighten simultaneously under a pulsing light. Estimate
+    # on sparse signed samples so a pan cannot cancel out in an average.
+    step=max(1,previous.size//4096)
+    sample=(current.ravel()[::step].astype(np.int16)-previous.ravel()[::step])
+    shift=round(float(np.median(sample)))
+    if 1<=abs(shift)<=10 and np.count_nonzero(np.abs(sample-shift)<=2)>=.8*sample.size:
+        previous=cv2.add(previous,shift)
+    return cv2.absdiff(previous,current)
+
+
+def scan_walls(g):
+    return cv2.resize(np.hstack((g[230:430,30:355],g[230:430,820:1210])),(80,24))
+
+
+def sweep_view(g):
+    """Use a continuous upper-wall strip to preserve camera motion across the centre."""
+    if not isinstance(g,np.ndarray) or g.shape!=(720,1280):
+        return None
+    view=g[:300].copy()
+    view[:246,:206]=100  # static progress and objective
+    view[:84,1120:]=80   # map and help icons
+    return view
+
+
+class SearchSweep:
+    """Stop blind chest and checkout scans. Only a delivered turn advances the tracker."""
+    def __init__(self,direction):
+        self.direction=direction
+        self.watch=SweepTracker()
+        self.walls=None
+        self.pending=False
+        self.still=0
+        self.hold_since=None
+
+    def observe(self,g,now,until):
+        if self.hold_since is not None:
+            return 'retry' if now-self.hold_since>15 else 'hold'
+        if self.walls is not None and not self.pending:return 'scan'
+        frame=sweep_view(g)
+        if frame is None:return 'wait'
+        walls=scan_walls(g)
+        if self.pending and self.walls is not None:
+            # A delayed first buffer after yaw may show the previous wall.
+            still=scenery_delta(self.walls,walls).mean()<4
+            if still and now-until<.15:return 'wait'
+            self.still=self.still+1 if still and walls.std()>9 else 0
+        self.walls=walls
+        self.pending=False
+        result=self.watch.observe(frame,expected=self.direction)
+        if (result.complete or result.retraced or self.watch.repeated_views
+                or self.still>=2 and result.still_steps>=2):
+            self.hold_since=now
+            return 'hold'
+        return 'scan'
+
+
 def open_aisle(g):
     """Look for a broad lit floor below a darker wall, not an exit."""
     floor=cv2.resize(g[368:576,548:1052],(12,6),interpolation=cv2.INTER_AREA)
@@ -1156,6 +1218,29 @@ class Passage:
                    for t in candidates)
 
 
+@dataclass
+class TargetMemory:
+    """A reliably selected target in one room, never a movement authority."""
+    room: tuple
+    kind: str
+    x: int
+    y: int
+    door_id: int=0
+    failures: tuple=()
+    sides: tuple=()
+    recoveries: int=0
+    backs: int=0
+    reliable: int=0
+    missed: bool=False
+    recovering: bool=False
+    near: bool=False
+    approaching: bool=False
+    approach_x: int|None=None
+    at: float=0.
+    last_recovery: str=''
+    exhausted: bool=False
+
+
 class Route:
     def __init__(self,build=None):
         self.build=build or HotelBuild()
@@ -1189,6 +1274,13 @@ class Route:
         self.click_ms=100
         self.until=0.
         self.pending=None
+        self.target_memory=None
+        self.sweep=SweepTracker()
+        self.sweep_pending=False
+        self.sweep_expected=''
+        self.sweep_seen=False
+        self.sweep_result=None
+        self.sweep_complete=False
         self.reset_door()
         self.interrupt()
 
@@ -1209,10 +1301,14 @@ class Route:
             route.door_id=self.door_id
             if self.door_id in self.markers:
                 route.motion.restore_failures((*self.marker_room,self.door_id),self.motion.failures())
+            if (self.target_memory and self.target_memory.room==self.confirmed_room
+                    and self.target_memory.door_id in (0,self.door_id)):
+                route.target_memory=replace(self.target_memory)
         return route
 
     def battle_seen(self,now):
         """A confirmed fight may outlast the walk, animations and card screens."""
+        self.target_memory=None
         if self.passage:
             p=self.passage
             since=p.sent if p.battle is None else p.battle
@@ -1223,6 +1319,12 @@ class Route:
     def interrupt(self):
         self.clear_stall()
         self.quiet_turn=None
+        self.sweep.reset()
+        self.sweep_pending=False
+        self.sweep_expected=''
+        self.sweep_seen=False
+        self.sweep_result=None
+        self.sweep_complete=False
         self.motion.reset(keep_failures=True)
         self.gate.reset()
         self.space.reset()
@@ -1268,6 +1370,15 @@ class Route:
     def reset_door(self):
         self.clear_stall()
         self.quiet_turn=None
+        if getattr(self,'floor',None) is not None:
+            self.target_memory=None
+        if getattr(self,'sweep',None) is not None:
+            self.sweep.reset()
+        self.sweep_pending=False
+        self.sweep_expected=''
+        self.sweep_seen=False
+        self.sweep_result=None
+        self.sweep_complete=False
         self.motion.reset(keep_failures=True)
         self.gate.reset()
         self.space.reset()
@@ -1385,13 +1496,13 @@ class Route:
             self.door_progress=advanced
         return Seen(PREFIX+label,move,pt)
 
-    def probe_pair(self,g,limit=5):
+    def probe_pair(self,g,limit=5,*,reframe=False):
         # These corrections require a fresh, settled pair. A duplicate WGC
         # buffer or the tail of the previous slide is not confirmation.
         frame=cv2.resize(g[120:620,190:1110],(184,100),interpolation=cv2.INTER_AREA)
         old,self.probe_view=self.probe_view,(self.now,frame)
         if not old or not 0<self.now-old[0]<=NAV_RECHECK_MAX:return False
-        delta=cv2.absdiff(old[1],frame)
+        delta=(scenery_delta if reframe else cv2.absdiff)(old[1],frame)
         return np.count_nonzero(delta>=3)>=12 and delta.mean()<=limit
 
     def probe(self,g,name,label,point,move):
@@ -1399,7 +1510,7 @@ class Route:
         # label settles. Check the label more strictly than the usual 40 px.
         shifted=move=='walk' and self.last and (
             abs(point[0]-self.last[2][0])>20 or abs(point[1]-self.last[2][1])>8)
-        if not self.probe_pair(g,16 if move=='walk' else 5) or shifted:
+        if not self.probe_pair(g,16 if move=='walk' else 5,reframe=name in ('reframe','reframe_back')) or shifted:
             self.last=None
         return self.propose(name,label,point,move)
 
@@ -1533,6 +1644,36 @@ class Route:
             if self.focus_kind and self.focus_kind!=option[0]:continue
             target=combat_target(option,img,g,reader,floor)
             if target:return target
+
+    def confirm_walk(self,img,g,reader):
+        """Re-read a labelled door when idle scenery spoils a slow walk check."""
+        mark=self.door_hint
+        if (reader is None or not self.confirmed_room or self._room()!=self.confirmed_room
+                or self.pending not in ('normal','hard','final','supply')
+                or not mark or self.pending!=mark[0] or self.vendor or self.inside_shop
+                or self.last!=(self.pending,'walk',mark[1:]) or self.recover_at
+                or self.confirmed_room!=floor_number(g,img,reader,with_total=True)):
+            return False
+        kind,x,y=mark
+        # Re-run the actual marker and caption checks, including the blocked
+        # battle and vendor vetoes. Do not update motion, budgets or memory.
+        fresh=doorway(img,g,reader,hint=mark,focus=kind)
+        if not fresh or fresh[0]!=kind:return False
+        _,u,v=fresh
+        if abs(x-u)>8 or abs(y-v)>8 or any((y<cut)!=(v<cut) for cut in (60,100,135,168,185)):
+            return False
+        aim=self.door_aim(kind,y)
+        if abs(u-aim)>max(32,abs(x-aim)):return False
+        if kind=='supply' and any(t in ('恢复生命值','购买') for t,_,_ in
+                                  reader.words(img,25,75,1255,411,.73,1.4)):return False
+        return combat_target(fresh,img,g,reader,self.floor)==fresh
+
+    def door_aim(self,kind,y):
+        # Adapt to the over-the-shoulder camera. At close range leave
+        # enough room for the left leaf to clear the player.
+        if self.background and y<135:
+            return (520 if kind=='supply' else 508) if y<100 else 550
+        return max(548,610-17*self.walks)
 
     def bind_marker(self,target,now,fb):
         """Keep a small room-local list, never move to a remembered bearing."""
@@ -1823,8 +1964,12 @@ class Route:
             if len(nearby)!=1 or nearby[0][0]!='normal':return
             raw=nearby[0]
         tolerance=240 if self.background and not self.alternatives else 40
+        # Backing out makes the label descend. If it reappears in the
+        # original lane, stop reversing before another pulse loses it again.
+        backed_same_lane=(self.back_steps and not self.alternatives and
+                          abs(raw[1]-self.approach_x)<=32 and self.focus_kind in ('normal','hard','final'))
         if (raw[0]!=self.focus_kind or abs(raw[1]-self.approach_x)>tolerance
-                or not 295<=raw[1]<=760 or not 32<=raw[2]<155
+                or not 295<=raw[1]<=760 or not 32<=raw[2]<(185 if backed_same_lane else 155)
                 or self.verified_door(raw,img,g,reader,floor)!=raw):return
         self.retreat_probe=(raw,now,self.scene)
         if (not old or old[0][0]!=raw[0] or not .035<=now-old[1]<=NAV_RECHECK_MAX
@@ -1857,6 +2002,149 @@ class Route:
         self.approaching=False
         self.walks=3
 
+    def _room(self):
+        return self.floor,self.total
+
+    def _remember_target(self,target,now):
+        room=self._room()
+        kind,x,y=target
+        memory=self.target_memory
+        same=(memory is not None and memory.room==room and memory.kind==kind
+              and (memory.door_id==self.door_id
+                   or (not memory.door_id and abs(x-memory.x)<=TARGET_RECOVERY_SLOP
+                       and abs(y-memory.y)<=180)))
+        if not same:
+            memory=TargetMemory(room,kind,x,y,door_id=self.door_id)
+            self.target_memory=memory
+        memory.x,memory.y,memory.at=x,y,now
+        memory.reliable=min(memory.reliable+1,8)
+        memory.missed=False
+        memory.recovering=bool(memory.recoveries)
+        memory.near=self.near_door
+        memory.approaching=self.approaching
+        memory.approach_x=self.approach_x
+        memory.failures=self.motion.failures()
+        if self.door_id:
+            memory.door_id=self.door_id
+        return memory
+
+    def _memory_ready(self,room=None):
+        memory=self.target_memory
+        room=room or self._room()
+        return bool(memory and memory.room==room and memory.reliable>=2)
+
+    def _memory_target_allowed(self,target,now):
+        memory=self.target_memory
+        if not memory or memory.room!=self._room() or memory.reliable<2:
+            return True
+        kind,x,y=target
+        if not (memory.missed or memory.recovering):
+            if self.focus_kind and kind!=memory.kind:
+                return False
+            return True
+        if kind!=memory.kind:
+            return False
+        tracked,excluded=self.space.match(target)
+        if tracked is not None:
+            return not memory.door_id or tracked==memory.door_id
+        if memory.door_id and memory.door_id in excluded:
+            return False
+        hint=self.motion.relative(now)
+        if (hint and hint.confidence>=.7 and abs(hint.x-x)<=48
+                and abs(hint.y-y)<=42):
+            return True
+        return abs(x-memory.x)<=TARGET_RECOVERY_SLOP and abs(y-memory.y)<=260
+
+    def memory_recover(self,img,g,now,reader):
+        """Bounded, room-local reacquisition of a reliably selected target."""
+        memory=self.target_memory
+        if (not memory or memory.room!=self._room() or memory.reliable<2
+                or self.inside_shop or self.vendor):
+            return
+        if memory.recoveries>=TARGET_RECOVERY_LIMIT:
+            self.searching=False
+            self.last=None
+            if not memory.exhausted:
+                memory.exhausted=True
+                return self.stalled('房门标记丢失后恢复已达上限',
+                                    '房门标记丢失，请手动重新对准')
+            return self.wait('房门标记恢复已达上限，等待手动核对')
+        label_kind=DOORS.get(memory.kind,'')
+        aim=525 if self.background else 640
+        point=None
+        if memory.near and memory.backs<1 and memory.last_recovery!='back':
+            move='back'
+            label='后退恢复近处'+label_kind+'门标'
+            point=(640,360)
+        else:
+            side='left' if memory.x<aim else 'right'
+            turn='turn_'+side
+            if memory.last_recovery in ('turn_left','turn_right') and memory.last_recovery!=turn:
+                # Never swing back to the opposite side after losing the mark.
+                if memory.backs<1:
+                    move='back'
+                    label='后退恢复'+label_kind+'门标'
+                    point=(640,360)
+                else:
+                    move=memory.last_recovery
+                    side='left' if move=='turn_left' else 'right'
+                    label=('向左' if side=='left' else '向右')+'继续寻找'+label_kind+'门'
+                    point=(440 if side=='left' else 840,200)
+            elif memory.last_recovery==turn:
+                if memory.backs<1:
+                    move='back'
+                    label='后退恢复'+label_kind+'门标'
+                    point=(640,360)
+                else:
+                    move=turn
+                    label=('向左' if side=='left' else '向右')+'继续寻找'+label_kind+'门'
+                    point=(440 if side=='left' else 840,200)
+            else:
+                move=turn
+                label=('向左' if side=='left' else '向右')+'对准记忆中的'+label_kind+'门'
+                point=(440 if side=='left' else 840,200)
+        memory.recovering=True
+        memory.missed=True
+        return self.propose('recover_target',label,point,move)
+
+    def _start_sweep(self,g):
+        frame=sweep_view(g)
+        if frame is None:
+            return
+        self.sweep.reset()
+        self.sweep_seen=True
+        self.sweep_result=self.sweep.observe(frame)
+
+    def _feed_sweep(self,g):
+        if not self.sweep_pending:
+            return
+        # The first buffer after a turn can predate the actual render.
+        # Defer at most that one sample, without counting a second input.
+        if (self.search_view and self.search_view[0]+1==self.searches
+                and 0<=self.now-self.until<.20
+                and scenery_delta(self.search_view[1],scan_walls(g)).mean()<4):
+            return
+        self.sweep_pending=False
+        frame=sweep_view(g)
+        if frame is None:
+            self._reset_sweep()
+            return
+        if not self.sweep_seen:
+            self.sweep.reset()
+            self.sweep_seen=True
+        self.sweep_result=self.sweep.observe(frame,expected=self.sweep_expected.removeprefix('turn_'))
+        if self.sweep_result and self.sweep_result.complete:
+            self.sweep_complete=True
+
+    def _reset_sweep(self):
+        if self.sweep_seen or self.sweep_pending or self.sweep_complete or self.sweep.steps:
+            self.sweep.reset()
+        self.sweep_pending=False
+        self.sweep_expected=''
+        self.sweep_seen=False
+        self.sweep_result=None
+        self.sweep_complete=False
+
     def _choose_door(self,img,g,now,reader,floor,candidates=None):
         self.observed_floor=floor
         if floor!=self.floor:
@@ -1871,6 +2159,9 @@ class Route:
                 self.grapple_check=preview.grapple_check
             self.floor=floor
             self.inside_shop=entered_shop
+        if self.target_memory and self.target_memory.room!=(floor,self.total):
+            self.target_memory=None
+        self._feed_sweep(g)
         # Reserve up to two 3-back + 2-side recoveries separately. Never
         # reset the approach budget when we reacquire the same room.
         if self.steps-self.searches-min(10,self.reposition_steps)>=46:
@@ -1994,6 +2285,14 @@ class Route:
                 return self.align_threshold(centre)
         if candidates is None:raw=self.find_door(img,g,now,reader)
         else:raw,self.alternatives=candidates
+        rejected=raw is not None and not self._memory_target_allowed(raw,now)
+        if rejected:
+            # Seeing another door invalidates a committed crossing. Keep
+            # its position for occlusion checks, never walk on an old crest.
+            self.approach_x=None
+            self.cross_until=0.
+            self.alternatives=[]
+            geometry=False
         # Do not yaw back to the same occluded view after a rightward scan.
         # Require two fresh observations of the paired doors before moving
         # sideways. No old bearing or partial label may authorize W or F.
@@ -2011,7 +2310,7 @@ class Route:
                 shifted=0<=now-when<2.5 and 6<raw[1]-x<=120 and abs(raw[2]-y)<18
         else:
             self.uncover_anchor=None
-        target=None if covered and self.uncover_steps<UNCOVER_LIMIT else self.verified_door(raw,img,g,reader,floor)
+        target=None if rejected or (covered and self.uncover_steps<UNCOVER_LIMIT) else self.verified_door(raw,img,g,reader,floor)
         if raw and self.focus_kind=='normal' and (not target or target[0]!=self.focus_kind):
             # A different or rejected marker invalidates the old approach,
             # even if it disappears again on the next frame.
@@ -2029,7 +2328,7 @@ class Route:
         previous_target=self.door_hint
         self.door_hint=target
         if self.vendor:self.inside_shop=True
-        if (raw and raw[0]=='supply') or (target and target[0]=='supply'):
+        if (raw and not rejected and raw[0]=='supply') or (target and target[0]=='supply'):
             # The merchant and the entrance share a name and crest. A healing
             # station or vendor prompt proves we are already inside this shop.
             if not self.inside_shop and reader is not None:
@@ -2038,6 +2337,7 @@ class Route:
             if self.inside_shop and target and target[0]=='supply':target=None
         self.observed_marker=target is not None
         feedback=self.feedback(g,now,target)
+        if target:self._remember_target(target,now)
         if self.edge_scan:
             edge=self.uncover_edge(img,g,now,raw,target,feedback)
             if edge:return edge
@@ -2088,6 +2388,8 @@ class Route:
                 return self.align_threshold(gate.x)
         if not target or self.focus_kind and target[0]!=self.focus_kind:
             self.corrections=[]
+            if (self.target_memory and self.target_memory.room==self._room()):
+                self.target_memory.missed=True
             # Count a loss only after a delivered correction or walk. Flicker
             # during a stationary two-frame check cannot consume retries.
             if self.after and previous_target and self.focus_kind==previous_target[0]:
@@ -2115,6 +2417,9 @@ class Route:
                     self.near_door=False
                     self.recover_at=now+.1
                     return self.wait('门标已出画，准备重新对准')
+                recovery=self.memory_recover(img,g,now,reader)
+                if recovery:
+                    return recovery
                 # Reacquire on this floor without walking on an old reading
                 # or replenishing the search/step budget.
                 self.focus_kind=''
@@ -2128,22 +2433,54 @@ class Route:
             # Keep scanning and walking on separate, finite budgets.
             self.searching=not self.inside_shop and not self.approaching and self.after is None
             if not self.approaching and self.searches<60 and self.after is None:
+                if self._memory_ready() and self.target_memory.recovering:
+                    recovery=self.memory_recover(img,g,now,reader)
+                    if recovery:
+                        return recovery
+                if self.searching and not self.sweep_seen and not self.sweep_pending:
+                    self._start_sweep(g)
+                # A rejected event, merchant or blocked sword is not a
+                # usable exit. It must not keep a completed sweep spinning.
+                if self.searching:
+                    if self.sweep_complete:
+                        self.searching=False
+                        self.last=None
+                        return self.stalled('完整扫视回到起点仍未发现房门',
+                                            '完整扫视后仍未发现房门，请手动核对')
+                    if self.sweep_result and self.sweep_result.retraced:
+                        self.searching=False
+                        self.last=None
+                        return self.stalled('镜头往返后仍未找到房门',
+                                            '镜头往返，等待清晰的房门标记')
+                    if self.sweep.repeated_views:
+                        self.searching=False
+                        self.last=None
+                        return Seen(PREFIX+'镜头重复扫过相同景物，停止转向并复核门标')
                 continued=False
                 if self.searching:
                     # Compare the scenery on both sides, away from the avatar
                     # and HUD, once per delivered scan. Never press F to search.
-                    view=cv2.resize(np.hstack((g[230:430,30:355],g[230:430,820:1210])),(80,24))
-                    if self.search_view is not None and self.search_view[0]!=self.searches:
+                    view=scan_walls(g)
+                    if self.search_view is not None:
                         count,previous,background=self.search_view
-                        delta=cv2.absdiff(previous,view)
-                        self.static_views=self.static_views+1 if background and self.background and delta.mean()<4 else 0
-                        # A delivered yaw and new scenery on both sides already
-                        # give us two distinct empty scans of the same room.
-                        # Walking and alignment still require a second sighting.
-                        continued=(count+1==self.searches and background==self.background
-                                   and 0<=now-self.until<.65 and not self.last
-                                   and delta[:,:36].mean()>7 and delta[:,36:].mean()>7)
+                        delta=scenery_delta(previous,view)
+                        changed=delta[:,:36].mean()>7 and delta[:,36:].mean()>7
+                        if count!=self.searches:
+                            self.static_views=self.static_views+1 if background==self.background and delta.mean()<4 else 0
+                            # A delivered yaw and new scenery on both sides
+                            # can confirm another scan, never a walk.
+                            continued=(count+1==self.searches and background==self.background and changed
+                                       and not self.failed_scans and 0<=now-self.until<.65 and not self.last)
+                        elif changed and self.static_views:
+                            # The first sample can precede a delayed turn.
+                            # Discard the pending correction, recheck from here.
+                            self.static_views=self.failed_scans=0
+                            self.last=None
                     self.search_view=(self.searches,view,self.background)
+                    if (not self.background and self.static_views>=2 and self.sweep_result
+                            and self.sweep_result.still_steps>=2 and view.std()>9):
+                        self.last=None
+                        return Seen(PREFIX+'前台镜头未转动，停止转向并复核门标')
                 if self.background and self.searching:
                     if not raw and self.reframe_at is not None and self.failed_scans>=2:
                         if now-self.reframe_at<.45:return self.wait('等待侧移后视角稳定')
@@ -2157,7 +2494,7 @@ class Route:
                             # The first post-release observation comes after
                             # 650 ms. Require another live, stable pair before
                             # the independent recovery watchdog can even arm.
-                            if (self.back_unchanged and self.probe_pair(g)
+                            if (self.back_unchanged and self.probe_pair(g,reframe=True)
                                     and 1.05<=now-self.reframe_at<=3.5):
                                 return self.stalled('后撤后仍朝向原墙面，未发现门标','等待清晰的房门标记')
                             return Seen(PREFIX+'调整视野后等待清晰的房门标记')
@@ -2169,7 +2506,11 @@ class Route:
                                 and not self.walks and not self.align_steps and not feedback.invalidated
                                 and now-self.reframe_at<=2.5 and open_aisle(g)):
                             return self.probe(g,'reframe_back','后撤重置视角寻找门标',(640,360),'back')
-                    if self.static_views>=2 and view.std()>9:
+                    # Effects can animate both sides without changing the camera.
+                    # A stationary response requires fresh frames and measured
+                    # wall motion after two *delivered* turns in this room.
+                    stalled_yaw=(self.failed_scans>=2 and not raw and not self.alternatives)
+                    if (self.static_views>=2 or stalled_yaw) and view.std()>9:
                         # A client can accept A/D but ignore mouse yaw. Do not
                         # oscillate or blindly walk. Keep scanning for a crest
                         # until DoorRecovery verifies the original room.
@@ -2183,6 +2524,12 @@ class Route:
                             self.edge_seed=(*raw[1:],None)
                         return self.unmarked_step(g,'reframe','侧移寻找门标',
                                                   raw[1:] if self.edge_seed else (640,360),'left')
+                    # Lower-wall effects can defeat both stationary checks.
+                    # Upper scenery alone may stop the sweep, never authorize a sidestep.
+                    if (not raw and not self.alternatives and not self.sweep_pending
+                            and self.searches>=3 and self.sweep_result and self.sweep_result.unturned
+                            and self.sweep_result.still_steps>=3 and view.std()>9):
+                        return self.stalled('连续转向后上方景物未移动','等待清晰的房门标记')
                 return self.propose('search','尝试转动视角寻找门标',(930,200),'turn_right',
                                     continued_scan=continued)
             if self.searches>=60:return self.stalled('多次转向后仍未找到房门','等待清晰的房门标记')
@@ -2228,12 +2575,7 @@ class Route:
         self.search_view=None
         self.static_views=0
         self.cross_until=0.
-        # The camera sits over the character's right shoulder. Progressively
-        # align with the walking line, especially near a door that opens outward.
-        aim=max(548,610-17*self.walks)
-        if self.background and y<135:
-            # Aim just right of the crest so the left leaf clears the player.
-            aim=(520 if kind=='supply' else 508) if y<100 else 550
+        aim=self.door_aim(kind,y)
         error=abs(x-aim)
         # A delayed strafe can finish after we already counted the last
         # stationary frame. A newly aligned crest still needs two sightings.
@@ -2318,6 +2660,8 @@ class Route:
             avoid_yaw=self.uncover_steps and kind=='normal' and x<aim and y>190 and not self.approaching
             if (no_yaw or avoid_yaw) and 36<error<530 and self.align_steps<(14 if near else 10):
                 return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'left' if x<aim else 'right')
+            if self.background and self.stale_turns>=2:
+                return self.stalled('后台转向无响应，无法继续侧移对准','等待房门标记重新对准')
             return self.propose(kind,'对准'+label,(640+x-aim,y),'turn_left' if x<aim else 'turn_right')
         return self.propose(kind,'走向'+label,(x,y),'walk')
 
@@ -2490,6 +2834,9 @@ class Route:
         name=self.pending
         duration,self.move_ms=self.move_ms,0.
         if not name:return False
+        # A one-frame crest or an input rejected by the fresh-frame check
+        # cannot erase a completed search. Reset only on a delivered step.
+        if name!='search':self._reset_sweep()
         self.retreat_probe=self.returned_crest=None
         self.motion.record(move,now,point=self.dispatched_point,name=name,duration_ms=duration)
         self.sent_step=name,self.door_id
@@ -2504,6 +2851,14 @@ class Route:
             self.space.record(move,now,self.door_id if related else 0)
         if self.door_id in self.markers:
             self.markers[self.door_id]=(self.markers[self.door_id][0],self.motion.failures())
+        if (self.target_memory and self.target_memory.room==self._room()
+                and self.target_memory.door_id==self.door_id):
+            self.target_memory.failures=self.motion.failures()
+            if move in ('left','right') and (name=='bypass' or name.startswith('sidestep_')):
+                sides=self.target_memory.sides
+                if not sides or sides[-1]!=move:
+                    sides=(sides+(move,))[-4:]
+                self.target_memory.sides=sides
         self.track_passage(move,now)
         self.dispatched_point=None
         self.probe_view=None
@@ -2574,6 +2929,8 @@ class Route:
                 self.align_steps+=1
             elif name=='search':
                 self.searches+=1
+                self.sweep_expected=move if move in ('turn_left','turn_right') else ''
+                self.sweep_pending=bool(self.sweep_expected)
             elif name=='back_from_table':
                 self.backed_from_table=True
                 self.static_views=self.stalls=0
@@ -2618,6 +2975,18 @@ class Route:
                 self.cross_steps+=1
                 self.cross_until=0.
                 self.recover_at=now+1.25
+            elif name=='recover_target':
+                memory=self.target_memory
+                if memory:
+                    memory.recoveries+=1
+                    memory.recovering=True
+                    memory.missed=True
+                    memory.last_recovery=move
+                    if move=='back':
+                        memory.backs+=1
+                    self.focus_kind=memory.kind
+                self.after=(self.last[2],move) if self.last else None
+                self.cross_until=0.
             elif name in ('retreat','bypass'):
                 self.back_steps+=1
                 self.reposition_steps+=1
@@ -2641,6 +3010,8 @@ class Route:
             self.until=now+CARD_F_DELAY
         elif name=='grapple':
             self.until=now+2.35
+        elif name=='recover_target':
+            self.until=now+(.46 if move=='back' else .10)
         elif name=='reframe':
             self.until=now+.22
         elif name=='reframe_back':

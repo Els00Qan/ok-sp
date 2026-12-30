@@ -16,16 +16,19 @@ from queue_ledger import RESOURCES
 from task_plan import TASKS
 from run_details import RunDetails
 from daily_vision import GROUPS, TIER
+from vine_rules import saved_strategy
 
 # Do not serialize worker.cfg. It also contains machine-specific preferences.
-SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat '
+SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat daily_by_balance '
           'daily_coffee daily_food vine_enter vine_retry vine_claim cafe_claim cafe_quick_finish').split()
-BUTTONS='guard dodge assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_claim hotel_double'.split()
-NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds'.split()
-COMBOS='combat_mode hotel_drops cafe_mode vine_mode vine_strategy'.split()
+BUTTONS='guard dodge auto_execute assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_claim hotel_double'.split()
+NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds daily_reserve'.split()
+COMBOS='combat_mode hotel_drops cafe_mode cafe_quick_orders vine_mode vine_strategy'.split()
 TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
-# A schedule also captures the claim switches. Never include those in startup preferences.
-TASK_PREFERENCES=dict(cafe_mode='daily',cafe_reserve=0,vine_mode='repeat',vine_rounds=1,vine_retry=True)
+# Save the manual coffee choice together with its reserve. A temporary
+# schedule uses its own snapshot. Scarlet Gambit claims remain session-only.
+TASK_PREFERENCES=dict(cafe_mode='daily',cafe_reserve=0,cafe_claim=False,
+                      vine_mode='repeat',vine_rounds=1,vine_retry=True)
 LIMIT=524288
 
 
@@ -159,11 +162,11 @@ class PlanTools:
             self.detail_report.setText(i18n.t(self._detail_raw))
 
     def details_csv(self):
-        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行明细'),'OK-SP 运行明细.csv','CSV (*.csv)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行明细'),i18n.t('发条雀 运行明细.csv'),'CSV (*.csv)')
         if file:self.details.export(file)
 
     def sprints_csv(self):
-        file,_=QFileDialog.getSaveFileName(self.q.p,'导出速刷记录','OK-SP 旅馆速刷.csv','CSV (*.csv)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出速刷记录'),i18n.t('发条雀 旅馆速刷.csv'),'CSV (*.csv)')
         if file:self.details.sprints.export(file)
 
     def refresh(self):
@@ -253,7 +256,10 @@ class PlanTools:
             else:raise ValueError('包含未知控件')
 
     def restore_temporary(self,data):
-        if not data:return
+        if data=={}:
+            # Older timers had no snapshot. A later manual opt-in must not
+            # grant an unattended task permission to claim rewards.
+            data=dict(self.temporary(),cafe_claim=False,vine_claim=False)
         data=migrate_coffee(data)
         if not isinstance(data,dict) or set(data)!=set(TEMPORARY):raise ValueError('计划设置不完整')
         self.set_widgets(data)
@@ -274,20 +280,27 @@ class PlanTools:
             route=export_route(q.patrol.folder,q.patrol.route_combo.currentData())
         return dict(format='ok-sp-plan-1',order=[q.order.itemData(i) for i in range(q.order.count())],
                     cycles=self.options(),widgets=self.widgets(),daily=p.daily_name.currentData(),
+                    daily_source=q.goals.source,
                     tier=p.daily_tier.currentIndex(),budget=p.daily_budget_preference,
                     rules=q.profiles.export_rules(),route=route)
 
     def check(self,data):
-        if (not isinstance(data,dict) or set(data)!={'format','order','cycles','widgets','daily','tier',
+        if (not isinstance(data,dict) or set(data)-{'daily_source'}!={'format','order','cycles','widgets','daily','tier',
                 'budget','rules','route'} or data['format']!='ok-sp-plan-1'):raise ValueError('方案格式无效')
+        if 'daily_source' in data and data['daily_source'] not in ('game','manual','fixed'):
+            raise ValueError('历练设置不正确')
         order=data['order']
         if (not isinstance(order,list) or not order or len(order)>4 or any(k not in TASKS for k in order)
                 or len(set(order))!=len(order)):raise ValueError('队列顺序无效')
         settings(data['cycles'])
         values=migrate_coffee(data['widgets'])
         if isinstance(values,dict):
-            values={'combat_mode':'simple','hotel_grapple':False,'cafe_quick_finish':False,
+            values={'combat_mode':'simple','auto_execute':False,'hotel_grapple':False,'cafe_quick_finish':False,'cafe_quick_orders':5,
                     'hotel_mode':'full','hotel_runs':90,'hotel_free':'manual',**values}
+            if 'vine_strategy' in values:
+                values['vine_strategy']=saved_strategy(values['vine_strategy'])
+            if 'daily_by_balance' not in values and 'daily_reserve' not in values:
+                values.update(daily_by_balance=False,daily_reserve=0)
         if values is not data['widgets']:data=dict(data,widgets=values)
         if not isinstance(values,dict) or values.keys()!=self.widgets().keys():raise ValueError('任务设置不完整')
         self.set_widgets(values)
@@ -334,7 +347,7 @@ class PlanTools:
             self._set_message('已删除 '+name)
 
     def read(self):
-        file,_=QFileDialog.getOpenFileName(self.q.p,i18n.t('导入任务方案'),'',i18n.t('OK-SP 方案 (*.json)'))
+        file,_=QFileDialog.getOpenFileName(self.q.p,i18n.t('导入任务方案'),'',i18n.t('发条雀方案 (*.json)'))
         if file:
             self.available()
             self.store(self.name.text().strip() or Path(file).stem,decode(Path(file)))
@@ -342,7 +355,7 @@ class PlanTools:
     def write(self):
         name=validate_name(self.list.currentData())
         data=self.check(decode(self.path(name)))
-        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出任务方案'),name+'.json',i18n.t('OK-SP 方案 (*.json)'))
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出任务方案'),name+'.json',i18n.t('发条雀方案 (*.json)'))
         if file:
             atomic_write_text(Path(file),json.dumps(data,ensure_ascii=False,indent=2))
             self._set_message('已导出 '+name+' · 不含密钥、背包、账单、头像或定位图')
@@ -354,7 +367,7 @@ class PlanTools:
         restore=self.restore_claims.isChecked()
         warning=i18n.t('会还原方案里的领取开关，单独运行任务可能消耗游戏资源。' if restore else '清体力、付费领取和补活跃开关将关闭。')
         body=(f'{name} · {text} · '+i18n.t('{count} 轮',count=data["cycles"]["repeat"])+'\n'
-              +i18n.t('将替换任务设置和内置角色规则。保留本机校准与培养目标。')+'\n'
+              +i18n.t('将替换任务设置和内置角色规则。保留本机校准、手动目标和库存。')+'\n'
               +i18n.t('关闭定时、队列消费和跳过奖励。')+warning)
         if self.confirm('应用方案',body):
             self.restore_claims.setChecked(False)
@@ -366,6 +379,11 @@ class PlanTools:
         data=self.check(data)
         q=self.q
         p=q.p
+        # Restore only the selector. Materials and stock belong to the local
+        # account. Rotation applies its own per-UID goals in AccountQueue.
+        source=data.get('daily_source')
+        if source and not q.goals.select_mode(source!='fixed',game=None if source=='fixed' else source=='game'):
+            raise ValueError('无法保存培养目标设置，已保留原选项。')
         if data['route'] is not None:
             from patrol import import_route
             route=import_route(q.patrol.folder,data['route'],save=True)
@@ -384,15 +402,14 @@ class PlanTools:
                 values[key]=False
         p.daily_exit.setChecked(False)
         self.apply_task_settings(dict(data,widgets=values))
+        p.save_config()
         q.save()
         if p.config_write_blocked or q.j.blocked:raise ValueError('应用时写入失败，请检查权限及当前配置')
 
     def apply_task_settings(self,data):
         p=self.q.p
         values=data['widgets']
-        group=next(g for g,names in GROUPS.items() if data['daily'] in names)
-        p.daily_group.setCurrentIndex(list(GROUPS).index(group))
-        p.daily_name.setCurrentIndex(p.daily_name.findData(data['daily']))
+        p.set_daily_target(data['daily'])
         p.daily_tier.setCurrentIndex(data['tier'])
         p.daily_budget_preference=data['budget']
         self.set_widgets(values,apply=True)
@@ -411,7 +428,7 @@ class PlanTools:
             except Exception as exc:self._set_wininfo('操作失败 · '+str(exc))
 
     def csv(self):
-        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行记录'),'OK-SP 运行记录.csv','CSV (*.csv)')
+        file,_=QFileDialog.getSaveFileName(self.q.p,i18n.t('导出运行记录'),i18n.t('发条雀 运行记录.csv'),'CSV (*.csv)')
         if not file:return
         with open(file,'w',encoding='utf-8-sig',newline='') as f:
             out=csv.writer(f)

@@ -345,6 +345,23 @@ class EstateTest(unittest.TestCase):
             self.assertIsNone(dv.estate_action(damaged,reader))
         self.assertIsNone(dv.estate_action(cv2.convertScaleAbs(city,alpha=.45),reader))
 
+    def test_english_income_timer_is_a_receipt_only_with_its_caption_and_chart(self):
+        city=draw('en_property','estate_done','home')
+        city[68:84,127:145]=dv.T['estate_income'][:,1:19,None]
+        reader=Mock()
+        for rows in ([('Claim revenue in 04:59',217,76)],
+                     [('05:00',263,76),('Claim revenue in',195,75)]):
+            reader.words.return_value=rows
+            self.assertEqual(dv.estate_action(city,reader,income_pending=True),('open',1225,110))
+            self.assertEqual(reader.words.call_args.args[1:],(151,55,305,93,.80,2.5))
+        for text in ('04:59','Claim revenue in 04:60','laimrevenuein04.59',
+                     'Available','Buy 04:59','Claim revenue in 04:59 Confirm'):
+            reader.words.return_value=[(text,220,76)]
+            self.assertIsNone(dv.estate_action(city,reader,income_pending=True),text)
+        city[68:84,127:145]=0
+        reader.words.return_value=[('Claim revenue in 04:59',218,76)]
+        self.assertIsNone(dv.estate_action(city,reader,income_pending=True))
+
     def test_visual_cooldown_requires_both_aligned_ends_and_the_timer(self):
         city=draw('estate_city','estate_icon','home')
         city[68:84,137:155]=dv.T['estate_income'][:,1:19,None]

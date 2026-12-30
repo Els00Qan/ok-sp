@@ -8,7 +8,7 @@ from shiboken6 import isValid as _qt_is_valid
 
 import i18n
 from config_store import atomic_write_text
-from panel_kit import Button, caption, label, layout, surface, toggle
+from panel_kit import split_row, Button, caption, label, layout, surface, toggle
 from plan_tools import decode
 from task_plan import TASKS, validate_accounts
 import screen
@@ -43,19 +43,35 @@ class AccountQueue:
         self.uid.setMaxLength(10)
         self.names=ComboBox()
         self.names.setMinimumWidth(145)
-        row(box,self.phone,self.uid,self.names,Button('secondary','刷新方案',None,self.reload))
+        identity,plans=split_row(box)
+        identity.addWidget(self.phone)
+        identity.addWidget(self.uid)
+        plans.addWidget(self.names)
+        plans.addWidget(Button('secondary','刷新方案',None,self.reload))
+        plans.addStretch()
         self.list=ComboBox()
         self.list.setMinimumWidth(310)
         box.addWidget(self.list)
         self.list.currentIndexChanged.connect(self.fill)
-        for widget in (self.phone,self.uid):widget.setMinimumWidth(145)
+        self.phone.setMinimumWidth(186)
+        self.uid.setMinimumWidth(116)
         def edit(text,action):return Button('secondary',text,None,lambda:self.edit(action))
-        row(box,edit('添加','add'),edit('更新所选','update'),edit('上移',-1),edit('下移',1),edit('移除','remove'))
+        change,order=split_row(box)
+        change.addWidget(edit('添加','add'))
+        change.addWidget(edit('更新所选','update'))
+        order.addWidget(edit('上移',-1))
+        order.addWidget(edit('下移',1))
+        order.addWidget(edit('移除','remove'))
+        order.addStretch()
         self.cost=toggle(False,'本次允许按各方案消费')
-        row(box,self.cost,label('本次允许按各方案消费'),Button('go','开始轮换',None,self.start),
-            Button('secondary','查看队列与恢复',None,lambda:q.p.switchTo(q.p.pages['schedule'])))
+        spending,run=split_row(box)
+        spending.addWidget(self.cost)
+        spending.addWidget(label('本次允许按各方案消费'))
+        run.addWidget(Button('go','开始轮换',None,self.start))
+        run.addWidget(Button('secondary','查看队列与恢复',None,lambda:q.p.switchTo(q.p.pages['schedule'])))
+        run.addStretch()
         row(box,Button('secondary','所选账号的培养目标',None,self.edit_goals))
-        box.addWidget(caption('每个 UID 独立保存目标和库存，未启用培养时按方案指定副本。可在「计划任务」定时轮换。从大世界或登录页开始，退出时保留登录记录。F8 暂停，继续时不消费。'))
+        box.addWidget(caption('每个 UID 独立保存目标和库存，未启用培养时按方案指定副本。可在「计划任务」定时轮换。从大世界或登录页开始，退出时保留登录记录。{hotkey} 暂停，继续时不消费。'))
         self.state=label('',14,wrap=True,tr=False)
         self._state_raw=''
         box.addWidget(self.state)
@@ -156,7 +172,9 @@ class AccountQueue:
             goals=self.account_goals(uid)
             dialog=QDialog(self.q.p)
             dialog.setWindowTitle(i18n.t('轮换账号 · UID …{tail} · 独立培养目标与库存',tail=uid[-4:]))
-            dialog.resize(980,680)
+            room=dialog.screen().availableGeometry()
+            dialog.setMinimumSize(min(600,room.width()-32),min(320,room.height()-64))
+            dialog.resize(min(980,room.width()-32),min(680,room.height()-64))
             QVBoxLayout(dialog).addWidget(goals.page)
             dialog.exec()
             dialog.deleteLater()

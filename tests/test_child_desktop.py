@@ -9,6 +9,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 import child_desktop as desktop
+from tests.test_game_mute import FakeBackend
 
 
 class FakeView(QWidget):
@@ -38,6 +39,8 @@ class DesktopTests(unittest.TestCase):
 
     def setUp(self):
         self.root=Path(self.enterContext(TemporaryDirectory()))
+        self.backend=FakeBackend()
+        self.enterContext(patch('game_mute._CoreAudio',return_value=self.backend))
         self.panel=SimpleNamespace(
             child_control=SimpleNamespace(active=False,stop=Mock()),cfgpath=self.root/'settings-standard.json',
             suite=SimpleNamespace(running=False,busy=lambda:False),
@@ -227,6 +230,90 @@ class DesktopTests(unittest.TestCase):
         desktop.request_desktop(self.panel)
         self.assertTrue(self.panel.open_child_desktop)
         self.api.enable.assert_not_called()
+
+    def test_preview_audio_follows_visibility_focus_switch_and_disconnect(self):
+        pid=desktop.os.getpid()
+        stream=self.backend.add(pid,'rdp')
+        original=self.backend.add(pid,'already muted',True)
+        other=self.backend.add(pid+1,'unrelated')
+        switch=Mock()
+        self.panel.suite.audio=SimpleNamespace(silent=switch)
+        host=desktop._host(self.panel)
+        host.open(FakeView)
+        dialog=host.dialog
+        with patch.object(dialog,'isActiveWindow',return_value=False) as active:
+            switch.isChecked.return_value=False
+            dialog.view.connected.emit()
+            self.assertTrue(dialog.audio_timer.isActive())
+            self.assertFalse(stream.muted)
+            switch.isChecked.return_value=True
+            dialog.update_audio()
+            self.assertTrue(stream.muted)
+            active.return_value=True
+            dialog.update_audio()
+            self.assertFalse(stream.muted)
+            switch.isChecked.return_value=False
+            with patch.object(dialog,'isMinimized',return_value=True):
+                dialog.update_audio()
+                self.assertTrue(stream.muted)
+            dialog.update_audio()
+            self.assertFalse(stream.muted)
+            dialog.hide()
+            dialog.update_audio()
+            self.assertTrue(stream.muted)
+            dialog.view.disconnected.emit(0)
+            self.assertFalse(stream.muted or dialog.audio_timer.isActive())
+            dialog.view.connected.emit()
+            self.assertTrue(stream.muted)
+            host.release()
+            self.assertFalse(stream.muted)
+        self.assertTrue(original.muted)
+        self.assertFalse(other.muted)
+        self.assertTrue(all(key=='rdp' for key,_ in self.backend.set_calls))
+
+    def test_standalone_reconnect_honours_explicit_mute_and_missing_default(self):
+        cfg=self.root/'settings-standard.json'
+        with (patch.object(desktop,'Desktop') as view,patch.object(desktop,'view_lock'),
+              patch('key_catalog.set_hotkey')):
+            for text,want in ((None,True),('{}',True),('{"background_mute":false}',False),
+                              ('{"background_mute":true}',True),('{"background_mute":"false"}',False),
+                              ('[]',False),('{',False)):
+                with self.subTest(text=text):
+                    if text is not None:cfg.write_text(text,encoding='utf8')
+                    view.reset_mock()
+                    desktop.show_desktop(self.root/'runtime')
+                    view.assert_called_once()
+                    self.assertIs(view.call_args.kwargs['background_mute'],want)
+                    view.return_value.release_audio.assert_called_once()
+
+    def test_cleanup_feedback_and_controls_fit_the_narrow_preview(self):
+        from PySide6.QtCore import Qt
+        import i18n
+        self.addCleanup(i18n.set_language, i18n.get_language())
+        for lang in ('zh_CN', 'en_US'):
+            i18n.set_language(lang)
+            dialog = desktop.Desktop(FakeView)
+            dialog.setAttribute(Qt.WA_DontShowOnScreen)
+            dialog.show()
+            dialog.set_active(True)
+            dialog._set_state('已登录 · 请在此桌面打开发条雀和游戏')
+            dialog._set_cleanup_status('已结束 {stopped} 个进程 · 失败 {failed}', stopped=12, failed=1)
+            dialog.cancel_cleanup.show()
+            for width in (1180, 570, 795, 570, 1180):
+                with self.subTest(language=lang, width=width):
+                    dialog.resize(width, 235)
+                    for _ in range(5):
+                        self.qt.processEvents()
+                    for control in (dialog.connect_button, dialog.resolution, dialog.cancel_cleanup):
+                        self.assertGreaterEqual(control.width(), control.minimumSizeHint().width())
+                    for message in (dialog.state, dialog.cleanup_status):
+                        self.assertTrue(message.isVisible())
+                        self.assertGreaterEqual(message.height(), message.heightForWidth(message.width()))
+                    self.assertGreater(dialog.view.height(), 0)
+            dialog._set_cleanup_status('')
+            self.assertTrue(dialog.cleanup_status.isHidden())
+            dialog.set_active(False)
+            dialog.close()
 
     def test_viewer_reconnect_and_view_only(self):
         dialog=desktop.Desktop(FakeView)

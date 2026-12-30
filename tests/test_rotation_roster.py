@@ -53,6 +53,54 @@ class RosterDirectorTests(unittest.TestCase):
     def keys(self):
         return [c.args[1] for c in self.send.call_args_list]
 
+    def test_explicit_fallback_cycles_in_both_directions_without_inventing_slots(self):
+        for key in ('5','6'):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as folder:
+                self.send.reset_mock()
+                self.active.return_value=1
+                p=Policies(Path(folder))
+                self.assertIsNone(p.create('顺序轮换'))
+                self.assertIsNone(p.set_fallback(f'switch({key}), wait(1)'))
+                self.assertIsNone(p.set_script(ROSTER[1],'Q'))
+                self.assertTrue(p.save())
+                self.start(plan=Policies(Path(folder)).plan())
+                self.tick(10.5)
+                self.assertEqual(self.keys(),['trial_'+key])
+                self.assertIsNone(self.d.rotation.target)
+                self.assertEqual(self.d.rotation.slot,1)
+                self.active.return_value=2
+                for i in range(14):
+                    self.tick(10.6+i*.1)
+                    if len(self.keys())>1:break
+                self.assertEqual(self.d.rotation.slot,2)
+                self.assertEqual(self.keys(),['trial_'+key,'trial_Q'])
+
+    def test_detective_uses_other_script_only_when_exact_script_is_empty(self):
+        self.team.return_value=('1001',*ROSTER[1:])
+        p=Policies(None)
+        self.assertIsNone(p.set_script('1002','switch(1509)'))
+        for exact,expected in (('','trial_2'),('switch(1502)','trial_3')):
+            with self.subTest(exact=exact):
+                self.send.reset_mock()
+                self.assertIsNone(p.set_script('1001',exact))
+                self.start(plan=p.plan())
+                self.tick(10.5)
+                self.assertEqual(self.keys(),[expected])
+
+    def test_both_detective_portraits_keep_separate_scripts(self):
+        self.team.return_value=('1002','1001','1509','1505')
+        p=Policies(None)
+        self.assertIsNone(p.set_script('1001','switch(1509)'))
+        for own,fallback,expected in (('','',[]),('','switch(4)',['trial_4']),
+                                      ('switch(1001)','switch(4)',['trial_2'])):
+            with self.subTest(own=own,fallback=fallback):
+                self.send.reset_mock()
+                self.assertIsNone(p.set_script('1002',own))
+                self.assertIsNone(p.set_fallback(fallback))
+                self.start(plan=p.plan())
+                self.tick(10.5)
+                self.assertEqual(self.keys(),expected)
+
     def test_saved_axis_drives_all_four_slots_in_background(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Policies(Path(folder))
@@ -184,6 +232,43 @@ class RosterDirectorTests(unittest.TestCase):
         self.assertEqual(self.d.rotation.slot,2)
         self.assertFalse(self.d.rotation.fallback)
         self.assertEqual(self.keys(),['trial_2']*3)
+
+    def test_continuous_prompt_blocks_skills_switch_and_normal_attack(self):
+        from types import SimpleNamespace
+        self.start()
+        self.assertFalse(self.tick(10.45,move='guard'))
+        cue=SimpleNamespace(pending=None,details={'decision':'latched'},prompt='guard')
+        for t in (10.7,11.,11.3,11.6):
+            self.clock.return_value=t
+            self.assertTrue(self.d.control(self.frame,t,None,self.attack,self.send,42,
+                            {'guard':True,'auto_combat':True},self.valid,self.frame.shape,cue,''))
+        self.assertEqual(self.keys(),[])
+        for t in (11.7,11.81,11.92,12.03):self.tick(t)
+        self.assertEqual(self.keys()[0],'trial_Q')
+
+    def test_second_sample_preempts_skill_without_consuming_the_step(self):
+        self.start()
+        self.clock.return_value=10.49
+        check=Mock(return_value=True)
+        self.assertTrue(self.d.control(self.frame,10.45,None,self.attack,self.send,42,
+                        {'guard':True,'auto_combat':True},self.valid,self.frame.shape,Mock(pending=False),'',
+                        recheck=check))
+        check.assert_called_once()
+        self.assertFalse(self.keys())
+        self.assertFalse(self.tick(10.5,move='guard'))
+        for t in (10.7,10.95,11.05):self.tick(t)
+        self.assertEqual(self.keys(),['trial_Q','trial_2'])
+
+    def test_lost_focus_during_second_sample_never_posts_the_command(self):
+        self.start()
+        def change_window():
+            self.valid.return_value=False
+            return False
+        self.clock.return_value=10.49
+        self.assertTrue(self.d.control(self.frame,10.45,None,self.attack,self.send,42,
+                        {'auto_combat':True},self.valid,self.frame.shape,Mock(pending=False),'',
+                        recheck=change_window))
+        self.assertFalse(self.keys())
 
     def test_manual_key_does_not_consume_script_step(self):
         self.start()

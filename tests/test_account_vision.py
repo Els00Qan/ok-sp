@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 
-from account_vision import LoginView, detect
+from account_vision import LoginView, UIDConflict, detect, read_uid
 
 
 def read(panel,words):
@@ -97,3 +97,124 @@ class AccountVisionTests(TestCase):
         img[:] = 0
         self.assertEqual(read(img,words),LoginView())
         self.assertEqual(read(img,[('安全验证',100,100)]),LoginView('blocked'))
+
+
+class NativeUIDTests(TestCase):
+    # Only synthetic pixels and invented identifiers. Do not initialize OCR.
+    uid='0'*10
+    other='9'*10
+
+    @staticmethod
+    def sample():
+        from vision import Vision
+        reader=Vision.__new__(Vision)
+        task=np.zeros((720,1280,3),np.uint8)
+        hud=np.zeros((1440,2560,3),np.uint8)
+        hud[1372:,16:286]=(17,41,93)
+        reader.remember_uid_frame(task,hud)
+        return reader,task,hud
+
+    @staticmethod
+    def native(uid,y=40):
+        return [(uid,162,y),('Uid：',42,y)]
+
+    def test_same_frame_uses_native_bgr_copy_and_two_scales_only_after_empty_reads(self):
+        reader,task,hud=self.sample()
+        hud.fill(0)
+        reader.words=Mock(side_effect=[[],[],self.native(self.uid,24),self.native(self.uid,58)])
+        self.assertEqual(read_uid(task,reader),self.uid)
+        calls=reader.words.call_args_list
+        self.assertEqual([c.args[-1] for c in calls],[3,4,2,3])
+        for idx,c in enumerate(calls):
+            img,*box,threshold,scale=c.args
+            self.assertEqual(threshold,.82)
+            if idx<2:
+                self.assertIs(img,task)
+                self.assertEqual(box,[8,686,143,720])
+            else:
+                self.assertEqual(img.shape,(68,270,3))
+                self.assertEqual(box,[0,0,270,68])
+                self.assertTrue((img==(17,41,93)).all())
+                self.assertFalse(np.shares_memory(hud,img))
+
+    def test_normalized_account_change_never_retries_on_the_native_crop(self):
+        from training_goal_scan import _same_account
+        reader,task,_=self.sample()
+        for blanks in (0,1):
+            reader.words=Mock(side_effect=[[]]*blanks+[[('UID:'+self.other,67,702)]])
+            self.assertIs(_same_account(task,reader,self.uid),False)
+            self.assertEqual(reader.words.call_count,blanks+1)
+
+    def test_conflicting_native_numbers_cannot_fall_through_to_tighter_crops(self):
+        from training_goal_scan import _same_account
+        from resilience import recoverable
+        reader,task,_=self.sample()
+        for a,b in ((self.uid,self.other),(self.other,self.uid)):
+            reader.words=Mock(side_effect=[[],[],self.native(a),self.native(b)])
+            with self.assertRaises(UIDConflict) as ex:
+                _same_account(task,reader,self.uid)
+            self.assertFalse(recoverable(ex.exception))
+            self.assertNotIn(a,str(ex.exception))
+            self.assertNotIn(b,str(ex.exception))
+            self.assertEqual(reader.words.call_count,4)
+
+    def test_native_read_rejects_missing_partial_unlabeled_or_out_of_band_text(self):
+        reader,task,_=self.sample()
+        good=self.native(self.uid)
+        for bad in ([],[(self.uid,110,42)],self.native(self.uid[:-1]),self.native(self.uid+'1'),
+                    self.native(self.uid,23),self.native(self.uid,59),[('UID:O'+self.uid[1:],110,42)]):
+            for a,b in ((good,bad),(bad,good),(bad,bad)):
+                reader.words=Mock(side_effect=[[],[],a,b])
+                self.assertEqual(read_uid(task,reader),'')
+
+    def test_explicit_length_is_preserved_for_nonstandard_profiles(self):
+        reader,task,_=self.sample()
+        for digits,width in ((8,270),(11,294),(12,318)):
+            number='0'*digits
+            reader.words=Mock(side_effect=[[],[],self.native(number),self.native(number)])
+            self.assertEqual(read_uid(task,reader,digits=digits),number)
+            self.assertEqual(reader.words.call_args.args[0].shape,(68,width,3))
+
+    def test_does_not_reuse_same_sized_copy_previous_frame_or_unrelated_reader(self):
+        reader,task,hud=self.sample()
+        replacement=task.copy()
+        proxy=Mock(_uid_frame=reader._uid_frame)
+        for candidate,frame in ((reader,replacement),(Mock(),task),(proxy,task)):
+            candidate.words=Mock(side_effect=[[],[]])
+            self.assertFalse(read_uid(frame,candidate))
+            self.assertEqual(candidate.words.call_count,2)
+        reader.remember_uid_frame(replacement,hud)
+        reader.words=Mock(side_effect=[[],[]])
+        self.assertFalse(read_uid(task,reader))
+        for unsupported in (replacement,hud[:,:,:2],hud[:1000],None):
+            reader.remember_uid_frame(replacement,hud)
+            reader.remember_uid_frame(replacement,unsupported)
+            reader.words=Mock(side_effect=[[],[]])
+            self.assertFalse(read_uid(replacement,reader))
+
+    def test_running_read_cannot_return_after_the_reader_changes_frame(self):
+        reader,task,hud=self.sample()
+        replacement=task.copy()
+        def words(img,x,y,r,b,threshold,scale):
+            if img is task:return []
+            if scale==3:reader.remember_uid_frame(replacement,hud)
+            return self.native(self.uid)
+        reader.words=words
+        self.assertFalse(read_uid(task,reader))
+
+    def test_source_and_task_are_not_retained_and_expired_crop_is_released(self):
+        import gc
+        import weakref
+        reader,task,hud=self.sample()
+        backing=weakref.ref(hud)
+        task_ref=weakref.ref(task)
+        crop=weakref.ref(reader._uid_frame.region)
+        del hud
+        gc.collect()
+        self.assertIsNone(backing())
+        self.assertIsNotNone(crop())
+        del task
+        gc.collect()
+        self.assertIsNone(task_ref())
+        self.assertIsNone(crop())
+        self.assertIsNone(reader._uid_frame)
