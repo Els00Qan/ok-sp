@@ -79,6 +79,11 @@ class Plan:
     budget_source:str=''
     reserve:int=0
     running_game_only:bool=False
+    extra_rewards:bool=False
+    telegraph:bool=False
+    companion_gift:bool=False
+    bounty:bool=False
+    street_hunt:bool=False
 
     @property
     def by_balance(self):
@@ -98,8 +103,12 @@ class Plan:
         return planning_budget(self.group,self.reserve) if self.by_balance else self.budget
 
     @property
+    def has_extras(self):
+        return any((self.extra_rewards,self.telegraph,self.companion_gift,self.bounty,self.street_hunt))
+
+    @property
     def launch_only(self):
-        return self.launch and not (self.estate or self.budget or self.rewards)
+        return self.launch and not (self.estate or self.budget or self.rewards or self.has_extras)
 
     @property
     def unit(self):
@@ -112,7 +121,7 @@ class Plan:
             raise ValueError('历练保留体力设置无效')
         if not self.by_balance and (type(self.budget)!=int or not 0<=self.budget<=MAX_BUDGET or self.budget%self.unit):
             raise ValueError(f'预算需为 {self.unit} 的倍数，最多 {budget_limit(self.group)} 点')
-        if not any((self.launch,self.rewards,self.estate,self.budget)):
+        if not any((self.launch,self.rewards,self.estate,self.budget,self.has_extras)):
             raise ValueError('请至少开启一项日常内容')
 
 with np.load(ASSETS / 'daily_hud.npz',allow_pickle=False) as data:

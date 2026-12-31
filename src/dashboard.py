@@ -351,6 +351,16 @@ def daily_page(p,cfg):
     field(box,'用咖啡工坊补活跃',f'活跃不足 100、精力消耗不足 150 且空闲行程任务未完成时，做一局峰值营业，消耗 10 至 {ACTIVITY_CAP} 点空闲行程。未解锁时跳过。',p.daily_coffee)
     p.daily_food=toggle(cfg['daily_food'],'使用绿色消耗品')
     field(box,'使用绿色消耗品补活跃','活跃不足 100、精力消耗不足 150 且任务为 0/1 时，使用库存最多的绿色消耗品 1 个。',p.daily_food)
+    p.daily_extra_rewards=toggle(cfg.get('daily_extra_rewards',False),'领奖补全包')
+    field(box,'日常领奖补全包','额外检查邮件一键领取、声望/成就/探索领奖，以及活动签到（开幕签到 / 十四日推演）。绝不触碰充值或破幕。',p.daily_extra_rewards)
+    p.daily_telegraph=toggle(cfg.get('daily_telegraph',False),'每日发报')
+    field(box,'每日发报领银币','自动进入每日发报页填版提交领取免费银币，不消耗付费货币。',p.daily_telegraph)
+    p.daily_gift=toggle(cfg.get('daily_gift',False),'同谋赠礼')
+    field(box,'同谋红心赠礼','自动识别红心/喜欢标记的库存礼物赠送给同谋，绝不购买礼物。',p.daily_gift)
+    p.daily_bounty=toggle(cfg.get('daily_bounty',False),'悬赏缉录')
+    field(box,'自动悬赏缉录','从公契栏接取悬赏委托、执行前置与线索观察、完成大悬赏并领奖返回。',p.daily_bounty)
+    p.daily_street_hunt=toggle(cfg.get('daily_street_hunt',False),'街头狩猎')
+    field(box,'自动刷狼人（街头狩猎）','直线往返巡检并逐条核对线索，自动排除普通路人、揭穿狼人目标后进入战斗。',p.daily_street_hunt)
     p.daily_exit=toggle(False,'完成后退出')
     field(box,'完成后退出','本次任务完成后关闭游戏、白银之城启动器及相关进程，再退出助手。',p.daily_exit)
     area=card(content)
@@ -373,6 +383,7 @@ def daily_page(p,cfg):
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
     area.addWidget(caption('手动启动历练时沿用「自动战斗」的战斗模式、化解和闪避设置。队列和管家不使用测试循环。'))
     p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.manager_daily_budget,p.daily_coffee,p.daily_food,
+                     p.daily_extra_rewards,p.daily_telegraph,p.daily_gift,p.daily_bounty,p.daily_street_hunt,
                      p.daily_group,p.daily_name,p.daily_fallback,p.daily_tier,p.daily_budget,p.daily_by_balance,p.daily_reserve,
                      p.daily_double,p.daily_auto_combat,p.daily_exit)
 
@@ -491,7 +502,8 @@ def daily_page(p,cfg):
     p.daily_by_balance.checkedChanged.connect(summary)
     for option in (p.daily_spend,p.manager_daily_budget,p.daily_rewards,p.daily_launch,p.daily_estate):
         option.toggled.connect(summary)
-    for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_double,p.daily_exit):
+    for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_extra_rewards,p.daily_telegraph,
+                   p.daily_gift,p.daily_bounty,p.daily_street_hunt,p.daily_double,p.daily_exit):
         option.checkedChanged.connect(summary)
     p.training_preview=training_preview
     training_preview()

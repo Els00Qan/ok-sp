@@ -56,7 +56,7 @@ def progress(reader,a,g):
 
 def _visible_roles(g):
     hits=[]
-    for number in range(2,6):
+    for number in range(2,7):
         key='role_'+str(number)
         if key not in BANK:continue
         t=BANK[key]
@@ -88,7 +88,7 @@ def overview(reader,a,g,hero_hint=None):
     return hero,result[0],result[1]
 
 
-def next_portrait(g,current,max_role=4):
+def next_portrait(g,current,max_role=6):
     """Request only a preview. A separate challenge button and clear count prove availability."""
     for number in range(current+1,max_role+1):
         if 'role_'+str(number) not in BANK:continue

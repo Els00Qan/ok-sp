@@ -1,5 +1,7 @@
 """Offline round-trips for #62. Clipboard and all combat delivery are simulated."""
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -8,11 +10,12 @@ from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QDialog
 
 import i18n
+import workshop_client as wc
 from axis_capture import Observation, Take
 from axis_import import preview_axis, share_json
 from axis_page import AxisImportDialog, AxisPage
 from axis_record import build_recording
-from axis_workshop import AxisWorkshopDialog, starter
+from axis_workshop import AxisWorkshopDialog, starter, workshop_cache_path
 from combo_axis import ComboAxis
 from role_policy import Policies, parse_plan
 from rotation_driver import Director
@@ -246,6 +249,41 @@ class WorkshopWidgets(TestCase):
         self.assertFalse(dlg.confirm.isEnabled())
         dlg.search.clear()
         self.assertTrue(dlg.confirm.isEnabled())
+
+    def test_online_workshop_uses_default_mirrors_cache_and_previews(self):
+        payload=starter(TEAM)
+        entry=wc.parse_entry({
+            'id':'online-demo','title':'在线演示轴','author':'tester',
+            'roles':list(TEAM),'tags':['在线'],'version':'1.2.0',
+            'sha256':wc.canonical_sha256(json.dumps(payload,ensure_ascii=False,separators=(',',':'))),
+            'source_type':'native','payload':payload,
+        })
+        seen={}
+        class FakeClient:
+            def __init__(self,*,mirrors=None,cache_path=None,timeout_s=8.,fetcher=None):
+                seen.setdefault('mirrors',mirrors)
+                seen.setdefault('cache_path',cache_path)
+            def fetch_index(self,*,allow_cache_fallback=True):
+                return [entry],'在线工坊已更新（1 套）'
+            def resolve_preview(self,item,*,include_execution=False):
+                return preview_axis(json.dumps(item.payload,ensure_ascii=False))
+        dlg=self.dialog()
+        with patch.object(wc,'WorkshopClient',FakeClient):
+            dlg._load_online()
+            self.assertIn('在线工坊已更新',dlg.status.text())
+            self.assertEqual(seen['mirrors'],wc.DEFAULT_MIRRORS)
+            self.assertEqual(seen['cache_path'],self.policies.folder/'workshop_cache.json')
+            row=next(i for i,item in enumerate(dlg.items) if item[3] is not None)
+            dlg.list.setCurrentRow(row)
+            self.assertTrue(dlg.preview)
+            self.assertIn('在线工坊',dlg.heading.text())
+            self.assertTrue(dlg.confirm.isEnabled())
+            self.assertEqual(dlg.name.text(),'在线演示轴')
+        with TemporaryDirectory() as root:
+            runtime=Path(root)/'runtime'
+            runtime.mkdir()
+            self.assertEqual(workshop_cache_path(SimpleNamespace(folder=runtime/'automation')),
+                             runtime/'workshop_cache.json')
 
     def test_saved_selection_is_checked_against_the_preview(self):
         path=self.saved('First')

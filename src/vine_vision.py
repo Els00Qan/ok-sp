@@ -265,6 +265,20 @@ def _corner_proof(face,top,*,covered=(False,False)):
         elif pair==('9','J'):
             if clear[1]<.94 or clear[2]<.16 or obscured[1]>.87 or obscured[2]>=.09:return False
             cut,threshold,lead=12,.95,.08
+        elif pair==('8','3'):
+            # Right neighbour hides the left loop of an 8; its exposed right
+            # half can match a whole 3 while the exposed half still proves 8.
+            if clear[1]<.92 or clear[2]<.15 or obscured[1]>.85 or obscured[2]>=.09:return False
+            cut,threshold,lead=11,.90,.06
+        elif pair==('Q','3'):
+            if clear[1]<.92 or clear[2]<.15 or obscured[1]>.82 or obscured[2]>=.09:return False
+            cut,threshold,lead=8,.90,.10
+        elif pair in (('3','J'),('4','J')):
+            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.90 or obscured[2]>=.09:return False
+            cut,threshold,lead=13,.95,.08
+        elif pair==('5','J'):
+            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.85 or obscured[2]>=.09:return False
+            cut,threshold,lead=12,.91,.08
         else:return False
         for part in (a,b):
             name,score,margin=_rank_pixels(part.shape,part.tobytes(),cut)

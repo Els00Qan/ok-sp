@@ -185,6 +185,9 @@ def active(img,*,allow_hotel=False,confirmed_prompt=False,hold_check=None,now=No
     if legends and hp>.65 and cv2.matchTemplate(gray[130:250,:280],TUTORIAL,cv2.TM_CCOEFF_NORMED).max()>.67:
         # The dodge lesson hides both skills. Its title and health bar remain visible.
         return True
+    from hdr_compat import bright_ground_hud_active
+    if bright_ground_hud_active(gray, hud_scores):
+        return True
     return _run_hold_check(hold_check,img,now)
 
 

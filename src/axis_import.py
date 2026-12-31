@@ -30,6 +30,11 @@ def _payload(source):
     if not isinstance(source, str) or len(source) > MAX_SOURCE:
         raise ValueError(t('排轴文件或链接过大'))
     source = source.strip().lstrip('\ufeff').strip()
+    if not source.startswith(('{', 'SP1-', 'https://', 'http://')):
+        # Extract embedded SP1 share code from pasted Bilibili share copy-text (never bypasses http:// rejection).
+        sp1_hit = re.search(r'SP1-[A-Za-z0-9_-]+={0,2}', source)
+        if sp1_hit:
+            source = sp1_hit.group(0)
     if source.startswith('https://'):
         try:
             url = urlsplit(source)
@@ -153,7 +158,7 @@ def _events(rows, party):
     return events
 
 
-def _lab(data, *, include_execution=False):
+def _lab(data, *, include_execution=False, include_long_skill=False):
     party = _team(data.get('team'))
     events = _events(data.get('steps'), party)
     settings = data.get('rotationSettings', {})
@@ -186,8 +191,13 @@ def _lab(data, *, include_execution=False):
             notes.append(t('蓄力按相邻动作间隔估算，最长 2 秒。请核对长按时间。'))
         elif kind == 'SelfSkill':
             if '_long_' in action or '_hold_' in action:
-                raise ValueError(t('第 {i} 步的动作暂不支持，未导入', i=i))
-            if 'E' in used:
+                if include_long_skill is not True:
+                    raise ValueError(t('第 {i} 步的动作暂不支持，未导入', i=i))
+                gap = events[i + 1][0] - tick if i + 1 < len(events) else 8
+                seconds = min(1.8, max(.4, (gap or 8) / 10))
+                parts.append(f'holdE({seconds:g})')
+                notes.append(t('长按技能按相邻动作间隔估算，最长 1.8 秒。请核对长按时间。'))
+            elif 'E' in used:
                 # A plain E is only attempted once per visit by ComboAxis.
                 parts.append('holdE(.06)')
                 notes.append(t('同次上场连续释放技能时，后续 E 按 0.06 秒短按处理，不检查图标亮度。'))
@@ -228,11 +238,12 @@ def _lab(data, *, include_execution=False):
     return Preview(axis, (timeline_label(timeline), *lines), tuple(dict.fromkeys(notes)))
 
 
-def preview_axis(source, *, include_execution=False):
+def preview_axis(source, *, include_execution=False, include_long_skill=False):
     """No network, file writes, imports of user code or game input."""
     try:
         data = _payload(source)
-        return _lab(data,include_execution=include_execution) if 'team' in data or 'steps' in data else native_preview(data)
+        return (_lab(data, include_execution=include_execution, include_long_skill=include_long_skill)
+                if 'team' in data or 'steps' in data else native_preview(data))
     except AxisFormatError as exc:
         raise ValueError(t(str(exc))) from exc
 

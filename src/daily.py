@@ -2752,11 +2752,40 @@ class Route:
                         run()
                         roam.checkpoint(self,step)
                         self.book.completed_steps.add(step)
+            if self.plan.has_extras:
+                self._run_daily_extras(completed)
             trace_ui('daily','phase','complete')
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         finally:
             self.attack.release()
             self.cam.close()
+
+    def _run_daily_extras(self, completed):
+        import daily_extras
+        import street_tasks
+        steps = []
+        if self.plan.extra_rewards:
+            steps.append(('extra_rewards', lambda: daily_extras.run_extra_rewards(self)))
+        if self.plan.telegraph:
+            steps.append(('telegraph', lambda: [daily_extras.run_telegraph(self)]))
+        if self.plan.companion_gift:
+            steps.append(('companion_gift', lambda: [daily_extras.run_companion_gifts(self)]))
+        if self.plan.bounty:
+            steps.append(('bounty', lambda: [street_tasks.run_bounty(self)]))
+        if self.plan.street_hunt:
+            steps.append(('street_hunt', lambda: [street_tasks.run_street_hunt(self)]))
+        for step, runner in steps:
+            if completed(step):
+                continue
+            trace_ui('daily', 'phase', step)
+            try:
+                outcomes = runner()
+                self.free += sum(o.claimed for o in outcomes if o.step != 'street_hunt')
+                self.note(daily_extras.summarize_outcomes(outcomes))
+            except Exception as exc:
+                self.note(f'{step} 执行异常已跳过 · {exc}')
+            roam.checkpoint(self, step)
+            self.book.completed_steps.add(step)
 
 
 class Daily(Entry):

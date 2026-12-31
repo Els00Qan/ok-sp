@@ -1,4 +1,6 @@
 """Local starter rotations and reviewed sharing. No downloads or game input."""
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QListWidget, QPlainTextEdit, QWidget
 from qfluentwidgets import ComboBox, isDarkTheme
@@ -52,6 +54,16 @@ def _members(data):
     return [rid for rid,row in data['roles'].items() if rid in ROLES and row['script'].strip()]
 
 
+def workshop_cache_path(policies):
+    """Place the online cache beside the app's runtime data, not in the repo."""
+    folder=getattr(policies,'folder',None)
+    if folder is None:
+        return None
+    folder=Path(folder)
+    runtime=folder.parent if folder.name=='automation' else folder
+    return runtime/'workshop_cache.json'
+
+
 class AxisWorkshopDialog(QDialog):
     """Browse presets or saved files. Only the parent commits a confirmed preview."""
 
@@ -91,11 +103,15 @@ class AxisWorkshopDialog(QDialog):
         body=layout(None,True,gap=16)
         outer.addLayout(body,1)
         body.addLayout(library,2)
+        search_row=layout(None,True,gap=6)
         self.search=QLineEdit()
         self.search.setPlaceholderText(i18n.t('搜索轴名、角色或编号'))
         self.search.setMinimumWidth(self.search.fontMetrics().horizontalAdvance(self.search.placeholderText())+30)
         self.search.setClearButtonEnabled(True)
-        library.addWidget(self.search)
+        search_row.addWidget(self.search,1)
+        self.refresh_online=Button('secondary','在线工坊',None,self._load_online)
+        search_row.addWidget(self.refresh_online)
+        library.addLayout(search_row)
         self.list=QListWidget()
         self.list.setTextElideMode(Qt.ElideRight)
         self.list.setWordWrap(True)
@@ -148,6 +164,8 @@ class AxisWorkshopDialog(QDialog):
         for button in self.findChildren(Button):
             button.setAutoDefault(False)
         self.items=[]
+        self.online_entries={}
+        self.current_online=None
         self.names=self.policies.axis_names()
         for index,(_,team) in enumerate(TEAMS.values(),1):
             self._add(f"{i18n.t('入门模板')} {index}",team,None)
@@ -159,19 +177,44 @@ class AxisWorkshopDialog(QDialog):
         self.list.currentRowChanged.connect(self._select)
         self.list.setCurrentRow(0)
 
-    def _add(self,title,team,saved):
+    def _add(self,title,team,saved,online_entry=None):
         members=' · '.join(_title(r) for r in team)
-        label_text=(i18n.t('本地轴')+' · ' if saved else '')+title
+        if online_entry is not None:
+            tag=' · '.join(online_entry.tags[:2])
+            label_text=f"{i18n.t('在线工坊')} · {title}"+(f' ({tag})' if tag else '')
+        else:
+            label_text=(i18n.t('本地轴')+' · ' if saved else '')+title
         text=label_text+('\n'+members if members else '')
         self.list.addItem(text)
         self.list.item(len(self.items)).setToolTip(text)
         terms=[label_text,members,*team,*(ROLES[r]['name'] for r in team)]
-        self.items.append((saved,team,' '.join(terms).casefold()))
+        if online_entry is not None:
+            terms.append(online_entry.search_blob())
+            self.online_entries[online_entry.id]=online_entry
+        self.items.append((saved,team,' '.join(terms).casefold(),online_entry))
+
+    def _load_online(self):
+        from workshop_client import DEFAULT_MIRRORS, WorkshopClient
+        mirrors=tuple(getattr(self.parent(),'workshop_mirrors',()) or DEFAULT_MIRRORS)
+        client=WorkshopClient(mirrors=mirrors,cache_path=workshop_cache_path(getattr(self.parent(),'policies',None)))
+        try:
+            entries,note=client.fetch_index()
+        except RuntimeError as exc:
+            self.status.setText(str(exc))
+            return
+        added=0
+        for entry in entries:
+            if entry.id in self.online_entries:
+                continue
+            self._add(entry.title,list(entry.roles),None,online_entry=entry)
+            added+=1
+        self._filter(self.search.text())
+        self.status.setText(note+(f' · 新增 {added} 套' if added else ''))
 
     def _filter(self,text):
         terms=text.casefold().split()
         matches=[]
-        for i,(_,_,info) in enumerate(self.items):
+        for i,(_,_,info,_) in enumerate(self.items):
             match=all(term in info for term in terms)
             self.list.item(i).setHidden(not match)
             if match:matches.append(i)
@@ -180,6 +223,7 @@ class AxisWorkshopDialog(QDialog):
 
     def _select(self,index):
         self.saved_name=None
+        self.current_online=None
         self.editor.setVisible(False)
         if index<0:
             self.heading.setText(i18n.t('没有匹配的轴'))
@@ -187,9 +231,16 @@ class AxisWorkshopDialog(QDialog):
             self.name.clear()
             self._invalidate()
             return
-        self.saved_name,team,_=self.items[index]
+        self.saved_name,team,_,self.current_online=self.items[index]
         self.name.setReadOnly(bool(self.saved_name))
-        if self.saved_name:
+        if self.current_online is not None:
+            e=self.current_online
+            self.heading.setText(f"{i18n.t('在线工坊')} · {e.title}")
+            self.confirm.setText(i18n.t('安装并使用'))
+            self.name.setText(e.title[:MAX_NAME])
+            meta=f"{i18n.t('作者')} {e.author} · v{e.version}"+(' · '+e.description if e.description else '')
+            self.summary.setText(meta)
+        elif self.saved_name:
             self.heading.setText(i18n.t('本地轴'))
             self.confirm.setText(i18n.t('使用这份轴'))
             self.name.setText(self.saved_name)
@@ -216,8 +267,12 @@ class AxisWorkshopDialog(QDialog):
     def _preview(self,*_):
         self._invalidate()
         try:
-            if self.saved_name:
+            if self.current_online is not None:
+                from workshop_client import WorkshopClient
+                self.preview=WorkshopClient().resolve_preview(self.current_online)
+            elif self.saved_name:
                 data=self.policies.saved_axis(self.saved_name)
+                self.preview=native_preview(data)
             else:
                 team=[p.currentData() for p in self.roles]
                 data=starter(team)
@@ -225,7 +280,7 @@ class AxisWorkshopDialog(QDialog):
                 if self.name.text()==self._suggested:
                     self.name.setText(data['name'])
                 self._suggested=data['name']
-            self.preview=native_preview(data)
+                self.preview=native_preview(data)
         except ValueError as exc:
             self.status.setText(i18n.translate_event(str(exc)))
             return

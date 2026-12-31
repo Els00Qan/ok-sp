@@ -148,14 +148,17 @@ def dialog(dark):
 @lru_cache(maxsize=2)
 def flyout(dark):
     return """
-    QMenu, QComboBoxPrivateContainer, QAbstractItemView[completionPopup="true"] {
+    QMenu, QAbstractItemView[completionPopup="true"] {
         color:%(ink)s; background:%(surface)s; border:1px solid %(edge)s;
         border-top-color:%(shine)s; border-radius:12px; padding:5px}
+    QComboBoxPrivateContainer {
+        background:transparent; border:none; padding:0px}
     QMenu::item {padding:6px 24px; border-radius:7px}
     QMenu::item:disabled {color:%(disabled)s}
     QMenu::separator {height:1px; background:%(line)s; margin:4px 8px}
     QComboBoxPrivateContainer QAbstractItemView {
-        color:%(ink)s; background:%(surface)s; border:none; outline:none;
+        color:%(ink)s; background:%(surface)s; border:1px solid %(edge)s;
+        border-top-color:%(shine)s; border-radius:12px; padding:5px; outline:none;
         selection-color:white; selection-background-color:%(selected)s}
     QComboBoxPrivateContainer QAbstractItemView::item {border-radius:6px; padding:4px}
     QMenu::item:selected, QAbstractItemView[completionPopup="true"]::item:selected,

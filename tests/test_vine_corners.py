@@ -78,6 +78,33 @@ class CoveredCorners(unittest.TestCase):
         self.assertGreaterEqual(score,.90)
         self.assertGreaterEqual(margin,.08)
 
+    def test_occluded_eight_resembling_three_needs_exposed_half_and_blank_overlap(self):
+        # Right neighbour hides the left half of a raised 8 (e.g. slot 4 when
+        # slot 5 rises). Its exposed right half can cross the full-rank
+        # threshold for a 3 while both exposed halves still prove 8.
+        part=np.full((30,29),235,np.uint8)
+        part[4:25,5:27]=next(t for k,t in RANK_TEMPLATES if k=='8')
+        part[:,:17]=225
+        part[:,16:17]=185
+        rank,score,margin=read_rank(part)
+        self.assertEqual(rank,'3')
+        self.assertGreaterEqual(score,.76)
+        self.assertGreaterEqual(margin,.05)
+        def check(top,bottom,covered):
+            face=np.full((115,76),240,np.uint8)
+            face[:30,:29],face[-30:,-29:]=top,bottom[::-1,::-1]
+            return _corner_proof(cv2.cvtColor(face,cv2.COLOR_GRAY2BGR),
+                                 read_rank(top),covered=covered)
+        clear=corner('8',False)
+        self.assertEqual(check(clear,part,(False,True))[0],'8')
+        self.assertEqual(check(clear,part,(True,True))[0],'8')
+        self.assertEqual(check(part,clear,(True,False))[0],'8')
+        self.assertIs(check(clear,part,(True,False)),False)
+        self.assertIs(check(clear,corner('3',False),(False,True)),False)
+        self.assertIs(check(corner('6',False),part,(False,True)),False)
+        part[7,12]=100
+        self.assertIs(check(clear,part,(False,True)),False)
+
     def test_one_half_or_two_contradictory_corners_do_not_recover_a_rank(self):
         self.assertIs(proof('6','9',covered=False),False)
         self.assertIs(proof('6','9',covered=True),False)

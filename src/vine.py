@@ -49,6 +49,8 @@ class VinePlan:
     budget:int=0
     auto_enter:bool=True
     strategy:str=DEFAULT_STRATEGY
+    speed_2x:bool=False
+    all_roles:bool=False
 
     @property
     def until_empty(self):

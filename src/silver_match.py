@@ -221,7 +221,8 @@ class HotelBuild:
 def card_choice(stage,reader,img,build=None):
     """Return a position only after all three identities have been resolved."""
     build=build or HotelBuild()
-    offers=read_offers(stage,reader,img)
+    from hdr_compat import read_hotel_offers_hdr
+    offers=read_hotel_offers_hdr(stage,reader,img,read_offers)
     if offers and offers==build.offers:
         for card in offers:
             if card.previous:build.remember(card,card.previous)

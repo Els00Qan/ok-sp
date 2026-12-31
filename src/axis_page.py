@@ -267,6 +267,45 @@ class AxisImportDialog(QDialog):
         self.confirm.setEnabled(not error)
 
 
+class AxisExamplesDialog(QDialog):
+    """Standalone read-only reference of example combo scripts with one-click copy."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(i18n.t('出招表示例'))
+        self.setMinimumWidth(560)
+        self.resize(640, 520)
+        root=layout(self,margins=(18,16,18,14),gap=10)
+        root.addWidget(label('出招表示例',16,True))
+        root.addWidget(caption('点击右侧「复制」即可复制脚本，再粘贴到对应角色出招表或入场/兜底脚本中。'))
+        area=scroll()
+        root.addWidget(area,1)
+        body=layout(area.widget(),margins=(2,2,6,2),gap=8)
+        body.setAlignment(Qt.AlignTop)
+        self.status=label('',12,ink='dim',wrap=True)
+        for script,tip in EXAMPLES:
+            card=surface('inset')
+            cb=layout(card,margins=(12,10,12,10),gap=6)
+            cb.addWidget(label(tip,13,True,wrap=True))
+            row=layout(None,True,gap=8)
+            edit=_script_input()
+            edit.setReadOnly(True)
+            edit.setText(script)
+            edit.setCursorPosition(0)
+            row.addWidget(edit,1)
+            row.addWidget(Button('secondary','复制',Icon.COPY,lambda _,s=script:self._copy(s),30))
+            cb.addLayout(row)
+            body.addWidget(card)
+        foot=layout(None,True,gap=10)
+        foot.addWidget(self.status,1)
+        foot.addWidget(Button('secondary','关闭',None,self.accept,30))
+        root.addLayout(foot)
+
+    def _copy(self,script):
+        QApplication.clipboard().setText(script)
+        i18n.bind_attr(self.status,'setText','已复制：{script}',script=script)
+
+
 class AxisPage(QWidget):
     """The 排轴 settings page, backed by ``role_policy.Policies``."""
 
@@ -364,10 +403,8 @@ class AxisPage(QWidget):
         eb.addLayout(help_row)
         help_row.addWidget(label('出招表',15,True))
         help_row.addStretch()
-        self.policy_example=ComboBox()
-        self.policy_example.setFixedWidth(300)
-        i18n.bind_combo(self.policy_example,[('查看示例…','')]+[(tip,text) for text,tip in EXAMPLES])
-        help_row.addWidget(self.policy_example)
+        self.policy_examples_btn=Button('secondary','查看示例',None,self._open_examples,30)
+        help_row.addWidget(self.policy_examples_btn)
         eb.addWidget(caption(
             '指令：E(秒) / Q / holdE(秒) / attack(秒) / wait(秒) / switch(槽位或4位角色ID[,备选]) / '
             'F(槽位或4位角色ID) / execute / l_click / r_click / l_hold(秒) / r_hold(秒) / '
@@ -459,7 +496,6 @@ class AxisPage(QWidget):
         foot.addWidget(Button('secondary','清空出招表',None,self._clear_policies,30))
         foot.addWidget(_pair(Button('go','保存出招表',Icon.ACCEPT,self._save_policies,30),
                              Button('secondary','重新读取文件',None,self._reload_policies,30),10))
-        self.policy_example.currentIndexChanged.connect(self._insert_example)
         # Hand edits to the JSON show up here without restarting the app.
         self.policy_watch=QTimer(self)
         self.policy_watch.setInterval(2000)
@@ -798,12 +834,8 @@ class AxisPage(QWidget):
         if not self._retranslate():
             i18n.bind_attr(self.policy_status,'setText','已修改，点「保存出招表」写入文件')
 
-    def _insert_example(self,*_):
-        text=self.policy_example.currentData()
-        self.policy_example.setCurrentIndex(0)
-        if not text:
-            return
-        i18n.bind_attr(self.policy_status,'setText','示例：{script}',script=text)
+    def _open_examples(self,*_):
+        AxisExamplesDialog(self).exec()
 
     def _same_source(self):
         return self._editor_axis==self.policies.name and self._editor_roles is self.policies.roles

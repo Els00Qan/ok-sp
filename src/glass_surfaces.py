@@ -281,6 +281,7 @@ class _Surfaces(QObject):
                 and obj.objectName() not in ('gameLauncher', 'serverSettings')):
             return
         if kind != 'dialog' and scene and not obj.testAttribute(Qt.WA_WState_Created):
+            obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
             obj.setAttribute(Qt.WA_TranslucentBackground)
         if kind == 'tooltip':
             # Qt replaces a tip's stylesheet at show time. Its owner supplies
@@ -288,7 +289,11 @@ class _Surfaces(QObject):
             return
         if kind == 'completion':
             obj.setProperty('completionPopup', bool(scene))
+            obj.setAttribute(Qt.WA_StyledBackground, bool(scene))
         _style(obj, scene, kind == 'dialog')
+        if kind == 'completion':
+            obj.style().unpolish(obj)
+            obj.style().polish(obj)
         if kind == 'dialog' and showing:
             _caption(obj, scene)
 

@@ -172,7 +172,9 @@ class Panel(Shell):
         cfg=dict(DEFAULTS,**TASK_PREFERENCES,combat_mode='simple',theme='dark',liquid_glass=True,language=i18n.DEFAULT_LANGUAGE,child_mode=False,mouse_guard=True,launcher_path='',launcher_setup_done=False,entry_record=True,daily_name=DEFAULT_NAME,daily_tier=0,
                  close_launcher_after_start=True,
                  launch_on_open=False,auto_start_game=True,auto_resize_game=True,running_game_only=False,
-                 check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,capture_preference="WGC",show_marks=True,monthly_prompt=True,
+                 check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,
+                 daily_extra_rewards=False,daily_telegraph=False,daily_gift=False,daily_bounty=False,daily_street_hunt=False,
+                 capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,manager_daily_budget=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_by_balance=True,daily_reserve=0,
                  daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,
@@ -758,6 +760,11 @@ class Panel(Shell):
                  daily_spend=self.daily_spend.isChecked(),manager_daily_budget=self.manager_daily_budget.isChecked(),
                  daily_rewards=self.daily_rewards.isChecked(),daily_double=self.daily_double.isChecked(),
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
+                 daily_extra_rewards=self.daily_extra_rewards.isChecked(),
+                 daily_telegraph=self.daily_telegraph.isChecked(),
+                 daily_gift=self.daily_gift.isChecked(),
+                 daily_bounty=self.daily_bounty.isChecked(),
+                 daily_street_hunt=self.daily_street_hunt.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
                  cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
@@ -951,7 +958,12 @@ class Panel(Shell):
                            assume_combat=self.rotation_enabled() or self.buttons['assume_combat'].isChecked(),
                            background=self.buttons['background'].isChecked(),
                            guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
-                           dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard)
+                           dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
+                           extra_rewards=self.daily_extra_rewards.isChecked(),
+                           telegraph=self.daily_telegraph.isChecked(),
+                           companion_gift=self.daily_gift.isChecked(),
+                           bounty=self.daily_bounty.isChecked(),
+                           street_hunt=self.daily_street_hunt.isChecked())
             if plan.budget and (goals.enabled or goals.needs_recheck):
                 plan=goals.apply(plan,fallback=fixed)
                 if goals.needs_recheck:
