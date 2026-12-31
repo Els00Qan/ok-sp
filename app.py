@@ -770,6 +770,8 @@ class Panel(Shell):
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
+                 vine_speed_2x=self.vine_speed_2x.isChecked(),
+                 vine_all_roles=self.vine_all_roles.isChecked(),
                  cafe_entry_restore=self.cafe_entry_restore.isChecked(),
                  cafe_first_clear=self.cafe_first_clear.isChecked(),
                  cafe_quick_finish=self.cafe_quick_finish.isChecked(),
@@ -1129,14 +1131,18 @@ class Panel(Shell):
         paid=self.vine_claim.isChecked()
         rounds=self.vine_rounds.value()
         self.vine_rounds.setEnabled(not paid and not self.brewing)
+        extras=[]
+        if self.vine_speed_2x.isChecked():extras.append(i18n.t('两倍速出牌'))
+        if self.vine_all_roles.isChecked():extras.append(i18n.t('6 角色 I–VIII 连续推图'))
+        extra_note=('（'+' · '.join(extras)+'）') if extras else ''
         if paid:
             retry=i18n.t('失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。')
-            self.vine_fee.setText(i18n.t('胜负都领，每份 5 点空闲行程。最后一局自动调低份数，剩余不足 5 点时停止。')+retry)
+            self.vine_fee.setText(i18n.t('胜负都领，每份 5 点空闲行程。最后一局自动调低份数，剩余不足 5 点时停止。')+retry+extra_note)
             return
         count=rounds or VinePlan.MAX_ROUNDS
         fee=i18n.t('输赢都算一次，跳过体力奖励，消耗 0 点空闲行程。')
         retry=i18n.t('失败后用剩余次数重试。' if self.vine_retry.isChecked() else '失败即停止。') if count>1 else i18n.t('只打一次，结束即停。')
-        self.vine_fee.setText(i18n.t('{mode}，最多 {count} 次。', mode=self.vine_mode.currentText(), count=count)+retry+fee)
+        self.vine_fee.setText(i18n.t('{mode}，最多 {count} 次。', mode=self.vine_mode.currentText(), count=count)+retry+fee+extra_note)
 
     def start_vine(self,advice=False):
         if self.brewing:
@@ -1146,6 +1152,8 @@ class Panel(Shell):
         rounds=1 if advice else 0 if paid else self.vine_rounds.value()
         budget=0
         mode=self.vine_mode.currentData()
+        all_roles=self.vine_all_roles.isChecked() and not advice
+        speed_2x=self.vine_speed_2x.isChecked() and not advice
         if self.suite.launching:
             # Explicit command limits and the shared queue ledger still apply.
             budget=self.suite.limit('vine',BY_BALANCE if paid else 0)
@@ -1161,10 +1169,12 @@ class Panel(Shell):
         job=VinePlan(rounds=rounds,strategy=self.vine_strategy.currentData(),
                      shop=not (advice or skip_shop),claim=paid,advice=advice,
                      cursor_sync=self.cursor_sync and not advice,
-                     advance=mode=='advance' and not advice,
+                     advance=(mode=='advance' or all_roles) and not advice,
                      retry_loss=self.vine_retry.isChecked(),
                      auto_enter=self.vine_enter.isChecked() and not advice,
-                     budget=budget)
+                     budget=budget,
+                     speed_2x=speed_2x,
+                     all_roles=all_roles)
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):

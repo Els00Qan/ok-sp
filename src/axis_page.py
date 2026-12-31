@@ -298,7 +298,7 @@ class AxisExamplesDialog(QDialog):
             body.addWidget(card)
         foot=layout(None,True,gap=10)
         foot.addWidget(self.status,1)
-        foot.addWidget(Button('secondary','关闭',None,self.accept,30))
+        foot.addWidget(Button('secondary','关闭窗口',None,self.accept,30))
         root.addLayout(foot)
 
     def _copy(self,script):

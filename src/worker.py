@@ -10,6 +10,7 @@ from hotel_route import NAV_RECHECK_MAX,same_card_view,same_recast_view,grapple_
 from hotel_resume import PAUSE_LABEL
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
+from explore_assist import ExploreAssist
 import onboarding
 from actions import down,Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat, VIRTUAL
 from simple_combat import Setup, verified_this_run, remember_verified, forget_verified, combat_menu_visible
@@ -27,6 +28,28 @@ import pythoncom
 from PySide6.QtCore import QObject, Signal
 
 CLOCK=time.monotonic
+
+
+def explore_assist_seen(assist, vision, small, cfg, *, in_combat=False, now=None):
+    """Run opt-in exploration real-time assist (grapple/interact/fast_travel) on a 720p frame."""
+    if in_combat or small is None or not any(cfg.get(k) for k in ('auto_grapple','auto_interact','fast_travel')):
+        return None
+    rows=vision.words(small,0,0,1280,720,.75,1.)
+    act=assist.evaluate(rows,in_combat=in_combat,
+                        auto_grapple=bool(cfg.get('auto_grapple')),
+                        auto_interact=bool(cfg.get('auto_interact')),
+                        fast_travel=bool(cfg.get('fast_travel')),
+                        now=now)
+    if act is None:
+        return None
+    pt=(act.point[0]*2,act.point[1]*2) if act.point else ()
+    if act.kind=='grapple':
+        return Seen('开荒辅助 · '+act.detail,'grapple',pt)
+    if act.kind=='interact':
+        return Seen('开荒辅助 · '+act.detail,'F',pt)
+    if act.kind=='fast_travel' and pt:
+        return Seen('开荒辅助 · '+act.detail,'click',pt)
+    return None
 
 class FrameLog:
     """Limit each event type independently, even when labels change every frame."""
@@ -567,6 +590,8 @@ class Worker(QObject):
                     opening=onboarding.OpeningGuide()
                     guard.reset()
                     quest=Quest()
+                    explore=ExploreAssist()
+                    last_explore_ocr=0.
                     # Construct only for a new task. Even a temporary Hotel
                     # invalidates an active sprint on the shared Checkout.
                     if cfg.get('hotel') and self.run_hotel is not None:
@@ -814,6 +839,7 @@ class Worker(QObject):
                                 or not cfg.get(battle[2]) or (bg and not bg_combat)):
                             continue
                     task_seen=None
+                    explore_seen=None
                     story_visible=False
                     story_active=False
                     hotel_on=cfg.get('hotel',False)
@@ -1067,6 +1093,14 @@ class Worker(QObject):
                                 story_visible=story_pointer(h,bg,small)
                                 if not story_visible:
                                     seen=Seen('剧情 · 等待游戏光标出现')
+                            elif (not pending and not guided and not probe and not observing
+                                    and any(cfg.get(k) for k in ('auto_grapple','auto_interact','fast_travel'))
+                                    and stamp-last_explore_ocr>=.45):
+                                last_explore_ocr=stamp
+                                explore_seen=explore_assist_seen(explore,vision,small,cfg,in_combat=bool(battle),now=stamp)
+                                if explore_seen:
+                                    seen=explore_seen
+                                    gate=Gate()
                         if guided:
                             blocked=opening.review(vision,small,seen,quest if task_seen else None,stamp,
                                                    pending=pending)
@@ -1359,6 +1393,12 @@ class Worker(QObject):
                                 quest.interrupt()
                                 tasks.interrupt('changed')
                                 continue
+                    elif explore_seen:
+                        move=seen.action if CLOCK()-stamp<.55 else None
+                        if move:
+                            tasks.choose(seen.action,bg,stamp)
+                            self.journal.add('explore_assist',label=seen.label,action=move,background=bool(bg))
+                            self.event.emit(seen.label)
                     else:
                         move=gate.choose(seen,cfg,CLOCK(),cursor_visible=story_visible)
                         if move:tasks.choose(seen.action,bg,stamp)

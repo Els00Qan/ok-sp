@@ -209,7 +209,7 @@ class AxisWorkshopDialog(QDialog):
             self._add(entry.title,list(entry.roles),None,online_entry=entry)
             added+=1
         self._filter(self.search.text())
-        self.status.setText(note+(f' · 新增 {added} 套' if added else ''))
+        self.status.setText(note+(i18n.t(' · 新增 {added} 套',added=added) if added else ''))
 
     def _filter(self,text):
         terms=text.casefold().split()

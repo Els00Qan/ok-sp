@@ -24,6 +24,7 @@ from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_
                         reach_table, card_target, travel_target)
 from vine_route import (actor,character_page,cleared,locked,start_next,
                         difficulty_edge,english_target,same_begin,challenge_point)
+from vine_campaign import VineCampaignPlanner, difficulty_label, ensure_double_speed, scaled_pause
 import vine_english
 from vine_vision import (HandSpacing,blank_prompt,counters,find,hand_layout,hand_size,hand_spacing,
                          informants,levels,lifted,match,preview,
@@ -588,6 +589,9 @@ class Vine:
         self.pick_cancellations=0
         self.ui_pending=None
         self.ui_retry=None
+        self.speed_2x_checked=False
+        self.campaign=VineCampaignPlanner() if (options.all_roles or options.advance) else None
+        self.campaign_cleared={}
 
     def ui_finish(self,reason):
         if getattr(self,'ui_pending',None):
@@ -632,7 +636,19 @@ class Vine:
         return sent
 
     def pause(self,t):
-        if self.b.stop.wait(t):raise core.AbortRequested('已停止红藤秘弈')
+        wait_s=scaled_pause(t,speed_2x=bool(self.opt.speed_2x and self.running))
+        if self.b.stop.wait(wait_s):raise core.AbortRequested('已停止红藤秘弈')
+
+    def ensure_table_speed_2x(self,img):
+        if not self.opt.speed_2x or self.opt.advice or self.speed_2x_checked:
+            return False
+        rows=self.v.words(img,0,0,320,120,.70,1.5)
+        confirmed,clicked=ensure_double_speed(rows,lambda x,y:self.click(x,y,.35))
+        if confirmed:
+            self.speed_2x_checked=True
+            if clicked:
+                self.report('红藤 · 已切换至两倍速出牌 (2.0x)')
+        return clicked
 
     def sample(self):
         raw=self.b.raw()
@@ -1786,6 +1802,8 @@ class Vine:
         raise core.BotError('牌型预览未确认，未出牌')
 
     def play(self,img):
+        if self.ensure_table_speed_2x(img):
+            img=self.sample()
         check_spacing(gray(img))
         cards=read_hand(img,allow_selected=self.opt.advice)
         if not cards and self.running and not self.opt.advice:
@@ -2010,7 +2028,10 @@ class Vine:
     def after_result(self,again,*,settled=False):
         # Advancing requires a verified return to selection. Repeating can
         # use the result screen's retry button, which preserves the difficulty.
-        advance=again and self.opt.advance
+        advance=again and (self.opt.advance or self.opt.all_roles)
+        if self.campaign and self.current_level:
+            role,idx=self.current_level
+            self.campaign_cleared=self.campaign.record_clear(self.campaign_cleared,role,idx+1)
         if not self.opt.claim and not settled:
             def after_skip(a,g):
                 s=stage(g,self.v)
@@ -2355,10 +2376,10 @@ class Vine:
                     require(money is not None,'未核实空闲行程余额，未开局')
                     reason=self.budget_stop(money)
                     if reason:return self.summary(reason)
-                if self.opt.advance and entry and s in ('start','hero'):
+                if (self.opt.advance or self.opt.all_roles) and entry and s in ('start','hero'):
                     if not start_next(self,s,lambda g:stage(g,self.v),
                                       lambda g:selected_difficulty(g,self.v)):
-                        return self.summary('没有后续已解锁角色')
+                        return self.summary('已完成全部已解锁角色与难度' if self.opt.all_roles else '没有后续已解锁角色')
                     entry=False
                     last='start'
                     continue
@@ -2392,6 +2413,7 @@ class Vine:
                     self.ui_history.reset()
                     self.ui_progress=None
                     self.pick_cancellations=0
+                    self.speed_2x_checked=False
                     playing=True
                     if self.opt.until_empty:
                         steps=230
@@ -2411,10 +2433,13 @@ class Vine:
                     last='start'
                     continue
                 if returned:
-                    if self.opt.advance:
+                    if self.campaign and self.current_level:
+                        role,idx=self.current_level
+                        self.campaign_cleared=self.campaign.record_clear(self.campaign_cleared,role,idx+1)
+                    if self.opt.advance or self.opt.all_roles:
                         if not start_next(self,s,lambda g:stage(g,self.v),
                                           lambda g:selected_difficulty(g,self.v)):
-                            return self.summary('没有后续已解锁角色')
+                            return self.summary('已完成全部已解锁角色与难度' if self.opt.all_roles else '没有后续已解锁角色')
                     else:self.same_difficulty(s)
                 elif s in nav:
                     require(entry,'已离开当前挑战，不会切换难度')

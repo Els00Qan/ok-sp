@@ -144,8 +144,8 @@ class Input(c.Structure):
 
 WHEEL={'scroll_down':-120,'scroll_up':120}
 SETTINGS_KEYS=('settings_prev','settings_next')
-SCANS={'settings_prev':0x10,'settings_next':0x12,'hotel_card':3,'menu':1,'todo':60,'F':33,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
-VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('2'),'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
+SCANS={'settings_prev':0x10,'settings_next':0x12,'hotel_card':3,'menu':1,'todo':60,'F':33,'grapple':20,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
+VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('2'),'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'grapple':ord('T'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
          'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 # Only the verified team driver and the single-fight diagnostic can issue these.
@@ -1168,6 +1168,7 @@ def perform(h, move, seen, cfg, allowed, shape):
     if move not in SCANS and move not in WHEEL and move not in ('click','hold','guard','attack','turn_left','turn_right'):
         return False
     if move=='todo' and not cfg.get('daily_nav'):return False
+    if move=='grapple' and not cfg.get('auto_grapple'):return False
     if move=='menu' and not (cfg.get('prepare_combat') or cfg.get('vine_entry') or hotel_pause(move,seen,cfg)):return False
     if (move in WHEEL or move in SETTINGS_KEYS) and not cfg.get('prepare_combat'):return False
     height,width=physical_shape(shape)
@@ -1519,6 +1520,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
     hotel=cfg.get('hotel') and not setup
     if move=='menu' and not (daily or setup or cfg.get('vine_entry') or hotel_pause(move,seen,cfg)):return False
     if move=='todo' and not daily:return False
+    if move=='grapple' and not cfg.get('auto_grapple'):return False
     if (move in WHEEL or cfg.get('prepare_combat')) and not (daily or setup):return False
     if move in SETTINGS_KEYS and not (daily or setup):return False
     if setup and move not in ('menu','click',*WHEEL,*SETTINGS_KEYS):return False

@@ -4,6 +4,7 @@ import re
 import cv2
 import numpy as np
 import vine_english
+from vine_campaign import VineCampaignPlanner, difficulty_label
 from vine_roles import ROLE_POLICIES
 from vine_vision import BANK, match, corr
 from spcoffee.coffee_bot import BotError
@@ -312,12 +313,18 @@ def start_next(bot,initial,stage,selected):
             if total!=8:
                 bot.advance_total=total
                 return _advance_progress(bot,hero,first,total)
+            campaign=getattr(bot,'campaign',None)
+            if campaign is not None and hero in ROLE_POLICIES:
+                bot.campaign_cleared=campaign.record_clear(getattr(bot,'campaign_cleared',{}),hero,first)
             if first==8:
+                if campaign is not None and campaign.next_target(bot.campaign_cleared) is None:
+                    bot.report('多角色推图 · 全 6 角色难度 I–VIII 已全部通关')
+                    return False
                 def portrait(a,g):
                     if menu(a,g)==(hero,first,total):return next_portrait(g,hero)
                 (next_id,x,y),_=bot.wait(portrait,'未确认下一名可用角色')
                 if not next_id:return False
-                bot.report(f'角色 {hero:02d} 已通关，切换到角色 {next_id:02d}')
+                bot.report(f'角色 {hero:02d} 难度 I–VIII 已通关，切换到角色 {next_id:02d}')
                 bot.click(x,y,.8)
                 expected=next_id
                 continue
@@ -352,7 +359,8 @@ def start_next(bot,initial,stage,selected):
         (_,img)=bot.wait(lambda a,g:choice(a,g)==(hero,index,index),'角色或目标关卡不一致，未开局')
         bot.current_level=(hero,index)
         bot.difficulty=index
-        bot.report(f'逐关挑战 · 角色 {hero:02d} · 第 {index+1}/8 关')
+        roman=difficulty_label(index+1) if 0<=index<8 else str(index+1)
+        bot.report(f'逐关挑战 · 角色 {hero:02d} · 难度 {roman}（{index+1}/8）')
         _open_level(bot,img,hero,index,.5)
         return True
     raise BotError('没有找到可继续的关卡')

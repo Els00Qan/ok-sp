@@ -126,5 +126,70 @@ class HdrCompatTests(unittest.TestCase):
         self.assertEqual(btn, (640, 635))
 
 
+class MainFlowWiringTests(unittest.TestCase):
+    def test_explore_assist_wired_into_worker_and_actions(self):
+        import actions
+        import worker
+
+        self.assertEqual(actions.VIRTUAL['grapple'], ord('T'))
+        self.assertEqual(actions.SCANS['grapple'], 20)
+        self.assertFalse(actions.DEFAULTS['auto_grapple'])
+        self.assertFalse(actions.DEFAULTS['auto_interact'])
+        self.assertFalse(actions.DEFAULTS['fast_travel'])
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        class FakeVision:
+            def __init__(self, rows):
+                self._rows = rows
+            def words(self, img, x1, y1, x2, y2, thr=0.75, scale=1.0):
+                return list(self._rows)
+
+        assist = ea.ExploreAssist()
+        # All toggles off -> None
+        self.assertIsNone(worker.explore_assist_seen(assist, FakeVision([('钩索', 640, 360)]), frame, dict(actions.DEFAULTS), now=1.0))
+        # Grapple enabled -> 'grapple' with 2560x1440 scaled coordinates
+        seen = worker.explore_assist_seen(assist, FakeVision([('钩索', 640, 360)]), frame, dict(actions.DEFAULTS, auto_grapple=True), now=2.0)
+        self.assertIsNotNone(seen)
+        self.assertEqual(seen.action, 'grapple')
+        self.assertEqual(seen.point, ())
+        # Combat blocks assist
+        self.assertIsNone(worker.explore_assist_seen(assist, FakeVision([('采集', 780, 420)]), frame, dict(actions.DEFAULTS, auto_interact=True), in_combat=True, now=5.0))
+        # Safe interact -> 'F'
+        seen_f = worker.explore_assist_seen(assist, FakeVision([('采集', 780, 420)]), frame, dict(actions.DEFAULTS, auto_interact=True), now=6.0)
+        self.assertIsNotNone(seen_f)
+        self.assertEqual(seen_f.action, 'F')
+        # Fast travel -> 'click'
+        seen_ft = worker.explore_assist_seen(assist, FakeVision([('银港地图', 120, 50), ('快速传送', 1020, 620)]), frame, dict(actions.DEFAULTS, fast_travel=True), now=10.0)
+        self.assertIsNotNone(seen_ft)
+        self.assertEqual(seen_ft.action, 'click')
+        self.assertEqual(seen_ft.point, (2040, 1240))
+
+    def test_vine_speed_2x_and_campaign_wired_into_vine(self):
+        from unittest.mock import Mock
+        import vine
+
+        bridge = Mock()
+        waits = []
+        bridge.stop.wait.side_effect = lambda t: (waits.append(t), False)[1]
+        reader = Mock()
+        reader.words.return_value = [('1.0x', 196, 62)]
+
+        bot = vine.Vine(bridge, Mock(), vine.VinePlan(speed_2x=True, all_roles=True), reader)
+        self.assertIsNotNone(bot.campaign)
+        clicks = []
+        bot.click = lambda x, y, d=0: clicks.append((x, y, d))
+        self.assertTrue(bot.ensure_table_speed_2x(np.zeros((720, 1280, 3), dtype=np.uint8)))
+        self.assertTrue(bot.speed_2x_checked)
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual(clicks[0][:2], (196, 62))
+        # Already checked -> no repeat click
+        self.assertFalse(bot.ensure_table_speed_2x(np.zeros((720, 1280, 3), dtype=np.uint8)))
+
+        # Active running pause is scaled down under 2x
+        bot.running = True
+        bot.pause(1.0)
+        self.assertAlmostEqual(waits[-1], 0.55)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -207,7 +207,10 @@ def trigger_pages(p,cfg):
     add('quest','在游戏中追踪一个任务，再到「窗口采集」核对目标。开启自动战斗后，击敌任务普攻停用。',[
         ('navigate','跟随标记移动','分段调整方向，距离没有缩短时停步。'),
         ('onboarding','开局引导辅助（测试）','请同时开启「跟随追踪任务」，按当前移动设置跟随已追踪的中文或英文主线。要跳过剧情，请另开「跳过剧情」。分支、抽取、消费和账号操作需手动。不会创建或重置账号。'),
-        ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。')])
+        ('quest_fight','击敌任务普攻','仅处理有未完成击敌计数的战斗。'),
+        ('auto_grapple','自动钩索（测试）','开荒探索检测到钩索提示时自动按 T 键，战斗和敏感确认弹窗中自动停用。'),
+        ('auto_interact','自动按 F 交互（测试）','开荒探索检测到安全采集、调查、开启或触碰提示时自动按 F 键，避开付费、删除或抽取确认。'),
+        ('fast_travel','地图快速传送（测试）','打开地图并确认安全传送点时自动点击快速传送，战斗或敏感弹窗中不触发。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
     from hotel_chest import DROP_PAIRS
@@ -518,6 +521,8 @@ def manual_pages(p,cfg):
         p.vine_mode.setCurrentIndex(0)
         p.vine_strategy.setCurrentIndex(p.vine_strategy.findData(DEFAULT_STRATEGY))
         p.vine_claim.setChecked(False)
+        p.vine_speed_2x.setChecked(False)
+        p.vine_all_roles.setChecked(False)
         p.vine_rounds.setValue(1)
         for w in (p.vine_enter,p.vine_retry):
             w.setChecked(True)
@@ -548,6 +553,12 @@ def manual_pages(p,cfg):
     field(box,'开局次数',f'仅在不领奖时生效，0 表示最多 {VinePlan.MAX_ROUNDS} 局。',p.vine_rounds)
     p.vine_retry=toggle(True,'失败后自动重试')
     field(box,'失败后自动重试','失败后继续挑战原关卡。关闭后首败即停。',p.vine_retry)
+    p.vine_speed_2x=toggle(cfg.get('vine_speed_2x',False),'两倍速出牌')
+    field(box,'两倍速出牌','进入牌桌后自动检测并将倍速切至 2.0x，同时按比例缩短牌局动画等待。',p.vine_speed_2x)
+    p.vine_speed_2x.checkedChanged.connect(p.save_config)
+    p.vine_all_roles=toggle(cfg.get('vine_all_roles',False),'多角色连续推图（I–VIII）')
+    field(box,'多角色连续推图（I–VIII）','开启后按全 6 位角色、难度 I–VIII 自动推进已解锁最高关卡，通关当前角色全部难度后自动切换下一位角色。',p.vine_all_roles)
+    p.vine_all_roles.checkedChanged.connect(p.save_config)
     p.vine_claim=toggle(False,'领取奖励')
     field(box,'领取奖励','消耗空闲行程，每份 5 点。按余额自动调整倍数，不足一份时停止。',p.vine_claim)
     p.vine_fee=caption(tr=False)
@@ -562,6 +573,8 @@ def manual_pages(p,cfg):
     p.vine_claim.checkedChanged.connect(lambda:tasks.refresh())
     p.vine_mode.currentIndexChanged.connect(p.vine_hint)
     p.vine_retry.checkedChanged.connect(p.vine_hint)
+    p.vine_speed_2x.checkedChanged.connect(p.vine_hint)
+    p.vine_all_roles.checkedChanged.connect(p.vine_hint)
     p.vine_rounds.valueChanged.connect(p.vine_hint)
     p.vine_hint()
     row=line(content)
@@ -570,7 +583,7 @@ def manual_pages(p,cfg):
     row.addWidget(p.vine_status,1)
     p.vine_tip=control(Icon.VIEW,'只看建议',lambda:p.start_vine(True))
     row.addWidget(p.vine_tip)
-    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_rounds,p.vine_claim,p.vine_tip)
+    p.vine_options=(p.vine_enter,p.vine_mode,p.vine_strategy,p.vine_retry,p.vine_speed_2x,p.vine_all_roles,p.vine_rounds,p.vine_claim,p.vine_tip)
 
     def reset_coffee():
         p.cafe_claim.setChecked(False)
