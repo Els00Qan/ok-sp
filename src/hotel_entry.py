@@ -165,6 +165,37 @@ def travel(route):
     route.note('已进入希尔伯特旅馆大厅')
 
 
+def needs_travel(img):
+    """True when the hotel task starts on the world or a game menu page."""
+    return dv.navigation(img) in ('world','menu',*PASS,*F2)
+
+
+def travel_from_worker(worker,h,cam,vision,cfg,attack):
+    """Manual hotel prelude: reuse the worker capture/stop and travel to the desk."""
+    from types import SimpleNamespace
+    plan=dv.Plan(background=bool(cfg.get('background',False)),
+                 cursor_sync=cfg.get('cursor_sync',True),
+                 mouse_guard=cfg.get('mouse_guard',True),
+                 rewards=False,coffee=False,consumable=False)
+    def note(message):
+        text='希尔伯特旅馆 · 前往旅馆 · '+message
+        worker.status.emit(text)
+        worker.event.emit(text)
+    job=SimpleNamespace(plan=plan,stop=worker.exit,attack=attack,
+                        book=Ledger(plan),progress=SimpleNamespace(emit=note),
+                        paused=False)
+    route=Route(job,h)
+    # The worker already owns the window capture and OCR reader. Close the
+    # temporary Route capture instead of running two WGC sessions in parallel.
+    route.cam.close()
+    route.cam=cam
+    route.reader=vision
+    try:
+        travel(route)
+    finally:
+        route.cam=None
+
+
 def open_tile(route, state):
     with _Travel(route) as trace:
         _open_tile(route,state,trace)
@@ -268,7 +299,7 @@ def inspect_chest(note):
         route.wait(.65)
         walks=hits=0
         last=None
-        for i in range(85):
+        for _ in range(85):
             if not route.valid():break
             img=route.frame()
             if room(cv2.cvtColor(img,cv2.COLOR_BGR2GRAY))!='lobby' or not finish_objective(route.reader,img) or not optional_reward(route.reader,img):

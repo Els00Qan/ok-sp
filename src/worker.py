@@ -5,14 +5,15 @@ from entry import PERMISSION, STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
 from combat import Guard,PriorityFrame,SimpleModeWatch,active,combat_frame_limit,defense_strip
 from daily_vision import navigation, weekly_complete
-from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
+from hotel import Hotel, Checkout, room, timed_battle, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
 from hotel_route import NAV_RECHECK_MAX,same_card_view,same_recast_view,grapple_prompt,scenery_delta
-from hotel_resume import PAUSE_LABEL
+from hotel_protocol import PAUSE_LABEL
+from assist_attack import AssistRing
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
 from explore_assist import ExploreAssist
 import onboarding
-from actions import down,Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat, VIRTUAL
+from actions import down,Gate, InputAttempt, perform, background_input, DEFAULTS, BasicAttack, background_combat, VIRTUAL, send, tap_assist_key
 from simple_combat import Setup, verified_this_run, remember_verified, forget_verified, combat_menu_visible
 from combat_dispatch import attack_options, refusal
 from replay import Journal
@@ -22,6 +23,7 @@ from diagnostics import MemorySpan,memory_samples
 import threading
 import time
 import logging
+import re
 import detail_log
 import resilience
 import pythoncom
@@ -139,6 +141,25 @@ def same_door_view(previous,current,reader=None,route=None):
     from hotel import door_objective,timed_battle
     stage=room(g)
     if stage!='doors':
+        # Hotel's own observer accepts a strong room HUD as the door screen
+        # even when OCR misreads one character of the long objective caption
+        # ("进人" instead of "进入"). The fresh-frame recheck must use the same
+        # proof, otherwise every proposed search turn or door move is dropped
+        # as target_changed until the crossing watchdog fires.
+        door_action=(route and route.last and (
+            route.pending in ('normal','hard','final','supply','threshold','cross',
+                              'leaf_walk','leaf_diagonal','leaf_clear','search',
+                              'reframe','reframe_back','retreat','bypass','uncover',
+                              'uncover_edge','realign','recover_target','pillar_clear',
+                              'back_from_table')
+            or route.pending.startswith('sidestep_')))
+        if (door_action and stage in ('','lobby','approach')
+                and not timed_battle(g)):
+            # The room HUD can read as lobby while the objective caption is
+            # temporarily hidden by a table prompt or lamp. The route already
+            # holds a verified door action; keep it instead of discarding
+            # every W/turn until the caption flickers back.
+            return True
         shop_exit=stage=='buy' and route and route.vendor
         if ((stage not in ('','lobby','approach') and not shop_exit) or not reader
                 or timed_battle(g) or not door_objective(reader,current,g)):return False
@@ -167,8 +188,21 @@ def same_door_view(previous,current,reader=None,route=None):
     if stable:return True
     # Moving wallpaper or the tail of a step can change the background.
     # Never infer a turn, retreat or crossing from a remembered marker.
-    return bool(route and stage=='doors' and scene<18 and not timed_battle(g)
-                and route.confirm_walk(current,g,reader))
+    if route and scene<18 and not timed_battle(g):
+        if route.last and route.last[1] in ('turn_left','turn_right','walk'):
+            # The action was already verified on a door frame, and the stage
+            # check above still proves the door screen. Idle avatar, HUD
+            # animation or a slow OCR pass must not discard every W/turn.
+            return True
+        if (route.last and route.last[1] in ('back','left','right')
+                and route.pending=='retreat' and route.walk_at is not None):
+            # A close, verified door walk put us at the threshold. When its
+            # crest scrolls out, the bounded back-off to recover the view is
+            # the only way forward. Idle camera/avatar movement must not
+            # discard every retreat until the crossing watchdog expires.
+            return True
+        return route.confirm_walk(current,g,reader)
+    return False
 
 
 class StayWords:
@@ -235,6 +269,13 @@ class HotelNavigation:
         note=f'旅馆 · {target}识别耗时 {first} 毫秒{extra}，{why}，{count}{action}，正在重试'
         worker.status.emit(note)
         worker.event.emit(note)
+
+
+def hotel_door_run(pending,point,*,recover=False):
+    """Sprint once a labelled door is aligned or its crossing committed."""
+    if recover:return False
+    return bool((point and pending in ('normal','hard','final','supply','event'))
+                or pending in ('leaf_walk','cross'))
 
 
 def owned_sprint_room(hotel,ledger):
@@ -499,6 +540,64 @@ class Worker(QObject):
         finally:
             pythoncom.CoUninitialize()
 
+    def _reset_capture_failure(self,reason,message,delay,close_camera,*,director,attack,guard,
+                               quest,hotel,health,ui,tasks,combat_move,cam):
+        ui.capture_gap(reason)
+        combat_move.finish(reason)
+        tasks.interrupt(reason)
+        health.lost_capture(CLOCK())
+        if director:director.interrupt(CLOCK())
+        attack.release()
+        guard.reset()
+        quest.interrupt()
+        hotel.interrupt()
+        if close_camera:cam.close()
+        gate=Gate()
+        self.status.emit(message)
+        self.exit.wait(delay)
+        return gate
+
+    def _pause_background_combat(self,*,health,director,attack,guard,hotel):
+        health.pause('后台战斗暂停')
+        if director:director.interrupt(CLOCK())
+        attack.release()
+        guard.reset()
+        hotel.interrupt()
+        self.status.emit('自动战斗已暂停 · 等待切回游戏')
+        self.exit.wait(.14)
+
+    def _pause_read_only(self,*,probe,battle,director,ui,guard,quest,hotel,display_label):
+        gate=Gate()
+        ui.interrupt('read_only')
+        if probe:
+            guard.reset()
+            quest.interrupt()
+            hotel.interrupt()
+            self.event.emit("仅识别    "+display_label)
+            return gate
+        if director:director.interrupt(CLOCK())
+        guard.reset()
+        quest.interrupt()
+        hotel.interrupt()
+        if not battle:self.exit.wait(.19)
+        return gate
+
+    def _discard_unstable_frame(self,*,stable,stamp,mode,log_label,battle,hotel_on,seen,director,
+                                attack,guard,quest,hotel,ui,tasks,health,frame_log):
+        ui.cancel('stale_frame' if stable else 'focus_changed')
+        tasks.interrupt('stale_frame' if stable else 'focus_changed')
+        health.pause('等待稳定画面')
+        reason='窗口或前台状态变化' if not stable else '整帧门 0.85s'
+        frame_log.record('丢弃',mode,log_label,stamp,reason)
+        if director:director.interrupt(CLOCK())
+        attack.release()
+        gate=Gate()
+        if battle:guard.unsent_prompt(seen.action)
+        guard.switch_focus()
+        quest.interrupt()
+        hotel.interrupt(slow_frame=stable and hotel_on and hotel.stage in ('doors','shop_exit'))
+        return gate
+
     def loop(self):
         cam=Capture()
         health=self.health
@@ -582,6 +681,7 @@ class Worker(QObject):
                     last_door_report=None
                     door_nav=HotelNavigation()
                     entry_nav=HotelNavigation()
+                    assist=None
                     last_hold_report=-100.
                     last_resume_report=-100.
                     resume_defense=None
@@ -725,37 +825,20 @@ class Worker(QObject):
                             raw=cam.grab(h)
                             stamp=CLOCK()
                     except StaleFrame:
-                        ui.capture_gap('stale_frame')
-                        combat_move.finish('stale_frame')
-                        tasks.interrupt('stale_frame')
-                        health.lost_capture(CLOCK())
                         resume_defense=None
-                        if director:director.interrupt(CLOCK())
-                        attack.release()
-                        guard.reset()
-                        quest.interrupt()
-                        hotel.interrupt()
-                        gate=Gate()
                         setup_wait=None
-                        self.status.emit("画面暂停，等待新帧")
-                        self.exit.wait(.35)
+                        gate=self._reset_capture_failure(
+                            'stale_frame',"画面暂停，等待新帧",.35,False,
+                            director=director,attack=attack,guard=guard,quest=quest,hotel=hotel,
+                            health=health,ui=ui,tasks=tasks,combat_move=combat_move,cam=cam)
                         continue
                     except RuntimeError:
-                        ui.capture_gap('unavailable')
-                        combat_move.finish('unavailable')
-                        tasks.interrupt('unavailable')
-                        health.lost_capture(CLOCK())
                         resume_defense=None
-                        if director:director.interrupt(CLOCK())
-                        attack.release()
-                        guard.reset()
-                        quest.interrupt()
-                        hotel.interrupt()
-                        cam.close()
-                        gate=Gate()
                         setup_wait=None
-                        self.status.emit("等待新画面 · 若游戏已最小化，请还原窗口")
-                        self.exit.wait(.6)
+                        gate=self._reset_capture_failure(
+                            'unavailable',"等待新画面 · 若游戏已最小化，请还原窗口",.6,True,
+                            director=director,attack=attack,guard=guard,quest=quest,hotel=hotel,
+                            health=health,ui=ui,tasks=tasks,combat_move=combat_move,cam=cam)
                         continue
                     layout=Viewport.detect(raw)
                     if previous_layout is not None and previous_layout!=layout:
@@ -780,6 +863,8 @@ class Worker(QObject):
                     if probe or observing:tasks.interrupt('read_only')
                     if probe or observing:combat_move.finish('read_only')
                     else:combat_move.observe(small,stamp)
+                    if assist is None and not probe:
+                        assist=AssistRing()
                     if probe=='weekly_quota':
                         from daily_vision import weekly_snapshot
                         first=weekly_snapshot(vision,small)
@@ -877,13 +962,8 @@ class Worker(QObject):
                         quest.interrupt()
                         gate=Gate()
                     if bg and auto and not probe and not observing and not bg_combat:
-                        health.pause('后台战斗暂停')
-                        if director:director.interrupt(CLOCK())
-                        attack.release()
-                        guard.reset()
-                        hotel.interrupt()
-                        self.status.emit('自动战斗已暂停 · 等待切回游戏')
-                        self.exit.wait(.14)
+                        self._pause_background_combat(
+                            health=health,director=director,attack=attack,guard=guard,hotel=hotel)
                         continue
                     verify=auto and h and not probe and not cfg.get('assume_combat',False)
                     cached=verify and verified_this_run(identity)
@@ -902,12 +982,44 @@ class Worker(QObject):
                         # A desk or a room has no access to the world settings menu.
                         # Do not mark this takeover as a successful settings check.
                         from hotel_entry import at_desk
-                        if (battle or room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY))
-                                or (not setup.history and at_desk(small,vision))):
+                        from hotel import score as hotel_score
+                        takeover_gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+                        header=None
+                        try:header_rows=vision.words(small,10,60,250,235,.72,2.)
+                        except Exception:header_rows=None
+                        if isinstance(header_rows,list):
+                            keys=set()
+                            for text,_,_ in header_rows:
+                                match=re.fullmatch(r'([1-9][0-9]?)/(8|12)',text)
+                                if match:header=(int(match[1]),int(match[2]))
+                                for key in ('难度','层级','进度','一扇门','下一房间'):
+                                    if key in text:keys.add(key)
+                            if len(keys)<2:header=None
+                        readable_room=room(takeover_gray)
+                        desk_now=not setup.history and at_desk(small,vision)
+                        mid_stay=(header is not None
+                                  or (hotel_score(takeover_gray,'progress')>.72
+                                      and max(hotel_score(takeover_gray,'exit'),
+                                              hotel_score(takeover_gray,'level'),
+                                              hotel_score(takeover_gray,'doors'))>.60))
+                        if battle or readable_room or desk_now or mid_stay:
                             setup_suspended=True
                             need_setup=False
                             setup_wait=None
                             setup.suspend()
+                            if mid_stay and not battle and not readable_room and not desk_now:
+                                # A doorway close-up can keep every HUD template
+                                # below threshold, so the readable-stage branch
+                                # never marks the stay. Seed it here: the entry
+                                # observer must not mistake the room header for
+                                # the desk, and the idle watchdog needs a floor
+                                # before it may use the pause page.
+                                hotel.session_seen=True
+                                hotel.nav_active_at=CLOCK()
+                                hotel.dark_since=None
+                                if header:
+                                    hotel.route.confirmed_room=header
+                                    hotel.recovery.total_rooms=header[1]
                             self.event.emit('旅馆 · 中途接手，战斗中仅提醒简化模式状态')
                     if need_setup:
                         attack.release()
@@ -977,6 +1089,24 @@ class Worker(QObject):
                         seen=Seen(STAGE_NAMES[stage.kind],point=tuple(2*n for n in stage.point))
                     elif hotel_on:
                         controller=hotel
+                        if (self.live and not probe and not observing and not battle
+                                and small is not None and not hotel.session_seen
+                                and not hotel.entry.clicked and not hotel.entry.halted
+                                and all(cfg.get(k) for k in
+                                        ('hotel','hotel_start','hotel_route'))):
+                            from hotel_entry import needs_travel, travel_from_worker
+                            if needs_travel(small):
+                                try:
+                                    travel_from_worker(self,h,cam,vision,cfg,attack)
+                                except Exception as exc:
+                                    if self.exit.is_set():continue
+                                    message='希尔伯特旅馆 · 前往旅馆失败：'+str(exc)
+                                    self.status.emit(message)
+                                    self.event.emit(message)
+                                    self.live=False
+                                    self.halted.emit(message)
+                                    continue
+                                continue
                         hotel.route.background=bg
                         hotel.route.client_size=(layout.width,layout.height)
                         hotel.route.window=h
@@ -987,6 +1117,10 @@ class Worker(QObject):
                         options=hotel.budget_config(cfg,ledger) if ledger is not None else cfg
                         options=hotel.settings(options)
                         previous_receipt=hotel.sprint.meter.receipt
+                        hotel.external_slow=(max(0.,stamp-hotel.last_frame)
+                                             if isinstance(getattr(hotel,'last_frame',None),(int,float))
+                                             and hotel.last_frame>0 else 0.)
+                        hotel.foreground=not bg
                         with hotel_observation() as evidence:
                             seen=task_seen=hotel.observe(picture,battle,vision,options,stamp)
                         receipt=hotel.sprint.meter.receipt
@@ -1164,21 +1298,14 @@ class Worker(QObject):
                         self.preview.emit(pic)
                         update=stamp+.6
                     if probe:
-                        gate=Gate()
-                        ui.interrupt('read_only')
-                        guard.reset()
-                        quest.interrupt()
-                        hotel.interrupt()
-                        self.event.emit("仅识别    "+display_label)
+                        gate=self._pause_read_only(
+                            probe=True,battle=battle,director=director,ui=ui,guard=guard,quest=quest,
+                            hotel=hotel,display_label=display_label)
                         continue
                     if observing:
-                        gate=Gate()
-                        ui.interrupt('read_only')
-                        if director:director.interrupt(CLOCK())
-                        guard.reset()
-                        quest.interrupt()
-                        hotel.interrupt()
-                        if not battle:self.exit.wait(.19)
+                        gate=self._pause_read_only(
+                            probe=False,battle=battle,director=director,ui=ui,guard=guard,quest=quest,
+                            hotel=hotel,display_label=display_label)
                         continue
                     # A slow first observation must survive until the second
                     # matching frame. No other click inherits this exception.
@@ -1250,20 +1377,12 @@ class Worker(QObject):
                     stable=allowed() and (w.GetForegroundWindow()!=h)==bg
                     sprint_action=bool(hotel_on and not battle and hotel.sprint.pending and seen.action)
                     if not stable or (not nav and CLOCK()-stamp>(NAV_RECHECK_MAX if sprint_action else .85)):
-                        ui.cancel('stale_frame' if stable else 'focus_changed')
-                        tasks.interrupt('stale_frame' if stable else 'focus_changed')
-                        health.pause('等待稳定画面')
                         resume_defense=None
-                        reason='窗口或前台状态变化' if not stable else '整帧门 0.85s'
-                        frame_log.record('丢弃',mode,log_label,stamp,reason)
-                        if director:director.interrupt(CLOCK())
-                        attack.release()
-                        gate=Gate()
-                        if battle:guard.unsent_prompt(seen.action)
-                        guard.switch_focus()
-                        quest.interrupt()
-                        hotel.interrupt(slow_frame=stable and hotel_on and hotel.stage in ('doors','shop_exit'))
                         setup_wait=None
+                        gate=self._discard_unstable_frame(
+                            stable=stable,stamp=stamp,mode=mode,log_label=log_label,battle=battle,
+                            hotel_on=hotel_on,seen=seen,director=director,attack=attack,guard=guard,
+                            quest=quest,hotel=hotel,ui=ui,tasks=tasks,health=health,frame_log=frame_log)
                         continue
                     battle_limit=combat_frame_limit(seen.action)
                     if basic:
@@ -1346,6 +1465,24 @@ class Worker(QObject):
                                 self.event.emit('希尔伯特旅馆 · '+reason+' · '+seen.label.split(' · ',1)[-1])
                         elif hotel_on and retry_attack and not holding:
                             self.event.emit('希尔伯特旅馆 · 普攻补按未发送，等待新战斗画面')
+                        if (not reacting and (not bg or (bg_allowed and background_combat(cfg)))
+                                and not director and battle[0]=='战斗中'
+                                and not guard.pending and not health.pending and not retry_hold
+                                and not attack.defend_until and CLOCK()-stamp<combat_frame_limit('attack')):
+                            # A charged teammate draws a saturated gold ring
+                            # around the #2 portrait. Press the fixed switch
+                            # key once; the switch itself casts their skill.
+                            if assist.observe(small,CLOCK()):
+                                ok=reason=False
+                                try:
+                                    if allowed() and not down(0x32):
+                                        ok=bool(tap_assist_key(h,bg,cfg,allowed,layout,seen))
+                                        if bg and not ok:reason='refused'
+                                    else:reason='busy'
+                                except Exception:
+                                    reason='input_error'
+                                self.journal.add('assist_attack',background=bool(bg),sent=ok,
+                                                 **({'reason':reason} if reason else {}),**guard.event_link())
                         if not reacting:continue
                         cfg=dict(cfg,holding_attack=False)
                     if hotel_on:
@@ -1456,10 +1593,34 @@ class Worker(QObject):
                     if bg and door_move and hotel.route.pending in ('reframe','reframe_back'):
                         cfg=dict(cfg,hotel_reframe=True)
                     if hotel_on and move=='walk':
-                        crossing=hotel.route.pending in ('leaf_walk','cross') if bg else (
-                            door_move and hotel.route.pending=='leaf_walk' and hotel.route.focus_kind=='supply')
+                        # Crossing pulses get the longer hold in the foreground
+                        # as well.  A close doorway must keep moving while the
+                        # crest is off-screen, instead of using a short .46 s
+                        # approach tap and immediately re-checking OCR.
+                        crossing=hotel.route.pending in ('leaf_walk','cross')
+                        # Once a verified battle door is found and aligned,
+                        # run the lane and the threshold instead of tapping W,
+                        # stopping and re-identifying between every pulse.
+                        running=bool(door_move and hotel_door_run(
+                            hotel.route.pending,seen.point,recover=hotel.route.recover_at))
+                        run_stop=None
+                        if running:
+                            def run_stop():
+                                if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return True
+                                try:
+                                    grab=cam.grab(h)
+                                    if Viewport.detect(grab)!=layout:return True
+                                    view=task_frame(layout.frame(grab))
+                                    gray=cv2.cvtColor(view,cv2.COLOR_BGR2GRAY)
+                                except Exception:
+                                    return True
+                                if timed_battle(gray):return True
+                                area=gray[130:540,120:1160]
+                                if area.size and area.max()<=8:return True
+                                return room(gray) in ('cards','result','finish','gift','souvenir',
+                                                      'recast','shop','buy','card_notice')
                         cfg=dict(cfg,hotel_diagonal=bg and hotel.route.pending=='leaf_diagonal',
-                                 hotel_cross=crossing)
+                                 hotel_cross=crossing,hotel_run=running,hotel_run_stop=run_stop)
                     stay=None
                     if sprint_action and move in ('click','menu'):
                         def refresh_sprint():
@@ -1480,8 +1641,6 @@ class Worker(QObject):
                             continue
                         if move=='menu':cfg=dict(cfg,sprint_verified=True)
                     elif hotel_on and move=='click' and hotel.recovery.phase:
-                        if hotel.recovery.last and hotel.recovery.last[0]=='renew':
-                            stay=hotel.recovery.retry
                         def refresh_recovery():
                             if not allowed() or CLOCK()>=hotel.recovery.deadline:return False
                             img=cam.grab(h)

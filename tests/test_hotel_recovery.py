@@ -78,6 +78,37 @@ class HotelOcclusion(unittest.TestCase):
             self.assertFalse(h.attack_blocked)
             self.assertEqual(h.count,(9,12))
 
+    def test_dark_hud_after_recent_navigation_opens_pause_menu(self):
+        from hotel_resume import PAUSE_LABEL
+        h=self.hotel
+        h.session_seen=True
+        h.nav_active_at=1.
+        h.route.confirmed_room=(1,12)
+        with patch('hotel.timed_battle',return_value=''):
+            # A readable room frame resets the stall watch.
+            with patch('hotel.room',return_value='doors'):
+                self.observe(2.)
+            self.assertEqual(h.nav_active_at,2.)
+            idle=self.observe(2.4)
+            self.assertEqual(idle.label,'希尔伯特旅馆 · 等待房间状态')
+            self.assertFalse(idle.action)
+            self.assertEqual(h.dark_since,2.4)
+            # A dark close-up inside the doorway sits idle for the first seconds.
+            self.assertEqual(self.observe(8.).label,'希尔伯特旅馆 · 等待房间状态')
+            armed=self.observe(10.6)
+            self.assertEqual(armed.label,'希尔伯特旅馆 · 画面长时间无法识别，准备打开暂停菜单')
+            self.assertFalse(armed.action)
+            # The second dark frame opens the pause menu through the recovery.
+            opened=self.observe(11.)
+            self.assertEqual((opened.label,opened.action),(PAUSE_LABEL,'menu'))
+            h.record(opened,11.05)
+            self.assertEqual(h.recovery.phase,'pause')
+            self.assertEqual(h.recovery.floor,1)
+            # A dark doorway stall now prefers the repeatable native reset
+            # instead of falling back to save/renew or stopping on a count.
+            self.assertTrue(h.recovery.unstuck_allowed)
+            self.assertIn('等待恢复页面更新',self.observe(11.3).label)
+
     def test_capture_gap_rechecks_only_same_unfinished_wave(self):
         h=self.hotel
         battle=('战斗中',(),'')
@@ -98,6 +129,48 @@ class HotelOcclusion(unittest.TestCase):
             for t in (96,96.5):
                 self.observe(t,battle)
                 self.assertTrue(h.attack_blocked)
+
+    def test_dark_hud_pause_can_reset_after_leaving_a_supply_room(self):
+        # Live foreground loop 2: the route crossed from the supply room
+        # while its old inside_shop flag was still set, then hit a dark
+        # doorway. The pause page had 脱离卡死, but the dark-HUD pause path
+        # denied native reset and the worker retried the same refusal forever.
+        from hotel_resume import PAUSE_LABEL
+        h=self.hotel
+        h.session_seen=True
+        h.nav_active_at=1.
+        h.route.confirmed_room=(3,12)
+        with patch('hotel.timed_battle',return_value=''):
+            with patch('hotel.room',return_value='doors'):
+                self.observe(2.)
+            h.route.inside_shop=True
+            self.observe(2.4)
+            self.assertFalse(self.observe(10.6).action)
+            opened=self.observe(11.)
+        self.assertEqual((opened.label,opened.action),(PAUSE_LABEL,'menu'))
+        self.assertTrue(h.recovery.unstuck_allowed)
+        self.assertTrue(h.recovery.unstuck_permitted)
+
+    def test_battle_frame_clears_navigation_deadline_even_without_battle_flag(self):
+        # Live foreground run: the worker's battle flag flickered off while
+        # the fight was still on screen. The old room's crossing deadline
+        # survived the whole battle and fired the pause menu two seconds after
+        # the card confirm. A battle frame must always clear the watchdog.
+        h=self.hotel
+        h.session_seen=True
+        h.kind='normal'
+        h.last_valid=39.5
+        h.verified_until=40.
+        h.recovery.since=1.
+        h.recovery.crossing=True
+        h.recovery.last_verified=39.
+        h.route.confirmed_room=(2,12)
+        with patch('hotel.timed_battle',return_value='normal'), \
+                patch('hotel.room_objective',return_value='lobby'):
+            seen=self.observe(40.)
+        self.assertIsNone(h.recovery.since)
+        self.assertFalse(h.recovery.phase)
+        self.assertIn('遮挡',seen.label)
 
     def test_explicit_result_is_not_blocked_by_battle_grace(self):
         h=self.hotel
@@ -484,16 +557,19 @@ class RoomHandoff(unittest.TestCase):
             self.assertFalse(r.inside_shop)
 
     def test_supply_room_timeout_requires_explicit_door_objective(self):
+        # Isolate the recovery watchdog from the new continuous-turn speed-up;
+        # that speed-up has its own background test below.
+        self.h.route.continue_turn=lambda *a,**k:False
         self.words.clear()
         self.words[19]=[('9/12',55,111)]
         with patch('hotel.room',return_value='buy'),patch('hotel.score',return_value=.96), \
                 patch('hotel.timed_battle',return_value=''),patch('hotel_route.doorway',return_value=None):
             for t in range(13):self.assertNotEqual(self.see(t).action,'menu')
             self.words[33]=[('选择一扇门进入下一房间',125,204)]
-            for t in range(13,24):self.assertNotEqual(self.see(t).action,'menu')
-            self.assertFalse(self.see(23.5).action)
+            for t in range(13,34):self.assertNotEqual(self.see(t).action,'menu')
+            self.assertNotEqual(self.see(33.5).action,'menu')
             self.img[295:359,490:555]=40
-            self.assertEqual(self.see(23.8).action,'menu')
+            self.assertEqual(self.see(33.8).action,'menu')
 
     def test_recovery_only_extends_search_for_an_actual_marker(self):
         with patch('hotel.room',return_value='doors'),patch('hotel.score',return_value=.96), \

@@ -26,6 +26,19 @@ from packaging.version import Version, InvalidVersion
 RELEASES = "https://github.com/Els00Qan/ok-sp/releases"
 MIRROR_URL = "https://mirrorchyan.com/zh/projects?rid=ok-sp&source=ok-sp_about"
 VERSION = pyappify.app_version or "开发版"
+try:
+    # A manually overlaid source checkout can still run on the older
+    # PyAppify runtime metadata. Prefer the newest release heading in the
+    # bundled changelog so the UI reports the code the user is running.
+    _head = (Path(__file__).resolve().parents[1]/"CHANGELOG.md").read_text(
+        encoding="utf-8")[:8192]
+    _match = re.search(r"^##\s+发条雀\s*·\s*SilverPinion\s+(v\d+\.\d+\.\d+)\b", _head, re.M)
+    if _match:
+        _source = _match.group(1)
+        if not VERSION.startswith("v") or Version(_source)>Version(VERSION):
+            VERSION=_source
+except (OSError, InvalidVersion):
+    pass
 CHECK_MS = 6000      # the startup check gives up after this
 CHECK_TIMEOUT = 6    # seconds without an answer from a source
 STALL_TIMEOUT = 15   # seconds without data before a download is cancelled

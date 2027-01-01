@@ -334,7 +334,7 @@ def _hotel_button(hotel,seen):
     recovery=getattr(hotel,'recovery',None)
     last=getattr(recovery,'last',None)
     if last and (seen.action=='menu' or getattr(recovery,'phase','')):
-        if last[0] in ('pause','unstuck','save','renew','tier','weekly'):return 'recover_'+last[0]
+        if last[0] in ('pause','unstuck'):return 'recover_'+last[0]
     route=getattr(hotel,'route',None)
     pending=getattr(route,'pending',None)
     if stage in ('cards','recast','gift','souvenir'):

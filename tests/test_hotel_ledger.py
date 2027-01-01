@@ -73,7 +73,7 @@ class TestHotelLedger(unittest.TestCase):
                     e.record(t)
         self.assertEqual(e.retry.presses,2)
 
-    def test_first_entry_and_first_door_recovery_checkpoint(self):
+    def test_first_entry_checkpoint_and_no_checkpoint_for_removed_renew(self):
         h=Hotel()
         h.entry.word='登记入住'
         click=Seen(PREFIX+'登记入住','click',(2186,1318))
@@ -84,11 +84,10 @@ class TestHotelLedger(unittest.TestCase):
         self.assertTrue(Hotel().budget_config(self.cfg,self.ledger)['queue_resume_stay'])
         self.assertNotIn('queue_resume_stay',self.cfg)
         other=Hotel()
-        other.recovery.phase='tier'
-        other.recovery.last=('renew',(1093,659))
+        other.recovery.phase='pause'
         ledger=Mock()
         other.checkpoint_entry(ledger,Seen('续订客房','click',(2186,1318)))
-        ledger.checkpoint.assert_called_once_with(STAY_STARTED)
+        ledger.checkpoint.assert_not_called()
 
     def test_receipt_needs_two_frames_and_must_match_active_controller(self):
         h=Hotel()

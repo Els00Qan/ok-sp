@@ -14,6 +14,8 @@ import return_navigation
 import hotel_entry
 import hotel
 from screen import game_identity, locate, read_only
+from hotel_route import floor_number
+from hotel_resume import pause_page
 import vine
 
 
@@ -156,7 +158,54 @@ def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_tran
     state='world'
     if initial:
         def identify(img):
-            if hotel.room(dv.gray(img)) or hotel_entry.at_desk(img,route.reader):return 'inside'
+            # A task stopped during a timed room fight can be resumed on the
+            # same battle screen. Do not require returning to the lobby first.
+            g=dv.gray(img)
+            if hotel.room(g) or hotel.timed_battle(g):
+                return 'inside'
+            if (hotel.score(g,'progress')>.70 and hotel.score(g,'level')>.68
+                    and hotel.score(g,'exit')>.75 and hotel.score(g,'start_goal')>.74):
+                return 'inside'
+            reader=route.reader
+            if reader is not None:
+                # Cheap page proofs first; every positive result is 'inside',
+                # so stop before the next OCR pass instead of evaluating all
+                # of them on every frame.
+                if pause_page(reader,img):return 'inside'
+                try:
+                    if hotel.at_checkout('',g,reader,img):return 'inside'
+                except Exception:
+                    pass
+                try:
+                    if hotel_entry.at_desk(img,reader):return 'inside'
+                except Exception:
+                    pass
+                try:
+                    fraction=floor_number(g,img,reader,with_total=True)
+                except Exception:
+                    fraction=None
+                fraction_hud=bool(fraction and 1<=fraction[0]<=fraction[1]
+                                  and fraction[1] in (8,12)
+                                  and hotel.score(g,'progress')>.70
+                                  and hotel.score(g,'level')>.68)
+                if fraction and not fraction_hud:
+                    try:
+                        words=reader.words(img,23,156,300,230,.72,2)
+                        text=''.join(t for t,_,_ in words)
+                        fraction_hud=(1<=fraction[0]<=fraction[1]
+                                      and fraction[1] in (8,12)
+                                      and any(k in text for k in
+                                              ('难度','交互','选择','本局','战斗','房间')))
+                    except Exception:
+                        fraction_hud=False
+                if fraction_hud:return 'inside'
+                # The same OCR/HUD fallbacks used during a run must also let
+                # a restarted task take over on an open doorway or when a
+                # world label covers the progress template.
+                try:
+                    if hotel.room_objective(g,reader,img):return 'inside'
+                except Exception:
+                    pass
             state=dv.navigation(img)
             if state in ('world','menu',*F2,*PASS) and not active(img):return state
             if return_navigation.available(img,state,reader=route.reader):return 'return_ui'

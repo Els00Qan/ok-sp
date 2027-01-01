@@ -85,14 +85,14 @@ class SprintRooms(unittest.TestCase):
             self.sample(100*i+4,battle=True)
         self.assertEqual(self.timer.finish(500),{1:6})
 
-    def test_renewal_and_same_number_in_new_stay(self):
+    def test_recovery_and_same_number_in_new_stay(self):
         for i,start in enumerate((1,200)):
             self.sprint.done=i
             self.sprint.fought=True
             self.sprint.assigned=(1,12)
             self.sample(start,battle=True)
             self.sample(start+6,battle=True)
-            self.hotel.recovery.phase='renew'
+            self.hotel.recovery.phase='unstuck'
             self.sample(start+8)
             self.hotel.recovery.phase=''
             self.sample(start+70,battle=True)

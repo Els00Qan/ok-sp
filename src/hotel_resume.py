@@ -1,20 +1,48 @@
 """Recover a lost hotel exit without ever registering or checking out."""
 import re
 import numpy as np
-from hotel_setup import TIERS, ROMAN, names, level_info, tier_target, StayRetry
-from hotel_route import NAV_RECHECK_MAX, PREFIX, floor_number, room_view, scenery_delta
+from hotel_setup import TIERS, ROMAN, names
+from hotel_route import NAV_RECHECK_MAX, floor_number, room_view, scenery_delta
 from vision import Seen
 import detail_log
+from hotel_protocol import PREFIX,PAUSE_LABEL
 
 SEARCH_TIMEOUT=10.
 CROSSING_TIMEOUT=20.
 CROSSING_LIMIT=30.
+# Foreground input saves the game at the room entrance and needs separate
+# camera alignment after the countdown. On slow OCR that legitimately takes
+# longer than the background budget; keep a bounded but more generous one.
+FOREGROUND_CROSSING_TIMEOUT=30.
+FOREGROUND_CROSSING_LIMIT=60.
 FINAL_STEP_GRACE=4.
 PROGRESS_WINDOW=5.
 # The room HUD and the "choose a door" objective are already back during
 # the game's five second countdown. Movement would cancel the relocation.
 RESET_HOLD=6.5
-PAUSE_LABEL=PREFIX+'找门或过门超时 · 打开暂停菜单'
+
+
+def room_fraction(v,img):
+    """OCR the top-left room progress digits; callers validate the text."""
+    if v is None or img is None:return ''
+    return ''.join(t for t,_,_ in v.words(img,19,95,106,128,.75,2.5))
+
+
+def pause_header(v,img,scale=2):
+    """The normalized pause-page header used by recovery decisions."""
+    return names(v,img,(18,25,337,250),scale)
+
+
+def pause_page(v,img):
+    """Return truthy header rows only when the pause page is visible."""
+    if v is None:return []
+    try:
+        header=v.words(img,18,25,337,250,.78,2)
+        if any(t=='暂停中' for t,_,_ in header) and any(t=='进度' for t,_,_ in header):
+            return header
+    except Exception:
+        return []
+    return []
 
 
 def three_stems(img,x,y):
@@ -60,8 +88,8 @@ def _read_room(v,img):
     return (found[0] if found else None),False
 
 
-def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False):
-    header=names(v,img,(18,25,337,250))
+def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False,require_keep=True):
+    header=pause_header(v,img)
     if '暂停中' not in header or '进度' not in header:
         detail_log.snapshot('暂停页.非暂停界面',floor=floor,header=header[:8])
         return
@@ -72,7 +100,8 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
         detail_log.snapshot('暂停页.进度不符',floor=floor,header=header[:8],progress=progress)
         return
     current,total=map(int,progress[0].split('/'))
-    if current!=floor or current>=total or (total_rooms is not None and total!=total_rooms):
+    if (current!=floor or current>=total
+            or (total_rooms is not None and total!=total_rooms)):
         detail_log.snapshot('暂停页.层数不符',floor=floor,current=current,total=total)
         return
     # In a full header OCR pass the narrow I of IV can disappear.
@@ -115,7 +144,7 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
         tier,rank=expected
         if extra_strokes:
             if tier+'难度"I' in header:
-                header=names(v,img,(18,25,337,250),1.5)
+                header=pause_header(v,img,1.5)
             if (extra_strokes!={tier} or missing-{tier} or rank!=3
                     or tier+'难度III' not in header):
                 detail_log.snapshot('暂停页.难度回退不符',expected=expected,
@@ -132,6 +161,10 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
     if rank==3 and not three_stems(img,165+16*(len(tier)-6),218):
         detail_log.snapshot('暂停页.难度III笔画不符',expected=expected)
         return
+    # Native position reset only needs the verified page context.  The
+    # separate recovery flow no longer reads or clicks "保留进度".
+    if not require_keep:
+        return contexts[0],None
     for scale in (2,2.5):
         rows=v.words(img,22,500,306,686,.84,scale)
         hits=[(x,y) for t,x,y in rows if t=='保留进度' and 90<x<180 and abs(y-597)<12]
@@ -199,37 +232,25 @@ def weekly_overlay(v,img):
         return (640,577)  # blank strip below the reward grid, above difficulty tabs
 
 
-def renew(v,img,context):
-    if not context:
-        detail_log.snapshot('续订.无上下文')
-        return
-    info=level_info(v,img)
-    if info!=context:
-        detail_log.snapshot('续订.层级不符',read=info,context=context)
-        return
-    rows=v.words(img,705,590,1275,702,.9,1.5)
-    if any(s in ('登记入住','配置阵容') for s,_,_ in rows):
-        detail_log.snapshot('续订.当前是入住按钮',texts=[s for s,_,_ in rows][:8])
-        return
-    hits=[(x,y) for s,x,y in rows if s=='续订客房' and 750<x<1240 and 610<y<685]
-    if len(hits)==1:return hits[0]
-    detail_log.snapshot('续订.按钮不唯一',hits=hits,texts=[s for s,_,_ in rows][:8])
-
-
 class DoorRecovery:
+    """Recover a lost room route with the native position reset only.
+
+    The old pause-menu path could save a room and renew it.  That choice was
+    deliberately removed: a stall either opens the pause page and uses the
+    game's own "脱离卡死", or stops for manual handling when that reset is
+    not available.  It never clicks "保留进度" or "续订客房".
+    """
     def __init__(self):
         self.used=set()
         self.repeated=set()
         self.rechecked=set()
         self.unstuck_sent=set()
         self.unstuck_allowed=False
+        self.unstuck_permitted=False
         self.menu_settle_until=0.
         self.reset_after=0.
         self.reset_probe=None
         self.reset_interrupted=False
-        self.retry=StayRetry()
-        self.menu_retry=StayRetry()
-        self.weekly_closed=False
         self.phase=''
         self.pause_message=PAUSE_LABEL
         self.last=None
@@ -246,8 +267,6 @@ class DoorRecovery:
         self.until=self.deadline=0.
 
     def interrupt(self):
-        self.retry.cancel()
-        self.menu_retry.cancel()
         self.reset_probe=None
         self.pause_message=PAUSE_LABEL
         self.last=None
@@ -259,7 +278,8 @@ class DoorRecovery:
         self.progress_at=None
 
     def watch(self,floor,verified,now,*,approaching=False,progress=False,finishing=False,entry=None,
-              reader=None,img=None,total_rooms=None,stalled='',allow_unstuck=False):
+              reader=None,img=None,total_rooms=None,stalled='',allow_unstuck=False,slow=0.,
+              foreground=False):
         if self.phase:return
         # A route can request an early pause, never authorize one. Require
         # the same reason, objective and full fraction again on a fresh tick.
@@ -294,17 +314,27 @@ class DoorRecovery:
             self.last=None
             self.since=now
         if self.since is None:self.since=now
+        # A slow capture/OCR loop gets the same budget in frames rather than
+        # wall-clock seconds. Fast loops keep the original 10/20 second bounds;
+        # normal test calls without a timing hint are unchanged.
+        scale=min(3.,slow/.45) if isinstance(slow,(int,float)) and slow>.45 else 1.
+        # The same 30/60 s crossing budget now applies in both capture modes;
+        # background PostMessage input can be just as slow as a foreground
+        # camera alignment and must not reset the room early.
+        base=FOREGROUND_CROSSING_TIMEOUT if self.crossing else SEARCH_TIMEOUT
+        limit=FOREGROUND_CROSSING_LIMIT if self.crossing else SEARCH_TIMEOUT
         if self.crossing and self.last is None:
             if progress:self.progress_at=now
-            if (now-self.since>=CROSSING_TIMEOUT and self.progress_at is not None
-                    and now-self.progress_at<=PROGRESS_WINDOW):
+            if (now-self.since>=base*scale and self.progress_at is not None
+                    and now-self.progress_at<=PROGRESS_WINDOW*scale):
                 self.extended=True
-        timeout=(CROSSING_LIMIT if self.extended else CROSSING_TIMEOUT) if self.crossing else SEARCH_TIMEOUT
+        timeout=((limit if self.extended else base)
+                 if self.crossing else SEARCH_TIMEOUT)*scale
         early=now-self.since<timeout
         if early:
-            if not (stalled and total_rooms and not progress and not finishing
-                    and floor not in self.rechecked and floor not in self.repeated
-                    and (floor not in self.used or self.progress_at is not None)):
+            # Native reset is repeatable and costs no stay.  There is no save
+            # fallback anymore, so a paused route must authorize the reset.
+            if not (stalled and not progress and not finishing and allow_unstuck):
                 return
         if early or (total_rooms and isinstance(img,np.ndarray)):
             # The ordinary timeout must not bypass the fresh-frame check
@@ -328,31 +358,20 @@ class DoorRecovery:
         detail_log.snapshot('恢复.停滞' if early else '恢复.超时',floor=floor,crossing=self.crossing,extended=self.extended,
                             timeout=timeout,elapsed=round(now-self.since,3),
                             used=floor in self.used,repeated=floor in self.repeated)
-        # A single crest, an ignored turn or a blocked strafe can arm the
-        # crossing timer. Only progress after a delivered approach in this
-        # observation window can justify saving the same room a second time.
-        if floor in self.rechecked:
-            return self.stop('本层重新识别后仍未过门，已停止自动重试，请手动过门')
-        if floor in self.repeated or floor in self.used and self.progress_at is None:
-            # A route retry rebuilds the navigator, so bound it here, on the
-            # stay itself. No further save or retry until the room advances.
-            self.rechecked.add(floor)
-            if floor in self.repeated:reason='本层已恢复两次，仍未过门'
-            elif self.crossing:reason='本层恢复后未确认靠近房门，未再次保留进度'
-            else:reason='本层恢复后仍未找到门'
-            return self.stop(reason+'，请手动过门','route')
-        # Use the actual registered difficulty, never a preference. When
-        # taking over mid-run require two consecutive room readings.
+        if not allow_unstuck:
+            # The only permitted recovery is the native in-room reset.  If
+            # the caller cannot verify the stay, stop rather than silently
+            # reintroducing the removed save/renew path.
+            return self.stop('第 %d 间 · 卡住但未确认可用的脱离卡死，已停止，请手动处理'%floor,'route')
         current=entry or (room_context(reader,img) if reader is not None else None)
         if self.last!=('pause',floor):
             self.candidate=current
-            self.unstuck_allowed=bool(allow_unstuck and total_rooms and current and
-                                      floor not in self.used and floor not in self.unstuck_sent)
+            self.unstuck_allowed=True
+            self.unstuck_permitted=True
             self.last=('pause',floor)
             reason=stalled if early else ('过门超时' if self.crossing else '找门超时')
             return Seen(PREFIX+reason+' · 再次核对选门目标')
-        if not allow_unstuck or current!=self.candidate:self.unstuck_allowed=False
-        if current!=self.candidate:
+        if current and self.candidate and current!=self.candidate:
             self.candidate=current
             return Seen(PREFIX+'再次核对原层级和难度')
         self.expected=current
@@ -375,68 +394,44 @@ class DoorRecovery:
 
     def still_valid(self,v,img):
         """Do not reuse a cached menu hit after the mouse idle wait."""
-        if not self.last or not self.context:return False
+        if not self.last:return False
         key,previous=self.last
-        if key=='weekly':
-            return not self.weekly_closed and weekly_overlay(v,img)==previous
-        if key=='unstuck':
-            if not self.unstuck_allowed or self.phase!='pause' or self.floor in self.unstuck_sent:return False
-            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,require_rank=True)
-            point=unstuck_button(v,img) if choice and choice[0]==self.context==self.expected else None
-        elif key=='save':
-            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms)
-            point=choice[1] if choice and choice[0]==self.context else None
-        elif key=='tier':
-            point=tier_target(v,img,self.context[0])
-        elif key=='renew':
-            point=renew(v,img,self.context)
-            if self.phase=='renew' and not self.retry.matches(point):
-                self.retry.cancel()
-                return False
-        else:return False
-        valid=bool(point and max(abs(x-y) for x,y in zip(point,previous))<=6)
-        if key in ('save','tier') and key==self.phase and not valid:self.menu_retry.cancel()
-        return valid
+        if key!='unstuck' or not self.unstuck_allowed or self.phase!='pause':return False
+        final=bool(self.total_rooms and self.floor>=self.total_rooms)
+        if final:
+            headers=pause_header(v,img)
+            fraction=any(re.fullmatch(rf'{self.floor}/{self.total_rooms}',s)
+                         for s in headers)
+            point=(unstuck_button(v,img)
+                   if '暂停中' in headers and '进度' in headers and fraction else None)
+        else:
+            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,
+                                require_rank=True,require_keep=False)
+            expected=self.context or self.expected
+            point=(unstuck_button(v,img)
+                   if choice and (expected is None or choice[0]==expected) else None)
+        return bool(point and max(abs(x-y) for x,y in zip(point,previous))<=6)
 
     def record(self,now):
         key=self.last[0]
-        if key=='weekly':
-            self.weekly_closed=True
-            self.last=None
-            self.until=now+1.2
-            return
         first=key!=self.phase
         if key=='unstuck':
             self.unstuck_sent.add(self.floor)
             self.unstuck_allowed=False
+            self.unstuck_permitted=False
             self.reset_after=now+RESET_HOLD
             self.reset_interrupted=False
             self.reset_probe=None
         if key=='pause':
             self.stall_probe=None
-            self.retry=StayRetry()
             self.menu_settle_until=now+3.
             if self.floor in self.used:self.repeated.add(self.floor)
             self.used.add(self.floor)
             self.context=None
-        if key in ('save','tier'):
-            if first:self.menu_retry=StayRetry()
-            self.menu_retry.record(self.last[1],now)
-        if key=='renew':self.retry.record(self.last[1],now)
         self.phase=key
         self.last=None
         self.until=now+(.45 if key=='pause' else 1.2)
-        # Both saving and renewing can include a long loading screen.
-        # An already verified save button can still wait up to ten seconds
-        # for the user's cursor to become idle. Its position is rechecked.
         if first:self.deadline=now+(20 if key in ('pause','unstuck') else 60)
-
-    def same_menu_point(self,v,img):
-        if self.phase=='save':
-            choice=pause_choice(v,img,self.floor,self.context,total_rooms=self.total_rooms)
-            if choice and choice[0]==self.context:return choice[1]
-        elif self.phase=='tier':
-            return tier_target(v,img,self.context[0])
 
     def reset_status(self):
         return Seen(PREFIX+('位置重置中断，等待画面稳定' if self.reset_interrupted
@@ -450,14 +445,19 @@ class DoorRecovery:
             self.until=now+.28
             return self.reset_status()
         if not stage:
-            # An unavailable reset can leave the original pause menu up.
-            # Fall back to a *separate* double check of Save. No second reset.
-            choice=pause_choice(v,img,self.floor,self.context,total_rooms=self.total_rooms,require_rank=True)
-            if choice and choice[0]==self.context and not names(v,img,(410,265,869,490)):
+            # An unavailable reset can leave the pause menu up. Re-verify the
+            # named native button instead of falling back to the removed save
+            # and renew path.
+            choice=pause_choice(v,img,self.floor,self.context,total_rooms=self.total_rooms,
+                                require_rank=True,require_keep=False)
+            if (choice and (not self.context or choice[0]==self.context)
+                    and not names(v,img,(410,265,869,490))):
+                self.context=choice[0]
                 self.phase='pause'
                 self.deadline=now+20.
                 self.reset_probe=self.last=None
-                return Seen(PREFIX+'暂停页仍在，重新核对保留进度')
+                self.unstuck_allowed=True
+                return Seen(PREFIX+'暂停页仍在，重新核对脱离卡死')
 
     def reset_settled(self,g,now):
         if not isinstance(g,np.ndarray) or g.shape!=(720,1280):return False
@@ -477,97 +477,100 @@ class DoorRecovery:
                                 phase=self.phase or '-',floor=self.floor,stage=stage or '-',
                                 until=round(now-self.until,3),deadline=round(self.deadline-now,3),
                                 ctx=self.context,exp=self.expected,
-                                v='-' if v is None else 'ok',
-                                retry=self.retry.point is not None,
-                                menu_retry=self.menu_retry.point is not None,
-                                last=self.last)
+                                allow=self.unstuck_allowed,perm=self.unstuck_permitted,
+                                v='-' if v is None else 'ok',last=self.last)
         if now>=self.deadline:
-            reason={'pause':('已识别保留进度，未能完成点击，请检查鼠标是否空闲'
-                             if self.context else '未能核对暂停页进度、难度或保留进度按钮'),
-                    'save':'保留进度后未找到原层级或续订客房',
-                    'tier':'未确认原层级和难度的续订客房按钮',
-                    'renew':'续订后未确认返回原房间',
+            reason={'pause':'未能确认暂停页和脱离卡死，请手动处理',
                     'unstuck':'脱离卡死后未确认原房间，未重复点击'}
             return self.stop(f'第 {self.floor} 间 · '+reason.get(self.phase,'未能确认恢复页面')+'，已停止，未结算',
                              'recovery' if self.phase in reason else '')
-        if self.phase=='renew':
-            if stage or v is None:self.retry.cancel()
-            point=self.retry.poll(now,lambda:renew(v,img,self.context))
-            if point:
-                self.last=('renew',point)
-                return Seen(PREFIX+'续订客房','click',tuple(2*n for n in point))
-        if self.phase in ('save','tier') and self.menu_retry.point:
-            if stage or v is None:self.menu_retry.cancel()
-            point=self.menu_retry.poll(now,lambda:self.same_menu_point(v,img))
-            if point:
-                self.last=(self.phase,point)
-                label='保留进度' if self.phase=='save' else '返回'+self.context[0]
-                return Seen(PREFIX+label,'click',tuple(2*n for n in point))
-            if self.menu_retry.point:return Seen(PREFIX+'等待恢复页面更新')
         if v is None:self.last=None
         if now<self.until and self.phase=='unstuck':return self.reset_status()
         if now<self.until or v is None:return Seen(PREFIX+'等待恢复页面更新')
         if self.phase=='unstuck':
             waiting=self.reset_wait(v,img,stage,now)
             if waiting:return waiting
-        if self.phase in ('save','tier') and not stage:
-            blank=weekly_overlay(v,img)
-            if blank:
-                if self.weekly_closed:return self.stop('每周报酬仍遮挡续订，请手动关闭','weekly_overlay')
-                return self.confirm('weekly','点击空白处关闭每周报酬',blank)
         if self.phase=='pause':
-            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,
-                                require_rank=self.unstuck_allowed)
-            if self.unstuck_allowed:
-                # The heading, fraction, rank and buttons finish fading
-                # in at different times. A partial page is not evidence
-                # that the client lacks a reset button.
-                reset=unstuck_button(v,img) if choice and choice[0]==self.expected else None
-                if reset:
-                    if self.context!=choice[0]:self.last=None
-                    self.context=choice[0]
-                    return self.confirm('unstuck','脱离卡死，重新定位房门',reset)
+            progress=floor_number(g,img,v,with_total=True) if v is not None else None
+            if (progress and progress[0]==progress[1] and progress[1] in (8,12)
+                    and progress[0]==self.floor and self.total_rooms is None):
+                self.total_rooms=progress[1]
+            headers=pause_header(v,img) if v is not None else []
+            fractions=[s for s in headers if re.fullmatch(r'[1-9][0-9]?/(?:8|12)',s)]
+            if '暂停中' in headers and '进度' in headers and len(fractions)==1:
+                shown,total=map(int,fractions[0].split('/'))
+                if (total in (8,12) and 1<=shown<=total
+                        and (self.total_rooms is None or total==self.total_rooms)):
+                    if shown!=self.floor:
+                        # The room advanced while the old plan still held the
+                        # old number; the pause page is the live truth.
+                        self.expected=self.context=None
+                        self.floor=shown
+                    # The live pause page is authoritative when the room HUD
+                    # could not supply the denominator before opening it.
+                    if self.total_rooms is None:self.total_rooms=total
+            final=bool(self.total_rooms and self.floor>=self.total_rooms)
+            if final and (self.unstuck_allowed or self.unstuck_permitted) and v is not None:
+                # The final room (8/8 or 12/12) cannot save/renew. Trust only
+                # the pause page heading, its exact fraction and the named
+                # reset button; rank glyph OCR on the boss room is too flaky
+                # for a two-frame reset confirmation.
+                fraction=f'{self.floor}/{self.total_rooms}' in headers
+                button=unstuck_button(v,img)
+                if '暂停中' in headers and '进度' in headers and fraction and button:
+                    self.unstuck_allowed=True
+                    return self.confirm('unstuck','脱离卡死，重新定位房门',button)
                 self.last=None
-                if now<self.menu_settle_until:
-                    return Seen(PREFIX+'等待暂停菜单和脱离卡死按钮清晰')
-                self.unstuck_allowed=False
-            if choice:
-                context,pt=choice
-                if self.context!=context:self.last=None
-                self.context=context
-                return self.confirm('save','保留进度',pt)
-        elif self.phase in ('renew','unstuck'):
+                return Seen(PREFIX+f'第 {self.floor} 间 · 等待核对暂停菜单和脱离卡死')
+            can_reset=bool(self.unstuck_allowed or self.unstuck_permitted)
+            if not can_reset:
+                return self.stop(f'第 {self.floor} 间 · 未确认可用的脱离卡死，已停止，请手动处理','recovery')
+            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,
+                                require_rank=True,require_keep=False)
+            if choice and self.expected is None:
+                self.expected=choice[0]
+            if choice and self.expected and choice[0]!=self.expected:
+                self.last=None
+                return Seen(PREFIX+'暂停页层级或难度与预期不符，等待重新核对')
+            button=unstuck_button(v,img) if choice else None
+            if choice and button:
+                if self.context!=choice[0]:self.last=None
+                self.context=choice[0]
+                return self.confirm('unstuck','脱离卡死，重新定位房门',button)
+            self.last=None
+            if now<self.menu_settle_until:
+                return Seen(PREFIX+'等待暂停菜单和脱离卡死按钮清晰')
+            return Seen(PREFIX+'等待核对暂停菜单和脱离卡死')
+        if self.phase=='unstuck':
             expected=(self.floor,self.total_rooms) if self.total_rooms else self.floor
-            reset=self.phase=='unstuck'
-            if ((stage=='doors' if reset else stage in ('doors','approach','start','event'))
+            reset_final=bool(self.total_rooms and self.floor>=self.total_rooms)
+            # A native reset can also happen in an hourglass/elite room; its
+            # return screen legitimately reads as approach/start/event.
+            stage_ok=stage in ('doors','approach','start','event')
+            if (stage_ok
                     and floor_number(g,img,v,with_total=bool(self.total_rooms))==expected):
                 current,conflict=_read_room(v,img)
-                if reset and (not current or current!=self.context):
+                if not reset_final and (not current or current!=self.context):
                     self.last=None
                     return Seen(PREFIX+'脱离卡死后核对原层级和难度')
                 # Keep the floor fallback for absent text, never for a
                 # readable rank contradicted by the glyphs on the screen.
-                if conflict or (current and self.context and current!=self.context):
+                if (not reset_final
+                        and (conflict or (current and self.context and current!=self.context))):
                     self.last=None
-                    return Seen(PREFIX+'续订后层级或难度不符，等待重新核对')
-                stable=not (reset or self.total_rooms) or self.reset_settled(g,now)
+                    return Seen(PREFIX+'脱离卡死后层级或难度不符，等待重新核对')
+                stable=(not self.total_rooms) or self.reset_settled(g,now)
                 if self.last==('returned',self.floor) and stable:
-                    if reset:self.used.discard(self.floor)
+                    self.used.discard(self.floor)
                     self.phase=''
                     self.interrupt()
-                    if reset:
-                        label='重置中断后' if self.reset_interrupted else '脱离卡死后'
-                        return Seen(PREFIX+label+'已核对原房间，重新找门')
-                    return Seen(PREFIX+'已返回原房间，'+('重新找门' if stage=='doors' else '核对开战沙漏'))
+                    label='重置中断后' if self.reset_interrupted else '脱离卡死后'
+                    return Seen(PREFIX+label+'已核对原房间，重新找门')
                 self.last=('returned',self.floor)
                 return Seen(PREFIX+'核对房间进度')
         else:
-            point=renew(v,img,self.context)
-            if point:return self.confirm('renew','续订客房',point)
-            if self.phase=='save':
-                pt=tier_target(v,img,self.context[0])
-                if pt:return self.confirm('tier','返回'+self.context[0],pt)
+            self.last=None
+            target={'pause':'暂停菜单和脱离卡死','unstuck':'脱离卡死后的房间和出口'}
+            return Seen(PREFIX+f'第 {self.floor} 间 · 等待核对'+target.get(self.phase,'恢复页面'))
         self.last=None
-        target={'pause':'暂停菜单和保留进度','save':'已保存的原层级','tier':'续订客房','renew':'返回原房间',
-                'unstuck':'脱离卡死后的房间和出口'}
-        return Seen(PREFIX+f'第 {self.floor} 间 · 等待核对'+target.get(self.phase,'恢复页面'))
+        return Seen(PREFIX+f'第 {self.floor} 间 · 等待核对脱离卡死后的房间和出口')

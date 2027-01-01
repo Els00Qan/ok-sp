@@ -319,7 +319,7 @@ class BackgroundRecovery(unittest.TestCase):
                 22:[('继续',112,538),('保留进度',127,597),('退出战斗',127,656)]}.get(left,[])
 
     def watch(self,t,total=12):
-        return self.r.watch(2,True,t,total_rooms=total,entry=self.context)
+        return self.r.watch(2,True,t,total_rooms=total,entry=self.context,allow_unstuck=True)
 
     def pause(self):
         self.assertIsNone(self.watch(0))
@@ -335,39 +335,3 @@ class BackgroundRecovery(unittest.TestCase):
         self.assertFalse(self.watch(10.6).action)
         self.assertEqual(self.watch(10.9).action,'menu')
 
-    def test_wrong_run_revokes_pause_button_cursor_wait_and_retry(self):
-        self.pause()
-        def see(t):return self.r.observe(self,self.img,self.g,'',t)
-        self.number='2/8'
-        for t in (11,11.3):self.assertFalse(see(t).action)
-        self.number='2/12'
-        self.assertFalse(see(11.6).action)
-        self.assertEqual(see(11.9).point,(254,1194))
-        self.assertTrue(self.r.still_valid(self,self.img))
-        self.number='2/8'
-        self.assertFalse(self.r.still_valid(self,self.img))
-        self.number='2/12'
-        self.assertTrue(self.r.still_valid(self,self.img))
-        self.r.record(12)
-        self.assertEqual(self.r.same_menu_point(self,self.img),(127,597))
-        self.number='2/8'
-        self.assertIsNone(self.r.same_menu_point(self,self.img))
-        self.assertFalse(see(16).action)
-        self.assertIsNone(self.r.menu_retry.point)
-
-    def test_return_requires_two_matching_full_fractions(self):
-        self.pause()
-        self.r.context=self.context
-        self.r.phase='renew'
-        for t,value in ((11,'2/8'),(11.3,'2/8'),(11.6,'2/12'),(12,''),(12.3,'2/12')):
-            self.number=value
-            self.assertFalse(self.r.observe(self,self.img,self.g,'doors',t).action)
-            self.assertEqual(self.r.phase,'renew')
-        self.assertFalse(self.r.observe(None,self.img,self.g,'doors',12.4).action)
-        self.assertFalse(self.r.observe(self,self.img,self.g,'doors',12.5).action)
-        self.assertEqual(self.r.phase,'renew')
-        self.assertFalse(self.r.observe(self,self.img,self.g,'doors',12.6).action)
-        self.assertEqual(self.r.phase,'renew')
-        self.g[280:331,530:611]=50
-        self.assertFalse(self.r.observe(self,self.img,self.g,'doors',12.9).action)
-        self.assertFalse(self.r.phase)

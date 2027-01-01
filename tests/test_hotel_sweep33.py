@@ -472,9 +472,39 @@ class ExitSweepTests(unittest.TestCase):
             self.checkout.record(i+.3)
         self.assertFalse(self.frame(2.).action)
         self.assertFalse(self.frame(2.3).action)
-        self.assertFalse(self.frame(18.).action)
-        self.assertEqual(self.checkout.retry_kind,'checkout_path')
+        # The exhausted sweep now re-anchors with the game's own position
+        # reset instead of halting the whole checkout.
+        self.assertEqual(self.frame(18.).action,'menu')
+        self.assertEqual(self.checkout.retry_kind,'')
         self.assertFalse(self.checkout.sent)
+        self.assertEqual(self.checkout.reset_state,'arm')
+        self.checkout.record(18.05)
+        self.assertEqual(self.checkout.reset_state,'verify')
+        # A failed reset is retried from the pause menu instead of halting
+        # the whole checkout with a manual prompt.
+        self.assertEqual(self.frame(44.).action,'menu')
+        self.assertEqual(self.checkout.retry_kind,'')
+        self.assertFalse(self.checkout.halted)
+        self.assertEqual(self.checkout.reset_state,'arm')
+
+    def test_missed_reset_countdown_is_treated_as_done_instead_of_stopping(self):
+        self.checkout.reset_state='wait'
+        self.checkout.reset_at=0.
+        self.checkout.idle_since=0.
+        self.checkout.steps=40
+        self.checkout.turns=70
+        self.checkout.backs=9
+        self.checkout.strafes=8
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        seen=self.checkout.observe(self.reader,img,'finish',30.)
+        self.assertFalse(seen.action)
+        self.assertIn('位置已重置',seen.label)
+        self.assertEqual(self.checkout.reset_state,'')
+        self.assertEqual(self.checkout.resets,1)
+        self.assertFalse(self.checkout.halted)
+        self.assertIsNone(self.checkout.idle_since)
+        self.assertEqual((self.checkout.steps,self.checkout.turns,
+                          self.checkout.backs,self.checkout.strafes),(0,0,0,0))
 
     def test_frozen_exit_caption_in_foreground_stops_alignment(self):
         self.door=[('退房离店',840,184)]
@@ -486,6 +516,96 @@ class ExitSweepTests(unittest.TestCase):
         self.assertFalse(self.frame(2.3).action)
         self.assertEqual(self.checkout.retry_kind,'checkout_path')
         self.assertFalse(self.checkout.sent)
+
+    def test_repeated_align_loss_reanchors_instead_of_soft_retry_loop(self):
+        from hotel_protocol import CHECKOUT_RESET_LABEL
+        self.door=[('退房离店',840,184)]
+        self.assertFalse(self.frame(0.).action)
+        self.assertEqual(self.frame(.3).action,'turn_right')
+        self.checkout.record(.3)
+        for at in (1.1,2.2):
+            self.door=[]
+            self.assertFalse(self.frame(at-.3).action)
+            self.door=[('退房离店',840,184)]
+            self.assertFalse(self.frame(at).action)
+            self.assertEqual(self.frame(at+.3).action,'turn_right')
+            self.checkout.record(at+.3)
+        self.door=[]
+        step=self.frame(3.)
+        self.assertEqual(step.action,'menu')
+        self.assertEqual(step.label,CHECKOUT_RESET_LABEL)
+        self.assertFalse(self.checkout.halted)
+        self.assertEqual(self.checkout.align_misses,3)
+
+    def test_reset_waits_for_result_hud_before_resetting_again(self):
+        self.checkout.reset_ready(100.)
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        with patch('daily_vision.navigation',return_value=''):
+            first=self.checkout.observe(self.reader,img,'',106.)
+            second=self.checkout.observe(self.reader,img,'',112.5)
+        self.assertIn('等待退房结算或返回大世界',first.label)
+        self.assertIn('等待退房结算或返回大世界',second.label)
+        self.assertEqual(self.checkout.reset_state,'')
+        self.assertEqual(self.checkout.resets,1)
+
+    def test_looped_checkout_stops_at_selection_lobby_without_world_click(self):
+        c=self.checkout
+        c.phase='return'
+        c.until=0.
+        c.deadline=100.
+        c.continue_at_lobby=True
+        c.await_lobby=True
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        with patch('hotel.header',return_value=['希尔伯特旅馆']):
+            first=c.observe(self.reader,img,'',1.)
+            second=c.observe(self.reader,img,'',1.3)
+        self.assertFalse(first.action)
+        self.assertIn('核对返回选关界面',first.label)
+        self.assertTrue(c.halted)
+        self.assertIn('已退房并返回旅馆大厅选关界面',second.label)
+        self.assertEqual(second.action,'')
+
+    def test_unlooped_checkout_still_returns_to_world(self):
+        c=self.checkout
+        c.phase='return'
+        c.until=0.
+        c.deadline=100.
+        c.continue_at_lobby=False
+        c.await_lobby=True
+        c.last=('hall',(1236,41))
+        c.sent=set()
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        with patch('hotel.header',return_value=['希尔伯特旅馆']):
+            seen=c.observe(self.reader,img,'',1.)
+        self.assertEqual(seen.action,'click')
+        self.assertFalse(c.halted)
+        self.assertIn('返回大世界',seen.label)
+
+    def test_tier_click_arms_the_lobby_handoff(self):
+        from hotel import Checkout
+        c=Checkout()
+        c.phase='return'
+        c.last=('tier',(1236,41))
+        c.record(1.)
+        self.assertTrue(c.await_lobby)
+        self.assertEqual(c.phase,'return')
+
+    def test_background_looped_checkout_also_stops_at_selection_lobby(self):
+        c=self.checkout
+        c.background=True
+        c.phase='return'
+        c.until=0.
+        c.deadline=100.
+        c.continue_at_lobby=True
+        c.await_lobby=True
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        with patch('hotel.header',return_value=['希尔伯特旅馆']):
+            first=c.observe(self.reader,img,'',1.)
+            second=c.observe(self.reader,img,'',1.3)
+        self.assertFalse(first.action)
+        self.assertIn('核对返回选关界面',first.label)
+        self.assertTrue(c.halted)
+        self.assertIn('已退房并返回旅馆大厅选关界面',second.label)
 
 
 if __name__ == '__main__':

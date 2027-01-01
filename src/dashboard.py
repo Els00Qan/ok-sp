@@ -150,6 +150,8 @@ def trigger_pages(p,cfg):
                     p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
                 with QSignalBlocker(p.hotel_drops):
                     p.hotel_drops.setCurrentIndex(0)
+                with QSignalBlocker(p.hotel_loops):
+                    p.hotel_loops.setValue(DEFAULTS['hotel_loops'])
             p.sync()
         body=tasks.detail_page(key,action or Button('go','启用任务',Icon.POWER_BUTTON,enable,36),reset)
         formbox=tasks.forms[key]
@@ -165,6 +167,9 @@ def trigger_pages(p,cfg):
                 item.currentIndexChanged.connect(p.sync)
             elif name=='hotel_budget':
                 item=p.hotel_budget
+                item.valueChanged.connect(p.sync)
+            elif name=='hotel_loops':
+                item=p.hotel_loops
                 item.valueChanged.connect(p.sync)
             elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
@@ -213,6 +218,7 @@ def trigger_pages(p,cfg):
         ('fast_travel','地图快速传送（测试）','打开地图并确认安全传送点时自动点击快速传送，战斗或敏感弹窗中不触发。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
+    p.hotel_loops=number(1,99,cfg.get('hotel_loops',1),1,' 次')
     from hotel_chest import DROP_PAIRS
     from hotel_setup import ROMAN,TEAMS,TIERS
     p.hotel_choices={}
@@ -241,11 +247,12 @@ def trigger_pages(p,cfg):
         ('hotel_grapple','过门时使用钩索（测试）','选定路线并确认 F 钩索提示后尝试一次，落地后重新找门。没有提示或使用其他交互键时步行。'),
         ('hotel_mode','运行模式','首房周常打完第 1 间结算。四层速刷在 5/12 精英房胜利后结算。速刷只新开客房，不领体力宝箱，功绩已满或未增长就停。'),
         ('hotel_runs','速刷最多局数','首房周常和四层速刷共用，达到局数就停。每局返回大厅复核周功绩，建议先试 1 局。'),
+    ('hotel_loops','循环运行次数','手动旅馆任务连续成功完成的次数。中间轮退房后停在选关界面并自动开始下一轮，最后一轮按「通关后返回大世界」设置；1 表示不循环（建议先用 2 次验证）。循环中按停止键会取消剩余轮次。'),
         ('hotel_free','每周免费报酬','仅速刷生效。可选领取功绩已达标且尚未领取的档位，领取后核对勾选状态。'),
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
-        ('hotel_return','通关后返回大世界','完整通关时处理完宝箱后退房，未领的宝箱无法补领。速刷时达到周上限或局数上限后从大厅返回大世界。'),
+    ('hotel_return','通关后返回大世界','完整通关时处理完宝箱后退房，未领的宝箱无法补领。多轮循环的中间轮会停在选关界面，最后一轮和单轮按此设置返回大世界或留在大厅。速刷时达到周上限或局数上限后从大厅返回大世界。'),
         ('hotel_claim','领取住宿激励','开启后寻找途中和通关宝箱，消耗精力领奖。关闭时跳过宝箱。'),
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
         ('hotel_budget','旅馆单局体力上限','途中和通关共用，独立于历练。每份 60 点，余额不足不补充。'),

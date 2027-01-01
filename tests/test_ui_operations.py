@@ -257,7 +257,7 @@ class Operations(TestCase):
         self.assertIsNone(tr.sample)
         self.assertNotIn('private',json.dumps(ui_operations()))
 
-    def test_hotel_cards_pause_save_renew_enter_and_start_have_ids(self):
+    def test_hotel_cards_pause_unstuck_enter_and_start_have_ids(self):
         tr=HotelTrace()
         hotel=NS(route=NS(pending=''),sprint=NS(pending=None,halted=False,phase='room'),
                  recovery=NS(last=None,phase=''),entry=NS(target=True,word=''))
@@ -275,14 +275,21 @@ class Operations(TestCase):
         tr.observe(hotel,Seen('battle'),True,3.,{},battle=True)
         action('cards','hotel_card','card_pick',4.)
         action('cards','F','card_f',5.)
-        for i,(key,move) in enumerate((('pause','menu'),('save','click'),('renew','click'))):
-            hotel.recovery.last=(key,None)
-            action('doors',move,'',6.+i)
-            hotel.recovery.phase=key
-        tr.observe(hotel,Seen('已返回原房间，重新找门'),True,9.,{})
+        # Recovery now exposes only the game's native 脱离卡死 reset. The
+        # removed save/renew steps must not appear in the operation trace.
+        hotel.recovery.last=('pause',None)
+        action('doors','menu','',6.)
+        hotel.recovery.phase='pause'
+        hotel.recovery.last=('unstuck',None)
+        action('doors','click','',7.)
+        hotel.recovery.phase=''
+        hotel.recovery.last=None
+        tr.observe(hotel,Seen('脱离卡死后已核对原房间，重新找门'),True,9.,{})
         rows=[r for r in ui_operations() if r['phase']=='feedback']
         self.assertEqual([r['step'] for r in rows],['select_tier','stay','battle_start','card_pick',
-                         'card_confirm','recover_pause','recover_save','recover_renew'])
+            'card_confirm','recover_pause','recover_unstuck'])
+        self.assertNotIn('recover_save',[r['step'] for r in rows])
+        self.assertNotIn('recover_renew',[r['step'] for r in rows])
         self.assertEqual(rows[-1]['reason'],'room_verified')
         self.assertEqual(rows[2]['reason'],'battle_confirmed')
 

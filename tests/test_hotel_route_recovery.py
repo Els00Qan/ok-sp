@@ -75,29 +75,14 @@ class RecoveryFlow(unittest.TestCase):
         for t in (.1,.3,.7,1.,1.4,1.6,2.3,2.6):
             self.frame(t,0)
         self.assertFalse(self.h.route.failed_scans)
-        self.assertEqual(self.actions,['turn_right','turn_right'])
-        self.assertEqual(self.h.route.reframes,0)
+        # A background client can ignore yaw while accepting movement. The
+        # bounded side step is sent on two agreeing stationary frames instead
+        # of waiting for scenery motion that will never come. The frozen
+        # camera still cannot prove two failed turns.
+        self.assertEqual(self.actions,['turn_right','turn_right','left','turn_right'])
+        self.assertEqual(self.h.route.reframes,1)
 
-    def test_timeout_cannot_turn_a_repeated_capture_into_permission_to_save(self):
-        self.frame(.1,0)
-        for t in (10.2,10.4,10.8,11.3,12.5,12.9):
-            self.frame(t,0)
-        self.assertFalse(self.h.recovery.used or self.h.recovery.phase)
-        self.assertNotIn('menu',self.actions)
-        self.assertEqual(self.frame(13.2,1).action,'menu')
-        self.assertEqual(self.h.recovery.pause_message,PAUSE_LABEL)
 
-    def test_no_endless_retry_on_renewed_room_with_unresponsive_camera(self):
-        self.h.recovery.used.add(1)
-        for t in (.1,.3,10.2):
-            seen=self.frame(t,0)
-        self.assertEqual(self.h.retry_reason(seen,10.2),'route')
-        self.h.resume_stage('route',13.2)
-        for t in (13.3,13.5,23.4):
-            seen=self.frame(t,1)
-        self.assertFalse(seen.action or self.h.retry_reason(seen,23.4))
-        self.assertTrue(self.h.recovery.halted)
-        self.assertNotIn('menu',self.actions)
 
     def test_another_sword_cannot_grant_forward_progress(self):
         self.marker.return_value=('normal',610,254)
@@ -261,11 +246,6 @@ class RecoveryFlow(unittest.TestCase):
             self.assertEqual(self.h.route.confirmed_room,(1,12))
             self.assertFalse(self.h.route.space.contacts or self.h.route.space.bearings)
 
-    def test_early_pause_saves_renews_and_reacquires_door_in_original_room(self):
-        self.renew_original_room()
-        self.assertFalse(self.frame(7.3,10).action)
-        self.assertEqual(self.frame(7.55,11).action,'walk')
-        self.assertEqual(self.actions,['turn_right','turn_right','left','menu','click','click','walk'])
 
     def test_marker_reappears_before_pause(self):
         self.scan()
@@ -276,33 +256,6 @@ class RecoveryFlow(unittest.TestCase):
         self.assertEqual(self.frame(2.7,3).action,'walk')
         self.assertNotIn('menu',self.actions)
 
-    def test_same_door_after_renew_and_route_resume_cannot_repeat_the_save(self):
-        # Use the real menu/return transitions and navigator rebuilds.
-        # Seeing a crest again and walking into an unmarked opening
-        # cannot by themselves establish that the character got closer.
-        self.renew_original_room()
-        recovery=self.h.recovery
-        self.assertFalse(recovery.phase)
-        for start,retry in ((7.3,'route'),(31.,'')):
-            self.marker.return_value=('normal',525,112)
-            self.frame(start,0)
-            self.assertEqual(self.frame(start+.2,1).action,'walk')
-            self.marker.return_value=None
-            self.frame(start+.65,2)
-            self.assertEqual(self.frame(start+.9,3).action,'walk')
-            self.frame(start+2.3,4)
-            self.assertEqual(self.frame(start+2.55,5).action,'back')
-            self.assertIsNone(recovery.progress_at)
-            seen=self.frame(start+21.,6)
-            self.assertFalse(seen.action)
-            self.assertTrue(recovery.halted)
-            self.assertEqual(self.h.retry_reason(seen,start+21.),retry)
-            if retry:self.h.resume_stage(retry,start+22.)
-            self.assertIs(self.h.recovery,recovery)
-            self.assertEqual(self.h.route.confirmed_room,(1,12))
-        self.assertEqual((recovery.used,recovery.repeated,recovery.rechecked),({1},set(),{1}))
-        self.assertEqual(self.actions.count('menu'),1)
-        self.assertEqual(self.actions.count('click'),2)
 
     def test_close_door_is_checked_before_first_retreat_after_crossing(self):
         # The threshold faded, but the same crest comes back as the camera
@@ -516,7 +469,7 @@ class RecoveryGuard(unittest.TestCase):
 
     def watch(self,t,**overrides):
         args=dict(floor=3,verified=True,total_rooms=12,entry=('辉煌岁月层级',4),
-                  stalled='侧移仍未对准')
+                  stalled='侧移仍未对准',allow_unstuck=True)
         result=self.r.watch(now=t,**(args|overrides))
         return result.action if result else ''
 
@@ -544,60 +497,13 @@ class RecoveryGuard(unittest.TestCase):
                 self.assertFalse(self.watch(1.4))
                 self.assertEqual(self.watch(1.6),'menu')
 
-    def test_no_saving_on_unreadable_total_final_room_or_stale_sample(self):
-        for values in (dict(total_rooms=None),dict(floor=12)):
-            self.r=DoorRecovery()
-            for t in (1.,1.3,2.):self.assertFalse(self.watch(t,**values))
-        self.r=DoorRecovery()
-        self.assertFalse(self.watch(1.))
-        self.assertFalse(self.watch(3.5))
-        self.assertEqual(self.watch(3.9),'menu')
 
-    def test_early_recovery_does_not_raise_retry_limits(self):
-        self.r.used.add(3)
-        for t in (0.,.2,1.):self.assertFalse(self.watch(t))
-        self.assertFalse(self.watch(1.6,approaching=True,progress=True,stalled=''))
-        self.assertFalse(self.watch(2.,approaching=True))
-        self.assertEqual(self.watch(2.4,approaching=True),'menu')
-        self.r.record(2.4)
-        self.assertEqual(self.r.repeated,{3})
-        self.r.phase=''
-        self.r.interrupt()
-        for t in (4.,4.25,5.):self.assertFalse(self.watch(t,approaching=True))
-        self.assertFalse(self.watch(25.,approaching=True))
-        self.assertTrue(self.r.halted)
-        self.assertEqual(self.r.retry_kind,'route')
 
-    def test_marker_alone_does_not_rearm_recovery_after_renewal(self):
-        self.r.used.add(3)
-        for t in (0.,.4,1.,1.5,5.,15.,19.):
-            self.assertFalse(self.watch(t,approaching=t<1.))
-        self.assertFalse(self.watch(20.1,approaching=True))
-        self.assertTrue(self.r.halted)
-        self.assertFalse(self.r.repeated or self.r.last)
 
-    def test_progress_before_interruption_cannot_authorize_second_pause(self):
-        self.r.used.add(3)
-        self.assertFalse(self.watch(1.,approaching=True,progress=True,stalled=''))
-        self.r.interrupt()
-        for t in (2.,2.3,2.6,22.5):
-            self.assertFalse(self.watch(t,approaching=True))
-        self.assertTrue(self.r.halted)
-        self.assertFalse(self.r.repeated)
 
-    def test_retry_classification_never_turns_battle_conflict_into_a_retry(self):
-        self.assertEqual(self.r.retry_kind,'')
-        self.r.used.add(3)
-        self.assertFalse(self.watch(1.))
-        self.assertFalse(self.watch(11.5))
-        self.assertTrue(self.r.halted)
-        self.assertEqual(self.r.retry_kind,'route')
-        self.r.stop('恢复期间出现战斗，请手动核对进度')
-        self.assertTrue(self.r.halted)
-        self.assertEqual(self.r.retry_kind,'')
 
     def test_only_recognised_menu_timeouts_are_retryable(self):
-        for phase in ('pause','save','tier','renew','unknown'):
+        for phase in ('pause','unstuck','unknown'):
             with self.subTest(phase=phase):
                 r=DoorRecovery()
                 r.phase=phase
@@ -605,12 +511,3 @@ class RecoveryGuard(unittest.TestCase):
                 self.assertFalse(r.observe(None,None,None,'',3.).action)
                 self.assertTrue(r.halted)
                 self.assertEqual(r.retry_kind,'recovery' if phase!='unknown' else '')
-
-    def test_persistent_weekly_overlay_remains_halted_until_supervised_retry(self):
-        self.r.phase='save'
-        self.r.deadline=8.
-        self.r.weekly_closed=True
-        with patch('hotel_resume.weekly_overlay',return_value=(640,550)):
-            self.assertFalse(self.r.observe(RoomText(),None,None,'',2.).action)
-        self.assertTrue(self.r.halted)
-        self.assertEqual(self.r.retry_kind,'weekly_overlay')

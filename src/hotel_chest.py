@@ -3,6 +3,7 @@ import re
 from itertools import combinations
 from vision import Seen
 from hotel_stats import parse_energy,valid_energy
+from hotel_resume import room_fraction
 
 BOOKS=('莫戈街惨案','荒岛生存记','奉承与真心','灰姑娘','红舞鞋','银中剑','最后一叶')
 DROP_PAIRS={BOOKS[i]+' + '+BOOKS[j]:(i,j) for i,j in combinations(range(7),2)}
@@ -274,7 +275,7 @@ class Chest:
         if new_search and not optional_reward(v,img) and not chest_prompt(v,img):return None
         if cfg.get('hotel_drops') and cfg['hotel_drops']!=self.pair:
             return self.stop('本局未核实指定掉落，请沿用游戏所选或从层级页启动')
-        progress=''.join(t for t,_,_ in v.words(img,19,95,106,128,.75,2.5))
+        progress=room_fraction(v,img)
         m=re.fullmatch(r'([1-9]|1[0-2])/(8|12)',progress)
         if not m or int(m[1])>int(m[2]):
             self.last=None

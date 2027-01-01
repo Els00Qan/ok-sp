@@ -508,24 +508,6 @@ class SprintReplay(unittest.TestCase):
         self.assertTrue(self.s.still_valid(self,self.img,fresh,self.t+.01))
         self.assertEqual(self.s.registration,original)
 
-    def test_own_save_and_renew_may_pass_through_the_verified_hall(self):
-        self.owned_room()
-        r=self.h.recovery
-        r.floor,r.total_rooms,r.context=1,12,CONTEXT
-        r.used.add(1)
-        r.last=('save',(130,597))
-        r.record(self.t)
-        self.h.interrupt()
-        self.assertFalse(self.frame(hall('100/3000'),1.4).action)
-        seen=self.frame()
-        self.assertEqual((seen.action,r.last[0]),('click','tier'))
-        self.h.record(seen,self.t+.01)
-        level=TITLE+[(TIER,216,44),(TIER,1023,75),('难度IV',990,100),('续订客房',1122,654)]
-        self.assertFalse(self.frame(level,1.4).action)
-        seen=self.frame()
-        self.assertEqual((seen.action,r.last[0]),('click','renew'))
-        self.assertTrue(self.s.owned)
-        self.assertFalse(self.s.halted)
 
     def test_week_reset_and_interrupted_pause(self):
         self.begin()

@@ -3310,7 +3310,13 @@
     "修复红藤秘弈 8 张手牌相邻抬起时点牌卡死的问题：修复 8 张手牌中 8 被右侧抬起邻牌遮挡左半边误判为 3（以及同类邻牌遮挡组合）导致选牌核对反复超时、提示「选中后未核对到原手牌或预期选择」而中止的问题。": "Fixed card-selection stalls with 8-card hands in Scarlet Gambit: corrected 8 being misread as 3 when a raised card on its right covers its left half (and similar overlapping-neighbor cases), which caused repeated selection-check timeouts and an abort with \"selection did not match the original hand or expected choice\".",
     "优化排轴页面与全局弹窗视觉细节：": "Improved rotation-page and global dialog visuals:",
     "排轴「出招表」移除右上角示例下拉框与底部单行预览，改为独立的「查看示例」弹窗，完整展示全部示例脚本并支持一键复制。": "Removed the example dropdown and inline preview from Combo Scripts and added a separate View examples dialog with all example scripts and one-click copy.",
-    "修复 Windows 下更新设置等原生下拉框、右键菜单、输入补全列表及悬浮提示（Tooltip）圆角外圈出现黑边、黑角与粗黑影的问题。": "Fixed black edges, corners and heavy shadows around rounded native combo-box popups, context menus, completer lists and tooltips in Windows update settings and similar controls."
+    "修复 Windows 下更新设置等原生下拉框、右键菜单、输入补全列表及悬浮提示（Tooltip）圆角外圈出现黑边、黑角与粗黑影的问题。": "Fixed black edges, corners and heavy shadows around rounded native combo-box popups, context menus, completer lists and tooltips in Windows update settings and similar controls.",
+    "循环中间轮退房后停在选关界面自动续轮，最后一轮返回大世界。": "Intermediate looped runs stop at the level-select lobby and restart automatically; the final run returns to the overworld.",
+    "循环中间轮退房后停在选关界面自动续轮。": "Intermediate looped runs stop at the level-select lobby and restart automatically.",
+    "循环运行次数": "Loop runs",
+    "更新成功  v1.0.0 → v1.0.1": "Update complete  v1.0.0 → v1.0.1",
+    "手动旅馆任务连续成功完成的次数。中间轮退房后停在选关界面并自动开始下一轮，最后一轮按「通关后返回大世界」设置；1 表示不循环（建议先用 2 次验证）。循环中按停止键会取消剩余轮次。": "Number of consecutive successful manual hotel runs. Intermediate runs stop at the level-select lobby and start the next run automatically; the final run follows \"Return after clearing\". 1 disables looping (try 2 runs first). Stopping cancels remaining runs.",
+    "完整通关时处理完宝箱后退房，未领的宝箱无法补领。多轮循环的中间轮会停在选关界面，最后一轮和单轮按此设置返回大世界或留在大厅。速刷时达到周上限或局数上限后从大厅返回大世界。": "Leaves after chests on a full clear; missed chests cannot be claimed later. With multiple looped runs, intermediate runs stay at the level-select lobby; the final run and single runs follow this setting to return to the overworld or stay in the lobby. Sprint runs return from the lobby once the weekly cap or run limit is reached."
   },
   "patterns": [
     [

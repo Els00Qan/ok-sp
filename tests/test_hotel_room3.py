@@ -79,8 +79,15 @@ class RoomSearch(Replay):
     def test_exposure_change_alone_is_not_a_fresh_room(self):
         for i in range(12):
             self.step(.1+i*.31,cv2.add(hall(0),8*(i%2)))
-        self.assertEqual(self.sent,[('turn_right','search')]*2)
-        self.assertFalse(self.r.reframes or self.r.recovery_reason)
+        # A frozen background camera cannot provide the usual scenery-delta
+        # probe, so the bounded recentring side step is still sent. Exposure
+        # flicker must not be counted as a room change or a successful scan.
+        self.assertEqual(self.sent,[('turn_right','search')]*2+[('left','reframe')])
+        self.assertEqual(self.r.reframes,1)
+        self.assertFalse(self.r.walks or self.r.door_progress)
+        # The bounded reframe was still not a door: it only flags the frozen
+        # camera for the watchdog and never invents a walk or a room change.
+        self.assertIn('转向',self.r.recovery_reason)
 
     def test_responsive_camera_with_flicker_does_not_reframe(self):
         for i in range(7):
@@ -267,6 +274,18 @@ class EventEdge(Replay):
         self.edge(2.2,6,60,ring=False)
         self.edge(2.5,7,60)
         self.assertNotIn(('left','uncover_edge'),self.sent)
+
+    def test_background_frozen_camera_strafes_towards_a_right_event(self):
+        # Room 2 live: yaw posts are ignored; the only visible crest is a
+        # rejected random event on the right. Strafing towards it uncovered
+        # the hidden battle door without walking into the event.
+        self.text.number='2/12'
+        for i,t in enumerate((.1,.3,.7,1.,1.4,1.6,2.0,2.4)):
+            self.step(t,view(0),('event',810,225))
+        self.assertIn(('right','reframe'),self.sent)
+        self.assertNotIn('walk',[move for move,_ in self.sent])
+        self.assertEqual(self.r.reframes,1)
+        self.assertFalse(self.r.walks or self.r.door_progress)
         img=np.zeros((720,1280,3),np.uint8)
         for point in ((85,226),(130,226)):
             cv2.circle(img,point,9,(111,43,89),3)

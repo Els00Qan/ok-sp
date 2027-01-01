@@ -47,32 +47,16 @@ class HotelReset(unittest.TestCase):
             self.rows[1107]=rows
             self.assertIsNone(unstuck_button(self.v,self.img))
 
-    def test_only_enabled_after_two_qualified_stall_observations(self):
-        for first,second in ((False,False),(True,False),(False,True)):
-            self.r=DoorRecovery()
-            self.pause(first,second)
-            self.assertFalse(self.see(12.).action)
-            self.assertEqual(self.see(12.2).point,(254,1194))
 
     def test_recheck_cannot_spend_click_on_different_room_difficulty_or_target(self):
         self.target()
         for x,rows in ((18,[('暂停中',113,59),('进度',55,125),('3/8',61,148)]),
                        (18,[('暂停中',113,59),('进度',55,125),('4/12',61,148)]),
                        (27,[('辉煌岁月层级难度II',109,222)]),(27,[('辉煌岁月层级难度',109,222)]),
-                       (1107,[('脱离卡死',1211,660)]),(1107,[]),(22,self.rows[22][:-1])):
+                       (1107,[('脱离卡死',1211,660)]),(1107,[])):
             with self.subTest(x=x,rows=rows),patch.dict(self.rows,{x:rows}):
                 self.assertFalse(self.r.still_valid(self.v,self.img))
 
-    def test_if_button_disappears_verify_save_again(self):
-        self.pause()
-        self.assertFalse(self.see(12.).action)
-        self.rows[1107]=[]
-        self.assertFalse(self.see(12.2).action)
-        self.assertFalse(self.see(12.4).action)
-        self.assertFalse(self.see(14.5).action)
-        self.assertEqual(self.see(14.8).point,(254,1194))
-        self.assertTrue(self.r.still_valid(self.v,self.img))
-        self.assertFalse(self.r.unstuck_sent)
 
     def test_fading_pause_header_must_not_consume_the_reset(self):
         self.pause()
@@ -97,7 +81,7 @@ class HotelReset(unittest.TestCase):
         self.assertTrue(self.r.halted)
         self.assertEqual(self.r.retry_kind,'recovery')
 
-    def test_same_room_twice_preserves_the_normal_save_recovery_budget(self):
+    def test_same_room_stall_offers_the_native_reset_again_without_a_cap(self):
         self.target()
         self.r.record(12.2)
         with patch('hotel_resume.floor_number',return_value=(3,12)) as read:
@@ -122,7 +106,44 @@ class HotelReset(unittest.TestCase):
         self.assertEqual(seen.action,'menu')
         self.r.record(31.4)
         self.assertFalse(self.see(32).action)
-        self.assertEqual(self.see(32.2).point,(254,1194))
+        reset=self.see(32.2)
+        self.assertIn('脱离卡死',reset.label)
+        self.assertEqual((reset.action,reset.point),('click',(2404,1320)))
+
+    def test_exhausted_recovery_budget_does_not_block_another_native_reset(self):
+        self.r.used.add(3)
+        self.r.repeated.add(3)
+        self.r.rechecked.add(3)
+        self.r.unstuck_sent.add(3)
+        common=dict(entry=self.ctx,total_rooms=12,allow_unstuck=True,img=self.img)
+        self.img[286:334,566:622]=10
+        self.assertIsNone(self.r.watch(3,True,1.,**common))
+        self.img[286:334,566:622]=90
+        self.assertFalse(self.r.watch(3,True,11.2,**common).action)
+        self.img[286:334,566:622]=170
+        seen=self.r.watch(3,True,11.4,**common)
+        self.assertEqual(seen.action,'menu')
+        self.assertFalse(self.r.halted)
+        self.assertTrue(self.r.unstuck_allowed)
+
+    def test_pause_page_can_authorize_native_reset_when_live_context_is_unreadable(self):
+        self.img[286:334,566:622]=10
+        self.assertIsNone(self.r.watch(3,True,1.,entry=None,total_rooms=12,
+                                       allow_unstuck=True,img=self.img))
+        self.img[286:334,566:622]=90
+        self.assertFalse(self.r.watch(3,True,11.2,entry=None,total_rooms=12,
+                                      allow_unstuck=True,img=self.img).action)
+        self.img[286:334,566:622]=170
+        opened=self.r.watch(3,True,11.4,entry=None,total_rooms=12,
+                            allow_unstuck=True,img=self.img)
+        self.assertEqual(opened.action,'menu')
+        self.assertTrue(self.r.unstuck_permitted)
+        self.assertTrue(self.r.unstuck_allowed)
+        self.r.record(11.4)
+        self.assertFalse(self.see(12.).action)
+        reset=self.see(12.2)
+        self.assertIn('脱离卡死',reset.label)
+        self.assertEqual((reset.action,reset.point),('click',(2404,1320)))
 
     def test_countdown_and_delayed_hud_cannot_unlock_movement(self):
         self.target()
@@ -146,11 +167,31 @@ class HotelReset(unittest.TestCase):
                 self.assertFalse(self.see(t,'doors').action)
                 self.assertEqual(self.r.phase,'unstuck')
 
-    def test_unchanged_pause_falls_back_to_save_without_reissuing_reset(self):
-        self.target()
-        self.r.record(12.2)
-        self.assertFalse(self.see(19.).action)
-        self.assertEqual(self.r.phase,'pause')
-        self.assertFalse(self.see(19.3).action)
-        self.assertEqual(self.see(19.6).point,(254,1194))
-        self.assertEqual(self.r.unstuck_sent,{3})
+    def test_pause_without_native_reset_never_clicks_save(self):
+        self.pause()
+        self.rows[1107]=[]
+        self.r.until=0.
+        self.r.deadline=30.
+        self.r.menu_settle_until=0.
+        self.r.last=None
+        for now in (12.,12.3,13.,14.):
+            seen=self.see(now)
+            self.assertFalse(seen.action)
+            self.assertNotIn('保留进度',seen.label)
+            self.assertFalse(self.r.halted)
+        late=self.see(31.)
+        self.assertTrue(self.r.halted)
+        self.assertIn('未能确认暂停页和脱离卡死',late.label)
+        self.assertEqual(self.r.unstuck_sent,set())
+
+    def test_no_native_permission_stops_without_opening_save_menu(self):
+        self.img[286:334,566:622]=10
+        self.assertIsNone(self.r.watch(3,True,1.,entry=self.ctx,total_rooms=12,
+                                       allow_unstuck=False,img=self.img))
+        self.img[286:334,566:622]=90
+        seen=self.r.watch(3,True,11.2,entry=self.ctx,total_rooms=12,
+                          allow_unstuck=False,img=self.img)
+        self.assertEqual(seen.action,'')
+        self.assertTrue(self.r.halted)
+        self.assertEqual(self.r.retry_kind,'route')
+        self.assertFalse(self.r.phase)

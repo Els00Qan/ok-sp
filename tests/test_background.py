@@ -6,6 +6,18 @@ from actions import background_input, DEFAULTS, perform, BasicAttack, InputAttem
 from vision import Seen
 
 class Background(unittest.TestCase):
+    def test_foreground_hotel_run_holds_shift_with_walk_and_releases_it(self):
+        cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,hotel_run=True)
+        with (patch('actions.w') as win,patch('actions.down',return_value=False),
+              patch('actions.is_game',return_value=True),patch('actions.send') as send,
+              patch('actions.time.sleep')):
+            win.GetForegroundWindow.return_value=10
+            win.GetClientRect.return_value=(0,0,1280,720)
+            seen=Seen('希尔伯特旅馆 · 走向普通战斗门','walk',(1100,800))
+            self.assertTrue(perform(10,'walk',seen,cfg,lambda:True,(720,1280)))
+            self.assertEqual([c.args[0] for c in send.call_args_list],
+                             ['dodge','walk','walk','dodge'])
+
     def test_foreground_shop_crossing_releases_w_on_focus_loss(self):
         from actions import duration
         cfg=dict(DEFAULTS,hotel=True,hotel_start=True,hotel_route=True,hotel_cross=True)

@@ -157,6 +157,9 @@ class Panel(Shell):
         self.vine_active=False
         self.running=False
         self.hotel_active=False
+        self.hotel_loop_total=0
+        self.hotel_loop_done=0
+        self.hotel_loop_pending=False
         self._timing_key=''
         self._timing_start=0.
         self.buttons={}
@@ -306,6 +309,9 @@ class Panel(Shell):
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.keys)
         self.timer.start(28)
+        self.hotel_loop_timer=QTimer(self)
+        self.hotel_loop_timer.setSingleShot(True)
+        self.hotel_loop_timer.timeout.connect(self._continue_hotel_loop)
         self.window_monitor=QTimer(self)
         self.window_monitor.timeout.connect(self.refresh_window)
         self.window_monitor.start(1000)
@@ -412,7 +418,13 @@ class Panel(Shell):
                 else:
                     hint+=(i18n.t('住宿激励最多消耗 {budget} 点。',budget=self.hotel_budget.value())
                            if self.buttons['hotel_claim'].isChecked() else i18n.t('不领取体力宝箱。'))
-                    hint+=i18n.t('通关后自动退房并返回大世界。' if self.buttons['hotel_return'].isChecked() else '通关后手动退房。')
+                    loops=self._read_hotel_loops() if hasattr(self,'hotel_loops') else 1
+                    if loops>1:
+                        hint+=i18n.t('循环中间轮退房后停在选关界面自动续轮，最后一轮返回大世界。'
+                                     if self.buttons['hotel_return'].isChecked()
+                                     else '循环中间轮退房后停在选关界面自动续轮。')
+                    else:
+                        hint+=i18n.t('通关后自动退房并返回大世界。' if self.buttons['hotel_return'].isChecked() else '通关后手动退房。')
             text = i18n.t('希尔伯特旅馆 · ') + hint
             self.goal.setText(text)
             self.task_state.setText(text)
@@ -676,6 +688,10 @@ class Panel(Shell):
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
         cfg['hotel_budget']=self.hotel_budget.value()
+        cfg['hotel_loops']=self.hotel_loops.value()
+        # Internal per-run hand-off: intermediate looped runs stop in the
+        # hotel selection lobby; only the final run returns to the world.
+        cfg['hotel_loop_continue']=self._hotel_continue_after()
         cfg['hotel_drops']=self.hotel_drops.currentData() or ''
         for name,select in self.hotel_choices.items():
             cfg[name]=select.currentData()
@@ -707,6 +723,7 @@ class Panel(Shell):
         self.hotel_drops.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.buttons['hotel_double'].setEnabled(claim_enabled and cfg['hotel_claim'] and cfg['hotel_budget']>=120)
         self.hotel_delay.setEnabled(editable and cfg['hotel_start'] and cfg['hotel_route'])
+        self.hotel_loops.setEnabled(editable)
         if cfg['auto_combat']:
             self.buttons['quest_fight'].setEnabled(False)
             cfg['quest_fight']=False
@@ -789,6 +806,7 @@ class Panel(Shell):
         cfg.pop('hotel',None)
         cfg.pop('managed_task',None)
         cfg.pop('queue_resume_stay',None)
+        cfg.pop('hotel_loop_continue',None)
         cfg.pop('team_rotation',None)
         # Verbose logging is session-only by design: never persist it.
         cfg.pop('detail',None)
@@ -817,7 +835,54 @@ class Panel(Shell):
     def record_hotel_receipt(self,record):
         self.suite.plans.record(sprint=record)
 
-    def toggle_hotel(self):
+    def _read_hotel_loops(self):
+        try:return max(1,int(self.hotel_loops.value()))
+        except Exception:return 1
+
+    def _hotel_continue_after(self):
+        """Whether the current run should stop in the selection lobby."""
+        return bool(self.hotel_loop_total>1
+                    and self.hotel_loop_done+1<self.hotel_loop_total)
+
+    def _begin_hotel_loop(self):
+        self.hotel_loop_timer.stop()
+        self.hotel_loop_total=self._read_hotel_loops()
+        self.hotel_loop_done=0
+        self.hotel_loop_pending=False
+
+    def _cancel_hotel_loop(self):
+        self.hotel_loop_timer.stop()
+        self.hotel_loop_total=self.hotel_loop_done=0
+        self.hotel_loop_pending=False
+        if hasattr(self,'hotel_go'):self.hotel_go.set_task_action('运行任务',False)
+
+    def _continue_hotel_loop(self):
+        if not self.hotel_loop_pending or self.hotel_active:return
+        if self.hotel_loop_done>=self.hotel_loop_total:
+            self._cancel_hotel_loop()
+            return
+        if (self.suite.patrol.active or self.suite.running or self.entering
+                or self.brewing or self.worker.live or self.worker.preparing):
+            self._cancel_hotel_loop()
+            text='希尔伯特旅馆 · 循环已停止：当前有其他任务或状态变化'
+            self.set_hotel_status(text)
+            self.set_status(text)
+            self.note(text)
+            self.refresh_power()
+            return
+        self.hotel_loop_pending=False
+        self.toggle_hotel(automatic=True)
+
+    def toggle_hotel(self,*,automatic=False):
+        if self.hotel_loop_pending and not automatic:
+            self._cancel_hotel_loop()
+            text='希尔伯特旅馆循环已停止'
+            self.set_hotel_status(text)
+            self.set_status(text)
+            self.note(text)
+            self.refresh_power()
+            self.sync_task_awake()
+            return
         if not self.hotel_active and self.suite.unresolved('hotel'):return
         if self.child_mode:
             started=self.child_control.start('hotel')
@@ -826,6 +891,7 @@ class Panel(Shell):
         if self.suite.patrol.active or (self.suite.running and not self.suite.launching and not self.hotel_active):return
         if self.entering or self.brewing:return
         if self.hotel_active:
+            if not automatic:self._cancel_hotel_loop()
             if self.suite.running and self.suite.j.active:self.suite.interrupt()
             self.hotel_active=self.running=False
             with QSignalBlocker(self.combat_mode):
@@ -838,6 +904,9 @@ class Panel(Shell):
             self.hotel_locked=[]
             text='希尔伯特旅馆已停止 · 点击运行任务可再次接手'
         else:
+            continuing=(self.hotel_loop_total>1 and 0<self.hotel_loop_done<self.hotel_loop_total)
+            if not (automatic or continuing):
+                self._begin_hotel_loop()
             self.worker.cancel_setup()
             if game_start.defer(self,self.toggle_hotel):
                 self.sync_task_awake()
@@ -866,6 +935,15 @@ class Panel(Shell):
 
     def toggle(self):
         if game_start.cancel(self):return
+        if getattr(self,'hotel_loop_pending',False):
+            self._cancel_hotel_loop()
+            text='希尔伯特旅馆循环已停止'
+            self.set_hotel_status(text)
+            self.set_status(text)
+            self.note(text)
+            self.refresh_power()
+            self.sync_task_awake()
+            return
         if self.child_mode:
             started=self.child_control.start('trigger')
             self.sync_task_awake()
@@ -1179,7 +1257,7 @@ class Panel(Shell):
 
     def shared_controls(self):
         items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_first_clear,self.cafe_quick_finish,self.cafe_quick_orders,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
-        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values(),
+        return [*items,self.hotel_budget,self.hotel_loops,self.hotel_drops,*self.hotel_choices.values(),
                 self.launch_on_open,self.auto_start_game,self.auto_resize_game,self.running_game_only]
 
     def toggle_coffee(self,*,vine=None):
@@ -1292,17 +1370,42 @@ class Panel(Shell):
     def halt(self,msg):
         was_running=self.running
         hotel=self.hotel_active
+        message=msg
         if hotel:
+            success=('已退房并返回大世界' in (msg or '')
+                     or '已退房并返回旅馆大厅选关界面' in (msg or ''))
+            if success:
+                self.hotel_loop_done+=1
+            else:
+                self.hotel_loop_done=0
+            follow=(success and self.hotel_loop_total>1
+                    and self.hotel_loop_done<self.hotel_loop_total)
+            final=(success and self.hotel_loop_total>1
+                   and self.hotel_loop_done>=self.hotel_loop_total)
             self.suite.finish('hotel',msg)
-            self.toggle_hotel()
-            self.set_hotel_status(msg)
+            self.toggle_hotel(automatic=True)
+            if follow:
+                self.hotel_loop_pending=True
+                self.hotel_go.set_task_action('停止任务    {hotkey}',True)
+                self.hotel_loop_timer.start(1500)
+                message=(f'希尔伯特旅馆 · 已完成第 {self.hotel_loop_done}/'
+                         f'{self.hotel_loop_total} 次 · 已到选关界面 · '
+                         f'1.5 秒后开始下一轮')
+            else:
+                self.hotel_loop_pending=False
+                self.hotel_loop_timer.stop()
+                if final:
+                    message=(f'希尔伯特旅馆 · 循环完成 {self.hotel_loop_done}/'
+                             f'{self.hotel_loop_total} 次，已退房返回大世界')
+                self.hotel_loop_total=self.hotel_loop_done=0
+            self.set_hotel_status(message)
         elif self.running:self.toggle()
-        self.set_status(msg)
+        self.set_status(message)
         self.refresh_power()
-        self.note(msg)
-        if resilience.is_retry_exhausted_message(msg):
-            self.notify_paused(msg)
-        if was_running:self.task_stopped(False,'希尔伯特旅馆' if hotel else '自动任务',msg)
+        self.note(message)
+        if resilience.is_retry_exhausted_message(message):
+            self.notify_paused(message)
+        if was_running:self.task_stopped(False,'希尔伯特旅馆' if hotel else '自动任务',message)
         self.sync_task_awake()
 
     def bring_forward(self):

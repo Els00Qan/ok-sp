@@ -127,11 +127,11 @@ class BackgroundPauses(TestCase):
         return w,h,halted,len(ticks)
 
     def test_battle_at_room_timeout_requires_owned_stay_without_conflicts(self):
-        for case in ('owned','unowned','renew','checkout','bill','week','limit'):
+        for case in ('owned','unowned','recovery','checkout','bill','week','limit'):
             with self.subTest(case=case):
                 def setup(h):
                     if case=='unowned':h.sprint.owned=False
-                    if case=='renew':h.recovery.phase='renew'
+                    if case=='recovery':h.recovery.phase='pause'
                     if case=='checkout':h.checkout.phase='return'
                     if case=='bill':h.bill=(object(),60)
                     if case=='week':h.sprint.week=None
@@ -255,8 +255,8 @@ class BackgroundPauses(TestCase):
         self.assertEqual(h.recovery.used,{3})
         self.assertTrue(h.route.background)
 
-    def test_phase_timeout_keeps_saved_room_and_original_context(self):
-        for phase in ('pause','save','tier','renew'):
+    def test_phase_timeout_keeps_room_context(self):
+        for phase in ('pause','unstuck'):
             r=self.hotel.recovery
             r.phase=phase
             r.floor=3
@@ -266,10 +266,6 @@ class BackgroundPauses(TestCase):
             self.assertEqual((r.phase,r.context,r.floor),(phase,('辉煌岁月层级',4),3))
             self.assertFalse(r.halted)
             self.assertGreater(r.deadline,113)
-        r.stop('每周报酬遮挡',retry_kind='weekly_overlay')
-        r.weekly_closed=True
-        self.check('weekly_overlay')
-        self.assertFalse(r.weekly_closed)
 
     def test_score_timeout_never_books_another_room_or_reissues_a_gift(self):
         h=self.hotel

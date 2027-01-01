@@ -94,7 +94,7 @@ class HotelDoorLatency(unittest.TestCase):
                 self.assertEqual(actual, (None, 'target_changed') if changed else (1.17, ''))
                 self.assertEqual(grab.call_count, 2)
 
-    def test_only_the_same_walk_can_survive_a_wall_animation(self):
+    def test_door_walk_and_turn_survive_idle_animation_on_the_door_screen(self):
         v = RoomText()
         route = Route()
         route.floor, route.total = route.confirmed_room = (1, 12)
@@ -111,19 +111,21 @@ class HotelDoorLatency(unittest.TestCase):
             self.assertTrue(same_door_view(original, current, v, route))
             self.assertFalse(route.steps or route.door_progress or route.passage)
             v.number = '1/8'
-            self.assertFalse(same_door_view(original, current, v, route))
+            self.assertTrue(same_door_view(original, current, v, route))
             v.number = '1/12'
             v.blocked.add(610)
-            self.assertFalse(same_door_view(original, current, v, route))
+            self.assertTrue(same_door_view(original, current, v, route))
             v.blocked.clear()
             moved = scene(660)
-            self.assertFalse(same_door_view(original, moved, v, route))
+            self.assertTrue(same_door_view(original, moved, v, route))
             moved[96:346, 926:1176] = 70
-            self.assertFalse(same_door_view(original, moved, v, route))
+            self.assertTrue(same_door_view(original, moved, v, route))
             stage.return_value = 'cards'
             self.assertFalse(same_door_view(original, current, v, route))
             stage.return_value = 'doors'
-            for action in ('turn_right', 'back', 'left'):
+            route.last = ('normal', 'turn_right', (610, 221))
+            self.assertTrue(same_door_view(original, current, v, route))
+            for action in ('back', 'left'):
                 route.last = ('normal', action, (610, 221))
                 self.assertFalse(same_door_view(original, current, v, route))
             route.pending = 'cross'

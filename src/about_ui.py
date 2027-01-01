@@ -205,7 +205,14 @@ def build_about(p,edition,version=None,releases=None):
             heading(f'更新成功  {previous} → {version}')
             changes=box()
             notes=pyappify.get_update_notes() or entries.get(version,[])
-            changes.addWidget(label('\n'.join(i18n.t(s) for s in notes) or i18n.t('已切换到当前版本。'),13,wrap=True,tr=False))
+            update_notes=label('\n'.join(i18n.t(s) for s in notes) or i18n.t('已切换到当前版本。'),13,wrap=True,tr=False)
+            changes.addWidget(update_notes)
+            def refresh_update_notes():
+                update_notes.setText('\n'.join(i18n.t(s) for s in notes) or i18n.t('已切换到当前版本。'))
+            # Keep the translated release notes live across a language switch.
+            # A bare local function would be collected by the weak callback.
+            p._about_update_notes_cb=refresh_update_notes
+            i18n.on_change(refresh_update_notes)
     else:
         heading('本地版本')
         info=box()

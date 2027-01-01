@@ -21,7 +21,7 @@ DEFAULTS=dict(background=True, talk=True, skip=False, combat_replay=False, auto_
               vine_speed_2x=False, vine_all_roles=False,
               hotel=False, hotel_start=False, hotel_route=False, hotel_grapple=False, hotel_return=True, hotel_click_ms=100,
               hotel_level='', hotel_difficulty=0, hotel_team=0,
-              hotel_mode='full', hotel_runs=90, hotel_free='manual',
+              hotel_mode='full', hotel_runs=90, hotel_loops=1, hotel_free='manual',
               hotel_claim=False, hotel_budget=60, hotel_double=False, hotel_drops='',
               cursor_sync=True)
 
@@ -144,9 +144,9 @@ class Input(c.Structure):
 
 WHEEL={'scroll_down':-120,'scroll_up':120}
 SETTINGS_KEYS=('settings_prev','settings_next')
-SCANS={'settings_prev':0x10,'settings_next':0x12,'hotel_card':3,'menu':1,'todo':60,'F':33,'grapple':20,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
+SCANS={'settings_prev':0x10,'settings_next':0x12,'hotel_card':3,'assist':3,'menu':1,'todo':60,'F':33,'grapple':20,'Space':57,'dodge':42,'walk':17,'near':17,'left':30,'right':32,'back':31}
 VIRTUAL={'settings_prev':ord('Q'),'settings_next':ord('E'),'hotel_card':ord('2'),'menu':wc.VK_ESCAPE,'todo':wc.VK_F2,'F':ord('F'),'grapple':ord('T'),'Space':wc.VK_SPACE,'dodge':wc.VK_SHIFT,
-         'walk':87,'near':87,'left':65,'right':68,'back':83}
+         'assist':ord('2'),'walk':87,'near':87,'left':65,'right':68,'back':83}
 DURATION={'walk':.46,'near':.16,'left':.20,'right':.20,'back':.20}
 # Only the verified team driver and the single-fight diagnostic can issue these.
 for _key,_scan in zip('123456EQ',(2,3,4,5,6,7,0x12,0x10)):
@@ -366,7 +366,7 @@ def rotation_allowed(move,cfg):
 
 
 def _combat_pulse(move,cfg):
-    return (move.startswith('trial_') or move in ('attack','guard','dodge')
+    return (move.startswith('trial_') or move in ('attack','guard','dodge','assist')
             or move in ('F','left','right') and cfg.get('verified_battle'))
 
 
@@ -396,11 +396,41 @@ def stay_delay(cfg):
 def duration(move,cfg,default):
     if move=='attack' and cfg.get('rotation_tap') and cfg.get('verified_battle'):return .035
     # A normal approach pulse stops short of the transition plane.
-    if move=='walk' and cfg.get('hotel') and cfg.get('hotel_route') and cfg.get('hotel_cross'):return 1.08
+    if move=='walk' and cfg.get('hotel') and cfg.get('hotel_route') and cfg.get('hotel_cross'):
+        return 1.50 if cfg.get('hotel_run') else 1.08
     if move=='click' and cfg.get('stay_click'):return STAY_PRESS
     if move=='hotel_card':return .12
     if move=='click' and cfg.get('coffee_click'):return COFFEE_PRESS
     return cfg['hold']/1000 if move=='hold' else DURATION.get(move,default)
+
+
+def hotel_door_walk_delay(delay,hotel,move,label,point,cfg):
+    """Tune one foreground walk pulse towards a labelled hotel door.
+
+    Once the battle crest is found and aligned, a run pulse covers the lane
+    (and the threshold) instead of tapping W and re-identifying every step.
+    """
+    if not (hotel and move=='walk' and point and not cfg.get('hotel_cross')
+            and label.startswith('希尔伯特旅馆 · 走向') and label.endswith('门')):
+        return delay
+    if point[1]>=410:delay=.92
+    elif point[1]>=300:delay=.68
+    elif point[1]<180 and 880<=point[0]<=1220:delay=1.20
+    elif point[1]<180 and 800<=point[0]<890:delay=.76
+    elif point[1]<210 and 320<=point[0]<800:
+        # A head-on battle door is already close and aligned.
+        # Walk through in one useful pulse instead of tapping W
+        # for .46 s and re-reading the crest between every tap.
+        delay=1.08
+    if cfg.get('hotel_run'):
+        # Aligned to a recognized battle door: one sprint pulse
+        # covers the remaining lane (or carries through the
+        # threshold) so the next frame is not another stop-and-
+        # identify step.
+        delay=max(delay,1.60 if point[1]<210 else 1.30)
+    return delay
+
+
 def extended_key(vk):
     return vk in EXTENDED_VKS
 
@@ -1100,10 +1130,10 @@ def confined_camera(h,width,height):
 
 def hotel_pause(move,seen,cfg):
     if move!='menu' or not all(cfg.get(k) for k in ('hotel','hotel_start','hotel_route')):return False
-    from hotel_resume import PAUSE_LABEL
     if seen.action!=move:return False
-    if seen.label==PAUSE_LABEL:return True
-    from hotel_sprint import MODES,PAUSE_SPRINT
+    from hotel_protocol import is_pause_label,PAUSE_SPRINT
+    if is_pause_label(seen.label):return True
+    from hotel_sprint import MODES
     return (seen.label==PAUSE_SPRINT and cfg.get('hotel_mode') in MODES
             and cfg.get('sprint_verified') is True and not cfg.get('hotel_claim'))
 
@@ -1206,6 +1236,21 @@ def perform(h, move, seen, cfg, allowed, shape):
         with mouse_gesture(h,cfg.get('mouse_guard'),foreground=True):
             if cfg.get('mouse_guard') and not safe():return False
             covered=w.WindowFromPoint(w.GetCursorPos())!=h
+            if (covered and not cfg.get('allow_covered_input')
+                    and cfg.get('hotel') and cfg.get('hotel_route')
+                    and cfg.get('hotel_start') and w.GetForegroundWindow()==h
+                    and safe() and not any(down(k) for k in blocked)):
+                # Restoring the game to the foreground without a click (or
+                # passing focus through another window) can leave the desktop
+                # pointer outside the client. Relative yaw is then delivered
+                # to the wrong window and rejected as covered. Re-centre the
+                # pointer inside the verified foreground client; never move it
+                # when another window still covers the centre.
+                cx,cy=w.ClientToScreen(h,(width//2,height//2))
+                if w.WindowFromPoint((cx,cy))==h:
+                    win32api.SetCursorPos((cx,cy))
+                    time.sleep(.025)
+                    covered=w.WindowFromPoint(w.GetCursorPos())!=h
             if covered:
                 if not cfg.get('allow_covered_input'):return False
                 # Yaw can leave the pointer along the horizontal camera axis
@@ -1308,23 +1353,50 @@ def perform(h, move, seen, cfg, allowed, shape):
         if binding:key_args={'binding':binding}
         elif move in DURATION:key_args={'binding':(SCANS[move],VIRTUAL[move])}
         if combat and not _on_time(attempt):return False
-        send(move,False,**key_args)
+        run=bool(cfg.get('hotel') and cfg.get('hotel_route')
+                 and move=='walk' and cfg.get('hotel_run'))
+        if run:send('dodge',False)
         try:
-            _mark_pressed(attempt)
-            if move in ('hold','attack'):protection.close()
-            until=time.monotonic()+duration(move,cfg,.040 if hotel_click else .058)
-            if combat and isinstance(attempt,InputAttempt):attempt.sample_once()
-            while time.monotonic()<until:
-                if not safe():
-                    return False
-                if binding and move in DURATION and _combat_busy(except_vk=binding[1]):
-                    return _refuse(attempt,'manual_input')
-                time.sleep(.012)
+            send(move,False,**key_args)
+            try:
+                _mark_pressed(attempt)
+                if move in ('hold','attack'):protection.close()
+                until=time.monotonic()+duration(move,cfg,.040 if hotel_click else .058)
+                if combat and isinstance(attempt,InputAttempt):attempt.sample_once()
+                run_stop=cfg.get('hotel_run_stop') if run else None
+                next_stop=0.
+                while time.monotonic()<until:
+                    if not safe():
+                        return False
+                    if binding and move in DURATION and _combat_busy(except_vk=binding[1]):
+                        return _refuse(attempt,'manual_input')
+                    if run_stop and time.monotonic()>=next_stop:
+                        try:
+                            if run_stop():break
+                        except Exception:
+                            break
+                        next_stop=time.monotonic()+.09
+                    time.sleep(.012)
+            finally:
+                if combat:_finish_pulse(lambda:send(move,True,**key_args))
+                else:send(move,True,**key_args)
         finally:
-            if combat:_finish_pulse(lambda:send(move,True,**key_args))
-            else:send(move,True,**key_args)
+            if run:send('dodge',True)
         if combat and not safe():return False
     if cfg.get('stay_click'):time.sleep(stay_delay(cfg))
+    return True
+
+
+def tap_assist_key(h,background,cfg,allowed,shape,seen):
+    """Cast the charged #2 assist without weakening the combat guards."""
+    if background:
+        return bool(background_input(h,'assist',seen,
+                                     dict(cfg,verified_battle=True),allowed,shape))
+    if not allowed() or down(0x32):
+        return False
+    send('F',False,vk=0x32)
+    time.sleep(.03)
+    send('F',True,vk=0x32)
     return True
 
 
@@ -1525,13 +1597,15 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
     if move in SETTINGS_KEYS and not (daily or setup):return False
     if setup and move not in ('menu','click',*WHEEL,*SETTINGS_KEYS):return False
     if move=='hotel_card' and not hotel:return False
-    if hotel:
+    if hotel and move!='assist':
         if seen.action!=move or not seen.label.startswith('希尔伯特旅馆 · '):return False
         if move not in ('attack','guard','dodge'):
             if not cfg.get('hotel_start'):return False
             if move in ('hotel_card','click','back','left','right'):
                 if not cfg.get('hotel_route'):return False
             elif move not in ('walk','near','F','turn_left','turn_right','menu'):return False
+    if move=='assist' and not (cfg.get('verified_battle') and background_combat(cfg)):
+        return _refuse(attempt,'disabled')
     if move=='attack' and not (cfg.get('verified_battle') and
                               (hotel or cfg.get('quest') and cfg.get('quest_fight'))):
         return _refuse(attempt,'battle_unverified')
@@ -1674,6 +1748,8 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 attempt,h,safe,protection,active,foreground=covered_guard):return False
         if combat and move in VIRTUAL and VIRTUAL[move]!=vk:return _refuse(attempt,'binding_changed')
         side_release=None
+        run=bool(hotel and move=='walk' and cfg.get('hotel_run'))
+        run_release=None
         started=time.perf_counter_ns() if hotel and move in ('left','right','back','walk') else None
         if combat and not _on_time(attempt):return False
         notify=(move in ('guard','attack') and not covered_guard and _automatic_mouse(cfg))
@@ -1682,6 +1758,11 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
         else:
             w.PostMessage(h,*press)
         try:
+            if run:
+                run_vk=VIRTUAL['dodge']
+                run_flags=(win32api.MapVirtualKey(run_vk,0)<<16)|1|(int(extended_key(run_vk))<<24)
+                w.PostMessage(h,wc.WM_KEYDOWN,run_vk,run_flags)
+                run_release=(wc.WM_KEYUP,run_vk,run_flags|0xC0000000)
             _mark_pressed(attempt)
             if move in ('attack','hold'):protection.close()
             delay=duration(move,cfg,.085)
@@ -1689,12 +1770,7 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 delay=min(.24,max(.045,abs(seen.point[0]-1170)/2000))
             if daily and move in ('left','right') and seen.point:
                 delay=min(delay,max(.065,abs(seen.point[0]-1280)/2800))
-            if (hotel and move=='walk' and seen.point and not cfg.get('hotel_cross')
-                    and seen.label.startswith('希尔伯特旅馆 · 走向') and seen.label.endswith('门')):
-                if seen.point[1]>=410:delay=.92
-                elif seen.point[1]>=300:delay=.68
-                elif seen.point[1]<180 and 880<=seen.point[0]<=1220:delay=1.20
-                elif seen.point[1]<180 and 800<=seen.point[0]<890:delay=.76
+            delay=hotel_door_walk_delay(delay,hotel,move,seen.label,seen.point,cfg)
             if (hotel and move=='walk' and cfg.get('hotel_route') and not cfg.get('hotel_cross')
                     and seen.label=='希尔伯特旅馆 · 短步绕过立柱复核门标'):
                 delay=.27
@@ -1735,12 +1811,20 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                         delay=min(.41,error/1230)
             until=time.monotonic()+delay
             if combat and isinstance(attempt,InputAttempt):attempt.sample_once()
+            run_stop=cfg.get('hotel_run_stop') if run else None
+            next_stop=0.
             while time.monotonic()<until:
                 if not safe():
                     return False
                 if side_release and time.monotonic()>=side_until:
                     w.PostMessage(h,*side_release)
                     side_release=None
+                if run_stop and time.monotonic()>=next_stop:
+                    try:
+                        if run_stop():break
+                    except Exception:
+                        break
+                    next_stop=time.monotonic()+.09
                 time.sleep(.012)
         finally:
             if combat:
@@ -1751,7 +1835,10 @@ def background_input(h, move, seen, cfg, allowed, shape, *, covered_guard=False)
                 try:
                     if side_release:w.PostMessage(h,*side_release)
                 finally:
-                    w.PostMessage(h,*release)
+                    try:
+                        w.PostMessage(h,*release)
+                    finally:
+                        if run_release:w.PostMessage(h,*run_release)
             else:started=None
         if combat and not safe():return False
         _complete_move(attempt,started)
