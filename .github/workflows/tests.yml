@@ -12,10 +12,10 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    # The full offline suite currently contains 276 files and takes roughly
-    # 25-40 minutes on windows-latest. Leave headroom for runner load and
+    # The full offline suite currently contains 324 files and takes roughly
+    # 25-45 minutes on windows-latest. Leave headroom for runner load and
     # concurrent Tests runs.
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     env:
       PYTHONIOENCODING: 'UTF-8'
