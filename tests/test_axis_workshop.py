@@ -250,6 +250,31 @@ class WorkshopWidgets(TestCase):
         dlg.search.clear()
         self.assertTrue(dlg.confirm.isEnabled())
 
+    def test_workshop_requires_opt_in_for_each_long_e_rotation_and_revision(self):
+        from tests.test_workshop_client import _make_sp1, _sample_lab_dict
+        sp1=_make_sp1(_sample_lab_dict(long_e=True))
+        entry=wc.parse_entry(dict(id='held',title='E sample',sp1=sp1,
+                             roles=['1501','1502','1503','1504'],sha256=wc.canonical_sha256(sp1)))
+        dlg=self.dialog()
+        with patch.object(wc.WorkshopClient,'fetch_index',return_value=([entry],'加载完成')):
+            dlg._load_online()
+            dlg.list.setCurrentRow(len(dlg.items)-1)
+            self.assertFalse(dlg.include_long_skill.isHidden())
+            self.assertFalse(dlg.include_long_skill.isChecked())
+            self.assertFalse(dlg.confirm.isEnabled())
+            self.assertFalse(dlg.copy_button.isEnabled())
+            self.assertIn('1',dlg.status.text())
+            dlg.include_long_skill.setChecked(True)
+            self.assertTrue(dlg.confirm.isEnabled())
+            self.assertIn('holdE(1)',dlg.preview.axis['entry'])
+            self.assertIn('1.8',dlg.details.toPlainText())
+            dlg._load_online()
+            self.assertFalse(dlg.include_long_skill.isChecked())
+            self.assertFalse(dlg.confirm.isEnabled())
+            dlg.list.setCurrentRow(0)
+            self.assertTrue(dlg.include_long_skill.isHidden())
+            self.assertTrue(dlg.confirm.isEnabled())
+
     def test_online_workshop_uses_default_mirrors_cache_and_previews(self):
         payload=starter(TEAM)
         entry=wc.parse_entry({
@@ -265,7 +290,7 @@ class WorkshopWidgets(TestCase):
                 seen.setdefault('cache_path',cache_path)
             def fetch_index(self,*,allow_cache_fallback=True):
                 return [entry],'在线工坊已更新（1 套）'
-            def resolve_preview(self,item,*,include_execution=False):
+            def resolve_preview(self,item,*,include_execution=False,include_long_skill=False):
                 return preview_axis(json.dumps(item.payload,ensure_ascii=False))
         dlg=self.dialog()
         with patch.object(wc,'WorkshopClient',FakeClient):
@@ -284,6 +309,44 @@ class WorkshopWidgets(TestCase):
             runtime.mkdir()
             self.assertEqual(workshop_cache_path(SimpleNamespace(folder=runtime/'automation')),
                              runtime/'workshop_cache.json')
+
+    def test_online_refresh_updates_in_place_and_removes_the_selected_item(self):
+        saved=self.saved('Local')
+        before=saved.read_bytes()
+        dlg=self.dialog()
+        def item(key,title,version,entry):
+            data=dict(starter(TEAM),name=title,entry=entry)
+            return wc.parse_entry(dict(id=key,title=title,roles=list(TEAM),version=version,payload=data))
+        a=item('a','Old','1.0.1','Q')
+        b=item('b','Other','1.0.1','E')
+        new=item('a','New','1.0.2','E,Q')
+        local=dlg.items.copy()
+        dlg.name.setText('Draft')
+        with patch.object(wc.WorkshopClient,'fetch_index',
+                          side_effect=[([a],'one'),([b,new],'two'),([b],'three'),([],'empty')]):
+            dlg._load_online()
+            self.assertEqual(dlg.name.text(),'Draft')
+            dlg.list.setCurrentRow(len(local))
+            self.assertEqual(dlg.preview.axis['entry'],'Q')
+            dlg._load_online()
+            self.assertEqual(dlg.current_online,new)
+            self.assertEqual(dlg.name.text(),'New')
+            self.assertIn('1.0.2',dlg.summary.text())
+            self.assertEqual(dlg.preview.axis['entry'],'E,Q')
+            self.assertTrue(dlg.confirm.isEnabled(),dlg.status.text())
+            dlg._load_online()
+            self.assertEqual(dlg.list.currentRow(),-1)
+            self.assertIsNone(dlg.preview)
+            self.assertFalse(dlg.confirm.isEnabled())
+            self.assertFalse(dlg.copy_button.isEnabled())
+            self.assertEqual(dlg.online_entries,{'b':b})
+            self.assertEqual(dlg.list.count(),len(local)+1)
+            dlg.search.setText('Other')
+            self.assertEqual(dlg.current_online,b)
+            dlg._load_online()
+            self.assertIsNone(dlg.current_online)
+            self.assertEqual(dlg.items,local)
+        self.assertEqual(saved.read_bytes(),before)
 
     def test_saved_selection_is_checked_against_the_preview(self):
         path=self.saved('First')

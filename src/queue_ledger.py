@@ -3,13 +3,17 @@ import re
 from threading import RLock
 
 RESOURCES={'energy':'精力','leisure':'空闲行程','item':'绿色消耗品'}
-ALLOWED={'daily':set(RESOURCES),'hotel':{'energy'},'coffee':{'leisure'},'vine':{'leisure'}}
+ALLOWED={'daily':set(RESOURCES),'hotel':{'energy'},'coffee':{'leisure'},'vine':{'leisure'},'bounty':set()}
 STAGES={'training':'历练','estate':'派遣','gifts':'活跃奖励','pass':'侦探行令',
         'stages':'阶段计划','coffee':'峰值营业','item':'消耗品'}
 ROUND=re.compile(r'完成第([1-9][0-9]*)局')
 COFFEE_ROUND=re.compile(r'第([1-9][0-9]*)局营业(完成|失败)')
 COFFEE_FAILURE_REVIEW='上局营业失败，未重复开局。请手动处理结算，再到「计划任务 → 运行与恢复」核对后跳过当前项。'
 COFFEE_LEGACY_REVIEW='旧咖啡记录只有局数，无法确认末局结果。请手动核对后跳过当前项，未重复开局。'
+GIFT_PENDING='同谋赠礼待核对'
+GIFT_SKIPPED='已跳过剩余赠礼'
+GIFT_RECEIPT='已核实同谋赠礼'
+GIFT_REVIEW='同谋赠礼未确认，未重复赠送。请先核对游戏，再到「资源与账单」跳过本轮剩余赠礼。'
 VINE_LOSS_STEP='红藤失败结算待核对'
 VINE_LOSS_REVIEW='红藤失败奖励已保留。请手动处理结算，再到「计划任务 → 运行与恢复」核对后跳过当前项。'
 BY_BALANCE='balance'  # A cap policy, never a debit or a receipt.
@@ -118,14 +122,41 @@ class Accounts:
         with self.lock:
             return coffee_review(self.rows.get('coffee')) if self.journal.active=='coffee' else ''
 
+    @property
+    def gift_review(self):
+        with self.lock:
+            if self.journal.active=='daily' and GIFT_PENDING in self.rows.get('daily',{}).get('steps',()):
+                return GIFT_REVIEW
+            return ''
+
+    def skip_remaining_gifts(self):
+        with self.lock:
+            if self.current or self.pending or self.journal.blocked or not self.gift_review:
+                raise ValueError('同谋赠礼核对状态已变化')
+            steps=self.rows['daily']['steps']
+            idx=steps.index(GIFT_PENDING)
+            steps[idx]=GIFT_SKIPPED
+            try:self.journal.save()
+            except (ValueError,OSError):
+                steps[idx]=GIFT_PENDING
+                raise
+
     def open(self,key,caps,settings=None):
         with self.lock:
             if self.journal.active!=key or self.pending:raise ValueError('请先核对上次消费')
             if self.vine_loss_pending:raise ValueError(VINE_LOSS_REVIEW)
+            if self.gift_review:raise ValueError(GIFT_REVIEW)
             # Only the first dispatch authorizes spending. Resuming an open
             # task keeps the historical caps for reporting, never for payment.
             resumed=key in self.rows
-            row=self.rows.setdefault(key,dict(caps=amounts(caps,key,caps=True),spent={},steps=[]))
+            recorded=amounts(caps,key,caps=True)
+            # Dispatch can be interrupted before the first ledger is opened.
+            # Preserve the original cap for audit only. The live TaskLedger
+            # below still receives the current (zero) spending permissions.
+            marker=getattr(self.journal,'single_daily',None)
+            if key=='daily' and marker and not resumed and not any(recorded.values()):
+                recorded['energy']=marker['budget']
+            row=self.rows.setdefault(key,dict(caps=recorded,spent={},steps=[]))
             if not row.get('options'):row['options']=options(settings or {},key)
             self.current=TaskLedger(self,key,row,{} if resumed else caps)
             self.journal.save()
@@ -279,6 +310,32 @@ class TaskLedger:
                 self.row['steps']=self.row['steps'][-(300-len(additions)):]
             self.row['steps'].extend(additions)
             self._save()
+
+    @property
+    def confirmed_gifts(self):
+        with self.book.lock:
+            return sum(step.startswith(GIFT_RECEIPT+' ') for step in self.row['steps'])
+
+    def begin_gift(self):
+        with self.book.lock:
+            self._check()
+            if (self.key!='daily' or self.book.pending or self.book.gift_review
+                    or self.completed(GIFT_SKIPPED) or self.completed('companion_gift')):
+                raise RuntimeError('同谋赠礼核对状态已变化')
+            self.checkpoint(GIFT_PENDING)
+
+    def confirm_gift(self):
+        with self.book.lock:
+            self._check()
+            if self.key!='daily' or not self.book.gift_review:
+                raise RuntimeError('同谋赠礼核对状态已变化')
+            steps=self.row['steps']
+            idx=steps.index(GIFT_PENDING)
+            steps[idx]=f'{GIFT_RECEIPT} {self.confirmed_gifts+1}'
+            try:self._save()
+            except RuntimeError:
+                steps[idx]=GIFT_PENDING
+                raise
 
     def confirm_vine_retry(self):
         """Clear the hold only after this running task has seen a new game."""

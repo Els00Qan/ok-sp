@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 import game_text
-from daily_extras import find_first, has_redline, normalize_words
+from daily_extras import has_redline, normalize_words
 from vine_roles import ROLE_POLICIES
 
 DIFFICULTY_ROMAN = ('I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII')
@@ -45,27 +45,28 @@ def detect_speed_state(rows) -> tuple[str, tuple[int, int] | None]:
     norm = normalize_words(rows)
     if not norm or has_redline(norm):
         return '', None
-    hit_2x = find_first(norm, _SPEED_2X, y_range=(0, 220)) or find_first(norm, _SPEED_2X)
-    if hit_2x:
-        return '2x', (hit_2x[1], hit_2x[2])
-    hit_1x = find_first(norm, _SPEED_1X, y_range=(0, 220)) or find_first(norm, _SPEED_1X)
-    if hit_1x:
-        return '1x', (hit_1x[1], hit_1x[2])
-    return '', None
+    # Multipliers and scores elsewhere on the table can contain "2x".
+    # Never turn a substring such as 12x or multiple buttons into a toggle.
+    hits = []
+    for label, x, y in norm:
+        if not (0 <= y <= 120 and 0 <= x < 1280):
+            continue
+        text = game_text.token(label).replace('×', 'x')
+        if text in _SPEED_1X:
+            hits.append(('1x', (x, y)))
+        elif text in _SPEED_2X:
+            hits.append(('2x', (x, y)))
+    return hits[0] if len(hits) == 1 else ('', None)
 
 
 def ensure_double_speed(rows, click_fn) -> tuple[bool, bool]:
-    """Switch Red Vine playback from 1x to 2x if currently 1x.
-
-    Returns ``(is_2x_confirmed, clicked)``.
-    """
+    """Return observed 2x and whether a toggle was attempted, never infer one from the other."""
     state, point = detect_speed_state(rows)
     if state == '2x':
         return True, False
-    if state == '1x' and point is not None and callable(click_fn):
-        click_fn(point[0], point[1])
-        return True, True
-    return False, False
+    if state != '1x' or not callable(click_fn):
+        return False, False
+    return False, click_fn(*point) is not False
 
 
 def scaled_pause(seconds: float, *, speed_2x: bool = False, floor: float = 0.08) -> float:
@@ -89,9 +90,10 @@ class VineCampaignPlanner:
     """Plans continuous highest-unlocked-difficulty push across all 6 roles (I..VIII)."""
 
     def __init__(self, *, roles: tuple[int, ...] = ALL_ROLES, max_tier: int = MAX_DIFFICULTY):
-        if not roles or any(r not in ROLE_POLICIES for r in roles):
+        if (not roles or any(type(r) is not int or r not in ROLE_POLICIES for r in roles)
+                or len(set(roles)) != len(roles)):
             raise ValueError(f'无效的角色列表: {roles!r}')
-        if not (1 <= max_tier <= MAX_DIFFICULTY):
+        if type(max_tier) is not int or not (1 <= max_tier <= MAX_DIFFICULTY):
             raise ValueError(f'难度上限应为 1..{MAX_DIFFICULTY}')
         self.roles = tuple(roles)
         self.max_tier = max_tier
@@ -101,14 +103,19 @@ class VineCampaignPlanner:
         return max(1, min(int(cleared) + 1, self.max_tier))
 
     def next_target(self, cleared_by_role: dict[int, int],
-                    unlocked_roles: tuple[int, ...] | set[int] | None = None) -> CampaignTarget | None:
+                    unlocked_roles: tuple[int, ...] | set[int] | None = None, *,
+                    totals: dict[int, int] | None = None) -> CampaignTarget | None:
         """Pick the next (role, highest_unlocked_difficulty) that has not cleared max_tier yet."""
         allowed = set(self.roles) if unlocked_roles is None else (set(self.roles) & set(unlocked_roles))
         for role in self.roles:
             if role not in allowed:
                 continue
-            cleared = int(cleared_by_role.get(role, 0))
-            if cleared >= self.max_tier:
+            cleared = cleared_by_role.get(role, 0)
+            total = (totals or {}).get(role, self.max_tier)
+            if (type(cleared) is not int or type(total) is not int
+                    or not 1 <= total <= self.max_tier or not 0 <= cleared <= total):
+                raise ValueError('红藤角色进度无效')
+            if cleared == total:
                 continue
             tier = self.highest_unlocked(cleared)
             return CampaignTarget(
@@ -121,6 +128,18 @@ class VineCampaignPlanner:
 
     def record_clear(self, cleared_by_role: dict[int, int], role: int, tier: int) -> dict[int, int]:
         """Return updated progress map after clearing ``(role, tier)``."""
+        if (type(role) is not int or role not in self.roles or type(tier) is not int
+                or not 0 <= tier <= self.max_tier):
+            raise ValueError('红藤角色进度无效')
         updated = dict(cleared_by_role)
-        updated[role] = max(int(updated.get(role, 0)), min(int(tier), self.max_tier))
+        previous = updated.get(role, 0)
+        if type(previous) is not int or not 0 <= previous <= self.max_tier:
+            raise ValueError('红藤角色进度无效')
+        updated[role] = max(previous, tier)
         return updated
+
+    def verified_complete(self, cleared_by_role: dict[int, int], totals: dict[int, int]) -> bool:
+        # A missing role or denominator cannot stand in for an observed clear.
+        return all(type(totals.get(role)) is int and 1 <= totals[role] <= self.max_tier
+                   and type(cleared_by_role.get(role)) is int and cleared_by_role[role] == totals[role]
+                   for role in self.roles)

@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,6 +131,77 @@ class BilibiliImportAndWorkshopTests(unittest.TestCase):
             self.assertEqual(doc['count'], 1)
             self.assertEqual(doc['items'][0]['roles'], ['1501', '1502', '1503', '1504'])
             self.assertEqual(doc['items'][0]['sha256'], wc.canonical_sha256(sp1))
+
+
+class CatalogIntegrity(unittest.TestCase):
+    def setUp(self):
+        self.path=Path(self.enterContext(tempfile.TemporaryDirectory()))/'workshop.json'
+        self.fetch=Mock()
+        self.client=wc.WorkshopClient(mirrors=('first','second'),cache_path=self.path,fetcher=self.fetch)
+        sp1=_make_sp1(_sample_lab_dict())
+        self.entry=dict(id='demo',title='Example',roles=['1501','1502','1503','1504'],
+                        sp1=sp1,sha256=wc.canonical_sha256(sp1))
+        self.good=json.dumps(dict(items=[self.entry])).encode()
+        self.path.write_bytes(self.good)
+
+    def test_valid_hold_does_not_invalidate_other_entries_or_enable_install(self):
+        sp1=_make_sp1(_sample_lab_dict(long_e=True))
+        held=dict(self.entry,id='hold',sp1=sp1,sha256=wc.canonical_sha256(sp1))
+        self.fetch.return_value=json.dumps(dict(items=[self.entry,held])).encode()
+        entries,_=self.client.fetch_index()
+        self.assertEqual([e.id for e in entries],['demo','hold'])
+        self.assertEqual(self.client.load_cache(),entries)
+        with self.assertRaises(ai.LongSkillRequired):
+            self.client.resolve_preview(entries[1])
+        self.assertIn('holdE(1)',self.client.resolve_preview(entries[1],include_long_skill=True).axis['entry'])
+
+    def test_corrupt_or_partial_catalog_cannot_replace_good_cache(self):
+        entry=self.entry
+        for invalid in ({'error':'denied'}, {'items':[]}, {'items':[entry],'error':'error'},
+                        {'count':0,'items':[entry]}, {'items':[entry,entry]},
+                        {'items':[entry,dict(entry,id='e2',sp1='SP1-1',sha256='')]},
+                        {'items':[dict(entry,roles=entry['roles'][::-1])]},
+                        {'items':[dict(entry,roles=entry['roles']+['bad'])]},
+                        {'items':[dict(entry,sha256='0'*64)]},
+                        {'items':[dict(entry,tags='str')]}, {'items':[dict(entry,payload={})]},
+                        {'items':[entry,{}]}, {'schema_version':True,'items':[entry]}):
+            with self.subTest(invalid=invalid):
+                self.fetch.side_effect=[json.dumps(invalid).encode(),OSError('offline')]
+                result,note=self.client.fetch_index()
+                self.assertEqual([r.id for r in result],['demo'])
+                self.assertIn('离线',note)
+                self.assertEqual(self.path.read_bytes(),self.good)
+                self.assertEqual(self.fetch.call_args.args[0],'second')
+
+    def test_invalid_first_mirror_retries_and_accepts_explicit_empty_catalog(self):
+        self.fetch.side_effect=[b'{"error":false}',b'{"schema_version":1,"count":0,"items":[]}']
+        result,note=self.client.fetch_index()
+        self.assertEqual(result,[])
+        self.assertIn('已更新',note)
+        self.assertEqual(json.loads(self.path.read_bytes())['items'],[])
+
+    def test_failed_atomic_write_keeps_the_last_good_catalog(self):
+        self.fetch.return_value=json.dumps(dict(items=[dict(self.entry,title='Changed')])).encode()
+        with patch.object(wc,'atomic_write_text',side_effect=PermissionError):
+            self.assertEqual(self.client.fetch_index()[0][0].title,'Changed')
+        self.assertEqual(self.path.read_bytes(),self.good)
+
+    def test_remote_payload_is_validated_when_selected_never_while_browsing(self):
+        data=ai.preview_axis(self.entry['sp1']).axis
+        raw=json.dumps(data,ensure_ascii=False,separators=(',',':'))
+        entry=dict(self.entry,sha256=wc.canonical_sha256(raw),payload_url='https://example.invalid/test.json')
+        del entry['sp1']
+        self.fetch.side_effect=[json.dumps(dict(items=[entry])).encode(),
+                                json.dumps({'payload':data}).encode(),b'{}']
+        result=self.client.fetch_index()[0]
+        self.assertEqual(self.fetch.call_count,1)
+        self.assertEqual(self.client.resolve_preview(result[0]).axis,data)
+        with self.assertRaisesRegex(ValueError,'SHA-256'):
+            self.client.resolve_preview(result[0])
+        for url in ('file:///local/file.json','http://other.test','https://user@test.invalid/'):
+            with self.assertRaises(ValueError):
+                wc.parse_index_document(dict(items=[dict(entry,payload_url=url)]),strict=True)
+        self.assertEqual(self.fetch.call_count,3)
 
 
 if __name__ == '__main__':

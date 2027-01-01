@@ -110,3 +110,36 @@ class CoveredCorners(unittest.TestCase):
         self.assertIs(proof('6','9',covered=True),False)
         guess=proof('6',None,covered=True)
         self.assertTrue(not guess or guess[1]<.76 or guess[2]<.05)
+
+    def test_consecutive_three_card_lift_with_eight_in_middle_recovers_rank(self):
+        # 8-card hand with 3/4/5 all lifted: slot 4 ('8') has both left and right
+        # neighbours raised (covered=(True, True)). One corner drops below the
+        # full-rank threshold while the other looks like a '3', yet both exposed
+        # right halves still prove '8'.
+        top=np.full((30,29),235,np.uint8)
+        top[4:25,3:25]=next(t for k,t in RANK_TEMPLATES if k=='8')
+        top[:,:13]=225
+        top=cv2.addWeighted(top,.75,cv2.GaussianBlur(top,(3,3),1.1),.25,0)
+        bottom=np.full((30,29),235,np.uint8)
+        bottom[4:25,5:27]=next(t for k,t in RANK_TEMPLATES if k=='8')
+        bottom[:,:17]=225
+        bottom[:,16:17]=185
+        self.assertLess(read_rank(top)[1],.92)
+        self.assertEqual(read_rank(bottom)[0],'3')
+        self.assertGreaterEqual(read_rank(bottom)[1],.76)
+        face=np.full((115,76),240,np.uint8)
+        face[:30,:29],face[-30:,-29:]=top,bottom[::-1,::-1]
+        res=_corner_proof(cv2.cvtColor(face,cv2.COLOR_GRAY2BGR),
+                          read_rank(top),covered=(True,True))
+        self.assertNotIsInstance(res,bool)
+        self.assertEqual(res[0],'8')
+        # Uncovered side or ink in the occluded strip must still be rejected.
+        self.assertIs(_corner_proof(cv2.cvtColor(face,cv2.COLOR_GRAY2BGR),
+                                    read_rank(top),covered=(True,False)),False)
+        dirty=face.copy()
+        dirty[-30:,-29:]=bottom[::-1,::-1]
+        bad=bottom.copy()
+        bad[7,12]=100
+        dirty[-30:,-29:]=bad[::-1,::-1]
+        self.assertIs(_corner_proof(cv2.cvtColor(dirty,cv2.COLOR_GRAY2BGR),
+                                    read_rank(top),covered=(True,True)),False)

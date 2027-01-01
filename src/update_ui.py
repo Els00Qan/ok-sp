@@ -115,11 +115,26 @@ def notes_text(entry):
     return text
 
 
-def start_install(job_path):
+def start_install(job_path, *, before_start=None):
     """Start PyAppify's applier for a downloaded package; it waits for this process to exit."""
     from pyappify import package_update
     folder = os.path.dirname(job_path)
-    package_update._start_applier(os.path.join(folder, package_update.APPLY_SCRIPT), job_path, folder)
+    script = update_sources.prepare_applier(job_path)
+    blocked = update_sources.portable_update
+    start = getattr(package_update, '_start_applier', None)
+    if not callable(start):
+        raise blocked.UpdaterUnsupported(blocked.blocked_message(
+            '当前安装的旧版更新器无法启动安装程序，旧版更新器自身无法处理此更新'))
+    if before_start is not None:
+        before_start()
+    try:
+        start(script, job_path, folder)
+    except (AttributeError, NotImplementedError) as exc:
+        raise blocked.UpdaterUnsupported(blocked.blocked_message(
+            '当前安装的旧版更新器无法启动安装程序，旧版更新器自身无法处理此更新')) from exc
+    except OSError as exc:
+        raise blocked.UpdateBlocked(blocked.blocked_message(
+            f'无法启动更新安装程序（没有权限、文件被占用或旧版更新器不支持）：{exc}')) from exc
 
 
 def download_size(value):
@@ -623,6 +638,7 @@ class Updates(QObject):
         self.finish_download()
         self.panel.update_button.setEnabled(True)
         if stage is None:
+            self.pause_checks = False
             self.refresh_choices()
             if isinstance(error, update_sources.MirrorUnavailable):
                 self.mirror_problem(error, self.download_version)
@@ -644,19 +660,42 @@ class Updates(QObject):
         version, job_path = self.stage
         self.installing = True
         paused=False
+        def prepare_rollback():
+            nonlocal paused
+            dest=backup_settings(self.panel,version)
+            self.panel.note(f'回退设置已备份到 {dest}')
+            if self.pause_checks and self.panel.auto_update.isChecked():
+                self.panel.auto_update.setChecked(False)
+                paused=True
+                if self.panel.config_write_blocked:raise OSError('无法保存启动检查设置')
         try:
             if rollback_target(version):
-                dest=backup_settings(self.panel,version)
-                self.panel.note(f'回退设置已备份到 {dest}')
-                if self.pause_checks and self.panel.auto_update.isChecked():
-                    self.panel.auto_update.setChecked(False)
-                    paused=True
-                    if self.panel.config_write_blocked:raise OSError('无法保存启动检查设置')
-            start_install(job_path)
+                # Preflight may be retried. Back up settings only after it passes.
+                start_install(job_path, before_start=prepare_rollback)
+            else:
+                start_install(job_path)
+        except (update_sources.portable_update.UpdateBlocked, PermissionError) as e:
+            if paused:self.panel.auto_update.setChecked(True)
+            message = str(e)
+            if isinstance(e, PermissionError):
+                message = update_sources.portable_update.blocked_message(
+                    f'无法写入安装目录或替换文件（没有写入权限，文件可能被占用）：{e}')
+            self.report(message)
+            choice = QMessageBox.warning(self.panel, i18n.t("未安装更新"), i18n.translate_event(message),
+                                         QMessageBox.Retry | QMessageBox.Cancel, QMessageBox.Cancel)
+            self.installing = False
+            if choice == QMessageBox.Retry and not self.closing:
+                self.install_timer.start()  # Recheck foreground and idle state before retrying.
+            else:
+                self.stage = None
+                self.pause_checks = False
+                self.refresh_choices()
+            return
         except (OSError,RuntimeError,ValueError) as e:
             if paused:self.panel.auto_update.setChecked(True)
             self.installing = False
             self.stage = None
+            self.pause_checks = False
             self.refresh_choices()
             self.report("更新已取消 · " + str(e))
             QMessageBox.warning(self.panel, i18n.t("未安装更新"), i18n.translate_event(str(e)))

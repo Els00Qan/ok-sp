@@ -396,6 +396,44 @@ class ImportWidgets(TestCase):
         page._fill_policy_widgets()
         self.assertEqual([field.text() for field in fields],scripts)
 
+    def test_clipboard_long_e_requires_opt_in_and_fresh_preview(self):
+        doc=source()
+        doc['steps'][1]['actionId']='1507_123_long_SelfSkill'
+        code=share(json.dumps(doc))
+        def accept(dlg):
+            self.assertEqual(dlg.source.toPlainText(),code)
+            self.assertFalse(dlg.include_long_skill.isChecked())
+            self.assertIn('第 2 步',dlg.status.text())
+            self.assertFalse(dlg.confirm.isEnabled())
+            dlg.include_long_skill.setChecked(True)
+            self.assertFalse(dlg.confirm.isEnabled())
+            dlg.decode()
+            self.assertTrue(dlg.confirm.isEnabled(),dlg.status.text())
+            self.assertIn('holdE(0.8)',dlg.details.toPlainText())
+            self.assertIn('1.8',dlg.notes.toPlainText())
+            dlg.include_long_skill.setChecked(False)
+            self.assertFalse(dlg.confirm.isEnabled())
+            self.assertIsNone(dlg.preview)
+            dlg.include_long_skill.setChecked(True)
+            dlg.decode()
+            return QDialog.Accepted
+        with patch('axis_page.QApplication') as qt,patch.object(AxisImportDialog,'exec',accept):
+            qt.clipboard.return_value.text.return_value=code
+            self.page.clipboard_button.click()
+            qt.clipboard.return_value.text.assert_called_once_with()
+        saved=json.loads(self.page.policies.path.read_text('utf8'))
+        self.assertEqual(saved,preview_axis(code,include_long_skill=True).axis)
+
+    def test_long_e_before_an_invalid_action_cannot_expose_clipboard(self):
+        doc=source()
+        doc['steps'][1]['actionId']='1507_123_long_SelfSkill'
+        doc['steps'][2]['actionId']='1507_123_Unknown'
+        with patch('axis_page.QApplication') as qt,patch.object(AxisImportDialog,'exec') as ask:
+            qt.clipboard.return_value.text.return_value=share(json.dumps(doc))
+            self.page.clipboard_button.click()
+            ask.assert_not_called()
+        self.assertEqual(self.page.policies.axis_names(),[])
+
     def test_clipboard_button_reads_once_and_commits_the_previewed_share(self):
         link=SITE+'?share='+share(json.dumps(source()))
         other=share(json.dumps(dict(source(),title='Changed')))

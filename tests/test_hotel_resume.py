@@ -64,6 +64,55 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(see(4).action)
         self.assertTrue(r.halted)
 
+    def test_room_i_lost_at_2_5x_requires_one_stem_and_full_reread(self):
+        from hotel_resume import room_context
+        tier='摩登时代层级'
+        line=tier+'难度'
+        values={2:line+'I',3:line+'I'}
+        self.v.words.side_effect=lambda img,*args:[(values.get(args[-1],line),100,170)]
+        self.assertIsNone(room_context(self.v,self.img))
+        self.img[166:176,165]=220
+        self.assertEqual(room_context(self.v,self.img),(tier,1))
+        values[2]=line
+        self.assertEqual(room_context(self.v,self.img),(tier,1))
+        for mismatch in (line,line+'II',line+'IV','辉煌岁月层级难度I'):
+            values[3]=mismatch
+            self.assertIsNone(room_context(self.v,self.img))
+        values[2]=line+'I'
+        self.assertIsNone(room_context(self.v,self.img))
+        values[3]=line+'I'
+        self.img[166:176,169]=216
+        self.assertIsNone(room_context(self.v,self.img))
+
+    def test_room_digit_one_alone_is_not_a_rank(self):
+        from hotel_resume import room_context
+        line='摩登时代层级难度'
+        self.img[166:176,165]=210
+        rows={24:line,25:line+'I'}
+        self.v.words.side_effect=lambda img,x,*args:[(line+'1' if args[-1]==2.5 else rows[x],100,170)]
+        self.assertEqual(room_context(self.v,self.img),('摩登时代层级',1))
+        rows[25]=line+'1'
+        self.assertIsNone(room_context(self.v,self.img))
+        rows[25]=line+'II'
+        self.assertIsNone(room_context(self.v,self.img))
+
+    def test_room_i_on_lit_arch_needs_gold_and_full_contrast_label(self):
+        from hotel_resume import room_context
+        line='摩登时代层级难度'
+        rows={24:line,25:line,0:line+'1'}
+        self.v.words.side_effect=lambda img,x,*args:[(rows[x],100,170)]
+        self.img[166:176,165]=(167,229,241)
+        self.assertEqual(room_context(self.v,self.img),('摩登时代层级',1))
+        for value in ('1',line,line+'II','辉煌岁月层级难度1'):
+            rows[0]=value
+            self.assertIsNone(room_context(self.v,self.img))
+        rows[0]=line+'1'
+        rows[25]=line+'IV'
+        self.assertIsNone(room_context(self.v,self.img))
+        rows[25]=line
+        self.img[166:176,165]=215
+        self.assertIsNone(room_context(self.v,self.img))
+
     def test_room_iii_requires_three_separate_stems_to_correct_ocr(self):
         from hotel_resume import room_context
         self.v.words.side_effect=None
@@ -133,7 +182,7 @@ class RecoveryTests(unittest.TestCase):
         self.pause[-1]=(ctx[0]+'难度III',109,222)
         self.img[166:176,[160,165]]=220
         self.img[218:228,[167,172]]=220
-        rows={18:self.pause,24:self.pause[-1:],27:self.pause[-1:],22:self.options}
+        rows={18:self.pause,22:self.options,**dict.fromkeys((23,24,26,27,29,109,116),self.pause[-1:])}
         self.v.words.side_effect=lambda img,x,*args:rows[x]
         self.assertIsNone(room_context(self.v,self.img))
         self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
@@ -179,6 +228,226 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(pause_choice(self.v,self.img,2,ctx),(ctx,(127,597)))
         self.assertIsNone(pause_choice(self.v,self.img,2,('辉煌岁月层级',2)))
 
+    def test_whispers_pause_extra_stroke_needs_both_checks(self):
+        tier='窃语与秘辛层级'
+        self.pause[-1]=(tier+'难度III',110,222)
+        retry=[(tier+'难度II',110,222)]
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return self.pause
+            if x in (23,27,29):return retry if scale==3.5 else self.pause[-1:]
+            return self.options
+        self.v.words.side_effect=read
+        ctx=(tier,2)
+        def choice(expected=ctx):
+            return pause_choice(self.v,self.img,2,expected,total_rooms=12,require_rank=True)
+        self.assertIsNone(choice())
+        self.img[218:228,[183,184,188]]=210
+        self.assertEqual(choice(),(ctx,(127,597)))
+        self.assertEqual(choice(None),(ctx,(127,597)))
+        self.assertIsNone(choice((tier,3)))
+        self.assertIsNone(choice(('摩登时代层级',2)))
+        self.assertIsNone(pause_choice(self.v,self.img,1,ctx))
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx,total_rooms=8))
+        self.img[218:224,192]=210
+        self.assertIsNone(choice())
+        self.img[224:228,192]=210
+        self.assertIsNone(choice())
+        self.assertEqual(choice((tier,3))[0],(tier,3))
+        self.img[218:228,192]=0
+        retry[:]=self.pause[-1:]
+        self.assertIsNone(choice())
+        retry[:]=[('辉煌岁月层级难度II',110,222)]
+        self.assertIsNone(choice())
+        retry[:]=[(tier+'难度II',110,222)]
+        self.options.pop()
+        self.assertIsNone(choice())
+
+    def test_pause_ii_is_clear_only_at_2x_in_the_doorway(self):
+        ctx=('窃语与秘辛层级',2)
+        self.img[218:228,[183,184,188]]=210
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return self.pause[:-1]+[(ctx[0]+'难度III',110,222)]
+            if x in (23,29):return [(ctx[0]+'难度III',110,222)]
+            if x==27:return [(ctx[0]+'难度'+('II' if scale==2 else 'III'),110,222)]
+            return self.options
+        self.v.words.side_effect=read
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx,require_rank=True),(ctx,(127,597)))
+        self.v.words.side_effect=lambda *a: [('摩登时代层级难度III',110,222)] if a[1]==27 and a[-1]==3.5 else read(*a)
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx,require_rank=True))
+
+    def test_room_ii_requires_second_crop_and_no_third_stem(self):
+        from hotel_resume import _read_room
+        tier='窃语与秘辛层级'
+        self.v.words.side_effect=lambda *a:[(tier+'难度'+('II' if a[-1]==3 else 'III'),110,171)]
+        self.assertEqual(_read_room(self.v,self.img),(None,True))
+        self.img[166:176,[177,181,182]]=210
+        self.assertEqual(_read_room(self.v,self.img),((tier,2),False))
+        self.img[166:176,186]=210
+        self.assertEqual(_read_room(self.v,self.img),((tier,3),False))
+        self.img[166:176,191]=210
+        self.assertEqual(_read_room(self.v,self.img),(None,True))
+
+    def test_pause_ii_only_correct_in_full_header(self):
+        ctx=('窃语与秘辛层级',2)
+        self.img[218:228,[183,184,188]]=210
+        self.pause[-1]=(ctx[0]+'难度II',110,222)
+        def read(img,x,*rest):
+            if x==18:return self.pause
+            if x==22:return self.options
+            return [(ctx[0]+'难度III',110,222)]
+        self.v.words.side_effect=read
+        self.assertEqual(pause_choice(self.v,self.img,2,ctx,require_rank=True),(ctx,(127,597)))
+        self.assertIsNone(pause_choice(self.v,self.img,2,(ctx[0],3)))
+        self.pause.append(('摩登时代层级难度II',110,222))
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+        self.pause.pop()
+        self.img[218:228,188]=0
+        self.assertIsNone(pause_choice(self.v,self.img,2,ctx))
+
+    def test_post_reset_reads_tighter_full_tier_at_fixed_position(self):
+        from hotel_resume import _read_room
+        tier='窃语与秘辛层级'
+        self.img[166:176,[177,181,182]]=210
+        def read(img,x,y,right,bottom,threshold,scale):
+            ok=(x,y,right,bottom,scale)==(26,156,202,184,3)
+            return [(tier+'难度'+('II' if ok else 'III'),110,171)]
+        self.v.words.side_effect=read
+        self.assertEqual(_read_room(self.v,self.img),((tier,2),False))
+        self.assertEqual(self.v.words.call_count,2)
+        self.img[166:176,186]=210
+        self.assertEqual(_read_room(self.v,self.img),((tier,3),False))
+
+    def test_dark_room_rechecks_ii_suffix_only_after_complete_tier(self):
+        from hotel_resume import _read_room
+        tier='窃语与秘辛层级'
+        self.img[166:176,[177,181,182]]=210
+        label=[(tier+'难度III',110,171)]
+        suffix=[('级难度II',150,170)]
+        def read(img,x,y,right,bottom,threshold,scale):
+            if (x,y,right,bottom,scale)==(124,154,203,182,2):return suffix
+            return label
+        self.v.words.side_effect=read
+        self.assertEqual(_read_room(self.v,self.img),((tier,2),False))
+        for text in ('II','级难度III','级难度IV','级难度I'):
+            suffix[:]=[(text,150,170)]
+            self.assertEqual(_read_room(self.v,self.img),(None,True))
+        suffix[:]=[('级难度II',150,170)]
+        label.clear()
+        self.assertEqual(_read_room(self.v,self.img),(None,False))
+
+    def test_pause_i_thin_stem_requires_header_gold_and_exact_new_read(self):
+        ctx=('摩登时代层级',1)
+        title=ctx[0]+'难度'
+        self.pause[-1]=(title+'I',110,222)
+        self.img[218:228,171]=(145,203,211)
+        suffix={1.5:'I',2.5:'',2:'',3:'「',3.5:'「'}
+        def read(img,x,*args):
+            if x==18:return self.pause
+            if x==22:return self.options
+            return [(title+suffix[args[-1]],110,222)]
+        self.v.words.side_effect=read
+        def probe(expected=None):
+            return pause_choice(self.v,self.img,2,expected,total_rooms=12,require_rank=True)
+        self.assertEqual(probe(),(ctx,(127,597)))
+        self.assertEqual(probe(ctx),(ctx,(127,597)))
+        for other in ((ctx[0],2),self.context):
+            self.assertIsNone(probe(other))
+        for scale,bad in ((1.5,'II'),(1.5,''),(3,'IIII'),(3,'V'),(3,'1')):
+            old=suffix[scale]
+            suffix[scale]=bad
+            self.assertIsNone(probe(ctx))
+            suffix[scale]=old
+        self.img[218:228,176]=198
+        self.assertIsNone(probe())
+        self.img[218:228,176]=0
+        self.img[218:228,171]=198
+        self.assertIsNone(probe())
+        self.img[218:228,171]=(145,203,211)
+        self.pause[-1]=(title+'II',110,222)
+        self.assertIsNone(probe())
+        self.pause[-1]=(title,110,222)
+        self.assertIsNone(probe())
+
+    def test_pause_i_header_missing_stem_needs_same_floor_and_tight_line(self):
+        ctx=('摩登时代层级',1)
+        title=ctx[0]+'难度'
+        self.pause[-1]=(title,110,222)
+        self.img[218:228,171]=(154,218,236)
+        alternate=self.pause[:-1]+[(title+'I',110,222)]
+        tight=[(title+'I',110,222)]
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return alternate if scale==1.5 else self.pause
+            if x==22:return self.options
+            if y==205 and right==186 and scale==2.5:return tight
+            return [(title+('「' if scale>=3 else ''),111,222)]
+        self.v.words.side_effect=read
+        def probe():
+            return pause_choice(self.v,self.img,2,total_rooms=12,require_rank=True)
+        self.assertEqual(probe(),(ctx,(127,597)))
+        # The same stem was misread as 「 on the room 11 pause panel.
+        self.pause[-1]=(title+'「',110,222)
+        self.assertEqual(probe(),(ctx,(127,597)))
+        for invalid in ('1','I「','II','V'):
+            self.pause[-1]=(title+invalid,110,222)
+            self.assertIsNone(probe())
+        self.pause[-1]=(title+'「',110,222)
+        for wrong in ('3/12','2/8',''):
+            alternate[2]=(wrong,61,148)
+            self.assertIsNone(probe())
+        alternate[2]=self.pause[2]
+        tight[0]=(title+'1',110,222)
+        self.assertIsNone(probe())
+        tight[0]=(title+'I',110,222)
+        alternate[-1]=(title+'II',110,222)
+        self.assertIsNone(probe())
+
+    def test_pause_ii_full_line_always_reads_iii_but_suffix_agrees_with_pixels(self):
+        tier='窃语与秘辛层级'
+        self.img[218:228,[183,184,188]]=210
+        self.pause[-1]=(tier+'难度III',110,222)
+        suffix=[('级难度II',164,223)]
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return self.pause
+            if x==22:return self.options
+            if (x,y,right,bottom,scale)==(132,201,217,245,2):return suffix
+            return self.pause[-1:]
+        self.v.words.side_effect=read
+        ctx=tier,2
+        def run(expected=ctx):
+            return pause_choice(self.v,self.img,2,expected,require_rank=True)
+        self.assertEqual(run(),(ctx,(127,597)))
+        self.assertIsNone(run((tier,3)))
+        self.assertIsNone(run(('摩登时代层级',2)))
+        for text in ('级难度III','难度II','II','级难度','级难度IV'):
+            suffix[:]=[(text,164,223)]
+            self.assertIsNone(run())
+        suffix[:]=[('级难度II',164,223)]
+        self.img[218:228,192]=210
+        self.assertIsNone(run())
+
+    def test_pause_glowing_door_requires_tight_tier_and_two_stems(self):
+        tier='窃语与秘辛层级'
+        self.img[218:228,[183,184,188]]=210
+        self.pause[-1]=(tier+'难度III',110,222)
+        tight=[(tier+'难度II',110,222)]
+        def read(img,x,y,right,bottom,threshold,scale):
+            if x==18:return self.pause
+            if x==22:return self.options
+            if x==132:return [('级难度III',164,223)]
+            if (x,y,right,bottom,scale)==(27,205,202,238,1.5):return tight
+            return self.pause[-1:]
+        self.v.words.side_effect=read
+        def check(rank=2):
+            return pause_choice(self.v,self.img,2,(tier,rank),require_rank=True)
+        self.assertEqual(check(),((tier,2),(127,597)))
+        self.assertIsNone(check(3))
+        for text in ('难度II','摩登时代层级难度II',tier+'难度I',tier+'难度III'):
+            tight[:]=[(text,110,222)]
+            self.assertIsNone(check())
+        tight[:]=[(tier+'难度II',110,222)]
+        self.img[218:228,192]=210
+        self.assertIsNone(check())
+
     def test_missing_continue_must_read_exact_local_caption(self):
         rows={18:self.pause,27:self.pause[-1:],22:self.options[1:],81:[('维续',111,537)]}
         self.v.words.side_effect=lambda img,x,*_:rows.get(x,[])
@@ -199,6 +468,19 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(r.watch(3,True,21).action,'menu')
         self.assertIsNone(r.watch(None,True,23))
         self.assertIsNone(r.watch(3,True,23.5))
+
+    def test_foreground_crossing_gets_a_longer_bounded_budget(self):
+        r=DoorRecovery()
+        self.assertIsNone(r.watch(7,True,0,approaching=True,foreground=True))
+        for t in (10.,20.,29.):
+            self.assertIsNone(r.watch(7,True,t,foreground=True))
+        # Thirty seconds is the first foreground deadline. Recent forward or
+        # heading progress extends it to sixty seconds, not indefinitely.
+        self.assertIsNone(r.watch(7,True,30.1,progress=True,foreground=True))
+        self.assertIsNone(r.watch(7,True,45.,progress=True,foreground=True))
+        self.assertIsNone(r.watch(7,True,59.9,foreground=True))
+        self.assertIn('过门超时',r.watch(7,True,60.2,foreground=True).label)
+        self.assertEqual(r.watch(7,True,60.7,foreground=True).action,'menu')
 
     def test_save_and_tier_lost_click_retry_only_while_same_page_persists(self):
         for key,point in [('save',(127,597)),('tier',(822,655))]:

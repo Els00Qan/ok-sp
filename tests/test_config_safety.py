@@ -28,6 +28,7 @@ class ConfigSafety(unittest.TestCase):
              patch('app.locate',return_value=0),patch('app.read_only',return_value=False), \
              patch.object(Capture,'preferred','WGC'):
             p=app.Panel()
+            self.addCleanup(app.dispose_closed_panel,p)
             p.timer.stop()
             p.window_monitor.stop()
             return p
@@ -195,6 +196,37 @@ class ConfigSafety(unittest.TestCase):
                 self.assertFalse(game.muted or audio._focus_timer.isActive())
                 self.assertTrue(all(key=='game' for key,_ in backend.set_calls))
             finally:p.close()
+
+    def test_audio_device_return_rescans_next_tick_without_waiting_for_backoff(self):
+        import ctypes
+        from ctypes.wintypes import MSG
+        from types import SimpleNamespace
+        from game_mute import _NoOutput
+        from panel_kit import FramelessWindow
+        backend=FakeBackend()
+        game=backend.add(123,'game')
+        with patch('game_mute._CoreAudio',return_value=backend), \
+                patch('game_mute.time',SimpleNamespace(monotonic=lambda:1.)), \
+                patch.object(FramelessWindow,'nativeEvent',return_value=(False,0)):
+            panel=self.panel()
+            try:
+                mute=panel.suite.audio.mute
+                with patch.object(backend,'sessions',side_effect=_NoOutput):
+                    mute.update(123,True)
+                msg=MSG()
+                msg.message=0x000F
+                panel.nativeEvent(b'windows_generic_MSG',ctypes.addressof(msg))
+                mute.update(123,True)
+                self.assertFalse(game.muted)
+                msg.message=0x0219
+                panel.nativeEvent(b'windows_generic_MSG',ctypes.addressof(msg))
+                self.assertFalse(game.muted)
+                mute.update(123,True)
+                self.assertTrue(game.muted)
+                mute.update(123,False)
+                self.assertFalse(game.muted)
+            finally:
+                panel.close()
 
     def test_mute_during_rotation_does_not_commit_temporary_plan(self):
         p=self.panel()

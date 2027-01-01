@@ -9,6 +9,7 @@ import time
 
 from config_store import atomic_write_text
 from hotel_stats import SprintHistory
+from hotel_resume import room_fraction
 
 
 class RoomTimes(dict):
@@ -78,7 +79,7 @@ class RoomTimer:
                     stage=='finish' or stamp-self.last_read>=.45):
                 # Do not add OCR work on the combat path or when steering toward a door.
                 self.last_read=stamp
-                text=''.join(t for t,_,_ in vision.words(img,19,95,106,128,.75,2.5)).replace(' ','')
+                text=room_fraction(vision,img).replace(' ','')
                 number,_,total=text.partition('/')
                 if total in ('8','12') and number.isdecimal() and int(number)<=int(total):
                     floor=int(number)

@@ -14,7 +14,7 @@ from vision import interaction_label
 from screen import CaptureUnavailable,StaleFrame
 from resilience import PauseBackoff
 from ui_guard import ClickHistory, UiOperation, trace_ui
-from vine_rules import BASE,DEFAULT_STRATEGY,STRATEGIES,FACE_CARDS,Rules,best,mark_key,plan
+from vine_rules import BASE,DEFAULT_STRATEGY,STRATEGIES,FACE_CARDS,Rules,best,mark_key,pattern,plan
 from vine_roles import role_policy
 from vine_shop import (COST,SHOP_EFFECTS,SLOTS,SEALS,SUPPORTED_SEALS,INFORMANT_WEIGHTS,
                        LAGERS,CLASSIC_SHOP,route_lagers,GROWTH_PRIORITIES,
@@ -24,7 +24,7 @@ from vine_entry import (PATH, Approach, activate_entry, entrance, marker, table_
                         reach_table, card_target, travel_target)
 from vine_route import (actor,character_page,cleared,locked,start_next,
                         difficulty_edge,english_target,same_begin,challenge_point)
-from vine_campaign import VineCampaignPlanner, difficulty_label, ensure_double_speed, scaled_pause
+from vine_campaign import VineCampaignPlanner, difficulty_label, detect_speed_state, ensure_double_speed, scaled_pause
 import vine_english
 from vine_vision import (HandSpacing,blank_prompt,counters,find,hand_layout,hand_size,hand_spacing,
                          informants,levels,lifted,match,preview,
@@ -569,6 +569,7 @@ class Vine:
         self.difficulty=None
         self._start_point=None
         self.owned=set()
+        self._preview_mismatch=None
         self.cunning=set()
         self.unscored=0
         self.pending_growth=None
@@ -590,8 +591,10 @@ class Vine:
         self.ui_pending=None
         self.ui_retry=None
         self.speed_2x_checked=False
-        self.campaign=VineCampaignPlanner() if (options.all_roles or options.advance) else None
+        self.speed_2x_attempted=False
+        self.campaign=VineCampaignPlanner() if options.all_roles else None
         self.campaign_cleared={}
+        self.campaign_totals={}
 
     def ui_finish(self,reason):
         if getattr(self,'ui_pending',None):
@@ -636,18 +639,48 @@ class Vine:
         return sent
 
     def pause(self,t):
-        wait_s=scaled_pause(t,speed_2x=bool(self.opt.speed_2x and self.running))
+        wait_s=scaled_pause(t,speed_2x=bool(self.opt.speed_2x and self.running and self.speed_2x_checked))
         if self.b.stop.wait(wait_s):raise core.AbortRequested('已停止红藤秘弈')
 
+    def table_speed(self,img):
+        # On a 720p table the 19 px caption is surrounded by decorative
+        # marks. A broad crop often loses the decimal or includes the purse.
+        rows=self.v.words(img,115,15,162,65,.70,3.5)
+        state,pt=detect_speed_state(rows)
+        # A missing decimal in "2.0x" can produce "20x". Only a separate,
+        # unambiguous 2x reading can confirm it. Never toggle on a guess.
+        if not rows or (len(rows)==1 and str(rows[0][0]).strip().lower().replace('×','x')=='20x'):
+            state,pt=detect_speed_state(self.v.words(img,115,15,162,65,.70,2.5))
+            if state!='2x':return '',None
+        if pt and 120<=pt[0]<=156 and 23<=pt[1]<=55:
+            return state,pt
+        return '',None
+
     def ensure_table_speed_2x(self,img):
-        if not self.opt.speed_2x or self.opt.advice or self.speed_2x_checked:
-            return False
-        rows=self.v.words(img,0,0,320,120,.70,1.5)
-        confirmed,clicked=ensure_double_speed(rows,lambda x,y:self.click(x,y,.35))
-        if confirmed:
-            self.speed_2x_checked=True
-            if clicked:
-                self.report('红藤 · 已切换至两倍速出牌 (2.0x)')
+        if not self.opt.speed_2x or self.opt.advice:return False
+        state,point=self.table_speed(img)
+        if state=='2x' and self.speed_2x_checked:return False
+        self.speed_2x_checked=False
+        if not state:return False
+        def toggle(x,y):
+            if getattr(self,'speed_2x_attempted',False):return False
+            self.speed_2x_attempted=True
+            def same_toggle():
+                fresh=self.sample()
+                if stage(gray(fresh),self.v)!='table':return False
+                observed,pt=self.table_speed(fresh)
+                return observed=='1x' and abs(x-pt[0])<=5 and abs(y-pt[1])<=5
+            return self.click(x,y,.35,entry_check=same_toggle)
+        already,clicked=ensure_double_speed([(state,*point)],toggle)
+        if not (already or clicked):return False
+        def double(a,g):
+            return stage(g,self.v)=='table' and self.table_speed(a)[0]=='2x'
+        # Never toggle a second time on a delayed frame. A later hand can
+        # independently confirm a late switch without another mouse gesture.
+        self.speed_2x_checked=bool(self.poll(double,1.2,2 if clicked else 1))
+        if clicked:
+            self.report('红藤 · 已切换至两倍速出牌 (2.0x)' if self.speed_2x_checked else
+                        '红藤 · 未核实两倍速，保持原等待时间')
         return clicked
 
     def sample(self):
@@ -1789,6 +1822,25 @@ class Vine:
                 raise core.BotError('纠偏后牌型预览仍与目标不符，未出牌')
             if shown==move.name:reason='预览已对，选牌位置不符'
             elif not picked:reason='选牌为空'
+            elif picked==target:
+                selected=[cards[i] for i in picked]
+                # Only a new family formed by combining suits can prove an
+                # unobserved alliance. A wrong pair or straight cannot.
+                if ('alliance' not in rules.informants and '同盟' not in self.owned
+                        and shown in ('同族','族中秘闻')
+                        and pattern(selected)!=shown and pattern(selected,alliance=True)==shown):
+                    self.owned.add('同盟')
+                    self._preview_mismatch=None
+                    self.report(f'红藤 · 牌型预览为「{shown}」，已识别并补记「同盟」状态，将按同盟规则重新计算')
+                    raise ResumablePageChange('已补记「同盟」状态，重新计算本手出牌')
+                sig=(nums,cards,target,shown)
+                if getattr(self,'_preview_mismatch',None)==sig:
+                    self.report(f'红藤 · 牌型预览持续与计算结果不符（预览「{shown}」，目标「{move.name}」），已停止避免死循环')
+                    raise core.AbortRequested(f'牌型预览持续与计算牌型不一致（预览「{shown}」，目标「{move.name}」），已停止，未出牌')
+                # Coffee.run creates a new Vine for the next retry. Preserve
+                # this key for this deal only, never across a new game.
+                self._preview_mismatch=sig
+                reason=f'多选或预览与目标不符（预览「{shown}」，目标「{move.name}」）'
             elif not set(picked)<set(target):reason='多选或预览与目标不符'
             elif len(target)-len(picked)!=1:reason='缺少的牌不是恰好一张'
             elif best([cards[i] for i in picked],rules).name!=shown:reason='预览与已选牌型矛盾'
@@ -1956,10 +2008,11 @@ class Vine:
         discard=move.name=='弃牌'
         action='discard' if discard else 'play'
         if discard:require(discards>0,'无弃牌次数')
-        def ready_to_submit(a,g):
+        def ready_to_submit(a,g,*,check_button=True):
             check_spacing(g)
             return (stage(g)=='table' and layout.matches(hand_layout(g,len(cards)))
-                    and lifted(g)==move.picks and match(g,action,.73)
+                    and lifted(g)==move.picks
+                    and (not check_button or match(g,action,.73))
                     and read_hand(a,allow_selected=True,known=cards)==cards)
         if not discard:
             shown=preview(self.v,chosen)
@@ -1969,6 +2022,7 @@ class Vine:
                 self.table_wait('牌型预览',lambda a,g:ready_to_submit(a,g) and preview(self.v,a)==move.name,
                                 '游戏预览与计算牌型不一致，未出牌',0)
         self.table_wait('出牌前选择',ready_to_submit,'手牌、选中状态或按钮已变化，未提交',2)
+        self._preview_mismatch=None
         self.last_play=nums,cards
         self._delivered_play=self._redeal=None
         self.pending_draw=discard,move.picks
@@ -1995,10 +2049,21 @@ class Vine:
                     return False
                 self.pause(.08)
         def press_ready():
-            # OCR and waiting belong to still_ready. After moving the pointer,
-            # recheck only the layout, faces, lifts and button in a fresh frame.
-            a=self.sample()
-            return ready_to_submit(a,gray(a))
+            # OCR and button matching belong to still_ready before pointer move.
+            # After moving onto SUBMIT_POINTS[action], foreground hover glow or
+            # WGC cursor capture can alter the button pixels directly under the
+            # pointer, so recheck stage, layout, lifts and faces only.
+            a=self.sample(); g=gray(a)
+            page=stage(g)
+            if page=='table':check_spacing(g)
+            layout_ok=layout.matches(hand_layout(g,len(cards)))
+            picked=lifted(g)
+            hand=read_hand(a,allow_selected=True,known=cards)
+            if page=='table' and layout_ok and picked==move.picks and hand==cards:
+                return True
+            core.log.warning('红藤按下前核对未通过 · 回合=%s 页面=%r 布局=%s 选中=%r 期望=%r 手牌=%r 期望=%r',
+                             current,page,layout_ok,picked,move.picks,hand,cards)
+            return False
         self.b.vine_press_check=press_ready
         try:
             sent=self.ui_click(action,'selection_verified',*SUBMIT_POINTS[action],
@@ -2029,9 +2094,6 @@ class Vine:
         # Advancing requires a verified return to selection. Repeating can
         # use the result screen's retry button, which preserves the difficulty.
         advance=again and (self.opt.advance or self.opt.all_roles)
-        if self.campaign and self.current_level:
-            role,idx=self.current_level
-            self.campaign_cleared=self.campaign.record_clear(self.campaign_cleared,role,idx+1)
         if not self.opt.claim and not settled:
             def after_skip(a,g):
                 s=stage(g,self.v)
@@ -2166,6 +2228,12 @@ class Vine:
         if money<5:return f'空闲行程剩余 {money} 点，不足 5 点，已停止'
         return ''
 
+    def progression_end(self):
+        if not self.opt.all_roles:return '没有后续已解锁角色'
+        require(self.campaign and self.campaign.verified_complete(self.campaign_cleared,self.campaign_totals),
+                '尚未核实全部角色的通关进度，已暂停推图')
+        return '已完成全部已解锁角色与难度'
+
     def summary(self,reason):
         count=str(self.started) if self.opt.auto_shares else f'{self.started}/{self.opt.max_starts}'
         spend=f'{self.spent}/{self.opt.budget}' if self.opt.budget and not self.opt.until_empty else str(self.spent)
@@ -2195,7 +2263,7 @@ class Vine:
         if state=='loss_receipt':
             self.retry_defeat(True)
         elif self.after_result(True,settled=True) is False:
-            return '没有后续已解锁角色'
+            return self.progression_end()
 
     def run(self):
         if self.completed_result is not None:return self.completed_result
@@ -2213,6 +2281,7 @@ class Vine:
     def clear_deal(self):
         self.shop_context=None
         self.owned.clear()
+        self._preview_mismatch=None
         self.cunning.clear()
         self._paired_ranks=set()
         self._moon_openers.clear()
@@ -2379,7 +2448,7 @@ class Vine:
                 if (self.opt.advance or self.opt.all_roles) and entry and s in ('start','hero'):
                     if not start_next(self,s,lambda g:stage(g,self.v),
                                       lambda g:selected_difficulty(g,self.v)):
-                        return self.summary('已完成全部已解锁角色与难度' if self.opt.all_roles else '没有后续已解锁角色')
+                        return self.summary(self.progression_end())
                     entry=False
                     last='start'
                     continue
@@ -2414,6 +2483,7 @@ class Vine:
                     self.ui_progress=None
                     self.pick_cancellations=0
                     self.speed_2x_checked=False
+                    self.speed_2x_attempted=False
                     playing=True
                     if self.opt.until_empty:
                         steps=230
@@ -2433,13 +2503,10 @@ class Vine:
                     last='start'
                     continue
                 if returned:
-                    if self.campaign and self.current_level:
-                        role,idx=self.current_level
-                        self.campaign_cleared=self.campaign.record_clear(self.campaign_cleared,role,idx+1)
                     if self.opt.advance or self.opt.all_roles:
                         if not start_next(self,s,lambda g:stage(g,self.v),
                                           lambda g:selected_difficulty(g,self.v)):
-                            return self.summary('已完成全部已解锁角色与难度' if self.opt.all_roles else '没有后续已解锁角色')
+                            return self.summary(self.progression_end())
                     else:self.same_difficulty(s)
                 elif s in nav:
                     require(entry,'已离开当前挑战，不会切换难度')
@@ -2606,7 +2673,7 @@ class Vine:
                     reason=self.budget_stop(money) if self.opt.auto_shares else ''
                     if reason and money<5:return self.summary(reason)
                     again=(limit is None or self.started<limit) and not reason
-                    if self.after_result(again) is False:return self.summary('没有后续已解锁角色')
+                    if self.after_result(again) is False:return self.summary(self.progression_end())
                     if not again:return self.summary(reason or '已达到开局次数')
                 else:raise core.BotError('不在可开始的牌局中，已停止')
                 if returned or s in ('claim','skip_pending','loss','lost_options'):

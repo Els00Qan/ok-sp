@@ -4,7 +4,6 @@ from tempfile import TemporaryDirectory
 import gc
 import json
 import unittest
-from PySide6.QtCore import QCoreApplication,QEvent
 from unittest.mock import patch
 import app
 import update_ui
@@ -87,8 +86,9 @@ class Schedule(unittest.TestCase):
         with TemporaryDirectory() as root:
             j=Journal(Path(root))
             request=command('-t 1 -e --headless'.split())
-            j.begin('daily',managed_free=True)
+            j.begin('daily',managed_free=True,daily_budget=0)
             j.dispatch()
+            j.record_daily_identity((42,77,100))
             j.accounts.open('daily',{'energy':0}).checkpoint('estate')
             self.assertFalse(j.can_resume_managed(request))
             self.assertTrue(Journal(j.path.parent).can_resume_managed(request))
@@ -198,6 +198,47 @@ class Schedule(unittest.TestCase):
             self.assertEqual(update_ui.newer_entries(entries,True),[entries[3],entries[2]])
 
 
+class ProfileChange(unittest.TestCase):
+    def test_switch_disposes_only_old_panel_before_next_window_uses_screen(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QDialog
+        from shiboken6 import isValid
+        qt=app.QApplication.instance() or app.QApplication([])
+        folder=Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch('app.CONFIG',folder))
+        self.enterContext(patch('app.Worker.loop'))
+        self.enterContext(patch('app.locate',return_value=0))
+        self.enterContext(patch('automation_ui.locate',return_value=0))
+        with (patch('pyappify.updates.uses_launcher',return_value=False),
+              patch('pyappify.is_package_install',return_value=False)):
+            old=app.Panel()
+        preference=old.close_launcher_after_start
+        old.timer.stop()
+        old.window_monitor.stop()
+        old.close()
+        other=QDialog()
+        other.deleteLater()
+        try:
+            app.dispose_closed_panel(old)
+            self.assertFalse(isValid(old))
+            self.assertFalse(isValid(preference))
+            self.assertTrue(isValid(other))
+        finally:
+            if isValid(other):qt.sendPostedEvents(other,QEvent.Type.DeferredDelete)
+        new=app.Panel()
+        new.timer.stop()
+        new.window_monitor.stop()
+        try:
+            for _ in range(3):
+                dialog=QDialog(new)
+                self.assertTrue(dialog.screen().availableGeometry().isValid())
+                dialog.deleteLater()
+                qt.sendPostedEvents(dialog,QEvent.Type.DeferredDelete)
+        finally:
+            new.close()
+            app.dispose_closed_panel(new)
+
+
 class Dispatch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -216,8 +257,7 @@ class Dispatch(unittest.TestCase):
         self.p=p=app.Panel()
         def dispose():
             p.close()
-            p.deleteLater()
-            QCoreApplication.sendPostedEvents(p,QEvent.Type.DeferredDelete)
+            app.dispose_closed_panel(p)
         self.addCleanup(dispose)
         p.timer.stop()
         p.window_monitor.stop()
@@ -348,6 +388,7 @@ class Dispatch(unittest.TestCase):
 
     def test_free_manager_interruption_resumes_checkpoints_without_payment(self):
         q,p=self.q,self.p
+        self.locate.return_value=42
         p.daily_spend.setChecked(True)
         p.daily_budget.setValue(210)
         args=command('-t 1 -e --headless'.split())
@@ -362,7 +403,8 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(q.command_problem(command('-t 1 --check-config'.split())))
         self.assertEqual(q.j.path.read_bytes(),original)
         p.manager_daily_budget.setChecked(True)
-        self.assertIn('--budget 0',q.command_problem(args))
+        self.assertEqual(q.command_problem(args),'')
+        self.assertIn('--budget 0',q.command_problem(command('-t 1 -e --budget 90'.split())))
         q.show_plan()
         self.assertIn('--budget 0',q.state.text())
         self.assertEqual(q.j.path.read_bytes(),original)
@@ -404,8 +446,7 @@ class Dispatch(unittest.TestCase):
                     self.assertEqual(resolve(command('-t 1 -e --budget=0'.split())).budget,0)
                 finally:
                     p.close()
-                    p.deleteLater()
-                    QCoreApplication.sendPostedEvents(p,QEvent.Type.DeferredDelete)
+                    app.dispose_closed_panel(p)
 
     def test_manager_never_raises_a_saved_cap_to_the_weekly_minimum(self):
         p,q=self.p,self.q

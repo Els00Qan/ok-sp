@@ -146,6 +146,8 @@ def trigger_pages(p,cfg):
             if key=='hotel':
                 for select in p.hotel_choices.values():
                     with QSignalBlocker(select):select.setCurrentIndex(0)
+                with QSignalBlocker(p.hotel_loops):
+                    p.hotel_loops.setValue(DEFAULTS['hotel_loops'])
                 with QSignalBlocker(p.hotel_budget):
                     p.hotel_budget.setValue(DEFAULTS['hotel_budget'])
                 with QSignalBlocker(p.hotel_drops):
@@ -163,8 +165,8 @@ def trigger_pages(p,cfg):
             elif name=='hotel_drops':
                 item=p.hotel_drops
                 item.currentIndexChanged.connect(p.sync)
-            elif name=='hotel_budget':
-                item=p.hotel_budget
+            elif name in ('hotel_budget','hotel_loops'):
+                item=getattr(p,name)
                 item.valueChanged.connect(p.sync)
             elif name in ('hold','dodge_ms','hotel_click_ms'):
                 item=extra
@@ -212,6 +214,7 @@ def trigger_pages(p,cfg):
         ('auto_interact','自动按 F 交互（测试）','开荒探索检测到安全采集、调查、开启或触碰提示时自动按 F 键，避开付费、删除或抽取确认。'),
         ('fast_travel','地图快速传送（测试）','打开地图并确认安全传送点时自动点击快速传送，战斗或敏感弹窗中不触发。')])
     p.hotel_delay=number(40,400,cfg['hotel_click_ms'],20,' ms')
+    p.hotel_loops=number(1,99,cfg.get('hotel_loops',1),1,' 次')
     p.hotel_budget=number(0,240,cfg['hotel_budget'],60,' 点')
     from hotel_chest import DROP_PAIRS
     from hotel_setup import ROMAN,TEAMS,TIERS
@@ -220,6 +223,7 @@ def trigger_pages(p,cfg):
             ('hotel_mode',[('完整通关','full'),('首房周常','weekly'),('四层速刷','elite')]),
             ('hotel_runs',[(f'{n} 局',n) for n in (90,1,2,3,5,10,30,60,150)]),
             ('hotel_free',[('手动领取','manual'),('领取可领档位','claim')]),
+            ('hotel_card_policy',[('平衡配卡','balanced'),('极致输出','damage'),('稳健生存','safe')]),
             ('hotel_level',[('沿用当前关卡','')]+[(t.removesuffix('层级'),t) for t in TIERS]),
             ('hotel_difficulty',[('沿用当前难度',0)]+[('难度 '+s,i) for i,s in enumerate(ROMAN) if i]),
             ('hotel_team',[(s,i) for i,s in enumerate(TEAMS)])):
@@ -235,9 +239,13 @@ def trigger_pages(p,cfg):
     if cfg['hotel_drops'] in DROP_PAIRS:
         p.hotel_drops.setCurrentIndex(1+list(DROP_PAIRS).index(cfg['hotel_drops']))
     p.hotel_go=control(RunIcon.PLAY,'运行任务',p.toggle_hotel,True)
-    p.hotel_status=add('hotel','开启「自动战斗」后长按普攻，技能和大招由游戏简化模式释放。未开启时仅连点普攻和处理已启用的防御。房间内接手不改游戏设置。商店和事件由你操作，{hotkey} 停止。',[
+    p.hotel_status=add('hotel','开启「自动战斗」后长按普攻，技能和大招由游戏简化模式释放。未开启时仅连点普攻和处理已启用的防御。房间内接手不改游戏设置。遇到无法核实的事件请手动处理。按 {hotkey} 停止。',[
         ('hotel_start','自动跑向沙漏并开战','分段靠近沙漏。开战提示持续存在时，最多补按一次交互键。'),
-        ('hotel_route','自动选卡和过门（测试）','需开启自动开战。对战多个敌人时，若长时间没有击败且出现防御提示，会尝试短暂侧移，最多两次。按阵容、增益和等级选卡，识别不全时选中间卡。后台自定义选卡键优先。选普通或困难战斗，跳过随机事件和无限战斗。必经补给房只通过，终点打首领。'),
+        ('hotel_route','自动选卡和过门（测试）','需开启自动开战。多名敌人长时间未被击败时，根据防御提示最多侧移两次。按阵容、增益和等级选卡，识别不全选中间卡。后台优先用自定义选卡键。优先普通或困难战斗，避开无限战斗。6/8 只剩事件门时进入，核对简体中文选项后只选安全免费项。补给房默认通过，可开启自动购买。终点打首领。'),
+        ('hotel_card_policy','选卡策略偏好','平衡配卡兼顾主轨共鸣与礼宾卡终伤；极致输出偏向进攻与核心主轨；稳健生存偏向护盾、治疗与减伤保主控。'),
+        ('hotel_free_refresh','低分选卡免费刷新（测试）','三选一最高分偏低且存在明确 0 消耗免费刷新按钮时，每轮自动免费刷新一次再选卡，绝不消耗付费货币。'),
+        ('hotel_auto_shop','补给商店自动购买（测试）','需同时开启自动开战和选卡过门。核对旅馆币、商品和价格后优先买礼宾卡，每次入住最多 6 件。无法核实购买结果时暂停。'),
+        ('hotel_retry_defeat','战败自动重新挑战（测试）','仅完整通关生效。连续两帧核对失败页后点击「重新挑战」，单局最多重试 2 次，绝不自动点终止并结算。'),
         ('hotel_grapple','过门时使用钩索（测试）','选定路线并确认 F 钩索提示后尝试一次，落地后重新找门。没有提示或使用其他交互键时步行。'),
         ('hotel_mode','运行模式','首房周常打完第 1 间结算。四层速刷在 5/12 精英房胜利后结算。速刷只新开客房，不领体力宝箱，功绩已满或未增长就停。'),
         ('hotel_runs','速刷最多局数','首房周常和四层速刷共用，达到局数就停。每局返回大厅复核周功绩，建议先试 1 局。'),
@@ -245,6 +253,7 @@ def trigger_pages(p,cfg):
         ('hotel_level','关卡选择','指定层级后可从大厅进入，沿用当前关卡时请先打开层级页。'),
         ('hotel_difficulty','难度选择','未解锁或无法核对时不入住。'),
         ('hotel_team','空队角色选择','保留当前关卡已有配队。四个位置全空时才用推荐搭档，指定队伍不可用时停止。'),
+        ('hotel_loops','循环运行次数','手动完整通关时可从大世界或待办进入旅馆。关闭住宿激励并开启通关返回后，每次确认退房回到大世界再继续。停止或失败不续跑，队列与速刷沿用各自的次数。'),
         ('hotel_return','通关后返回大世界','完整通关时处理完宝箱后退房，未领的宝箱无法补领。速刷时达到周上限或局数上限后从大厅返回大世界。'),
         ('hotel_claim','领取住宿激励','开启后寻找途中和通关宝箱，消耗精力领奖。关闭时跳过宝箱。'),
         ('hotel_drops','通关奖励','入住前从七种掉落中选两种。中途接手无法更换。'),
@@ -273,6 +282,8 @@ def daily_page(p,cfg):
         p.daily_auto_combat.setChecked(True)
         p.daily_spend.setChecked(False)
         p.manager_daily_budget.setChecked(False)
+        p.daily_skip_review.setChecked(False)
+        p.daily_replace_empty.setChecked(False)
         p.daily_group.setCurrentIndex(0)
         p.daily_name.setCurrentIndex(0)
         p.daily_tier.setCurrentIndex(0)
@@ -319,8 +330,14 @@ def daily_page(p,cfg):
     p.daily_spend=check('按预算清体力',cfg['daily_spend'],1,'记住勾选状态，按余额或固定上限刷历练，不购买或补充体力。')
     p.daily_estate=check('一键派遣',cfg['daily_estate'],2,'先领左上角地产收益，再打开右侧协助并一键派遣。进行中不召回。')
     p.daily_rewards=check('领取日常奖励',cfg['daily_rewards'],3,'历练和派遣后检查城中漫游，再领侦探行令和阶段计划')
-    p.manager_daily_budget=check('管家沿用助手体力设置',cfg['manager_daily_budget'],4,
+    p.daily_telegraph=check('每日发报领银币',cfg.get('daily_telegraph',False),4,'自动进入每日发报页填版提交领取免费银币，不消耗付费货币。')
+    p.daily_gift=check('同谋红心赠礼',cfg.get('daily_gift',False),5,'自动识别红心/喜欢标记的库存礼物赠送给同谋，绝不购买礼物。')
+    p.manager_daily_budget=check('管家沿用助手体力设置',cfg['manager_daily_budget'],6,
         '仅管家单次每日任务生效。未传预算时沿用助手的历练体力设置。显式 --budget 优先，包括 0。不会开启咖啡或消耗品。',span=2)
+    p.daily_skip_review=check('库存待核对时只做免费日常',cfg.get('daily_skip_review',False),8,
+        '保留待核对的账单和库存，跳过历练、咖啡、消耗品与赠礼。关闭时，显式预算和付费计划等待核对，管家默认任务沿用原处理。',span=2)
+    p.daily_replace_empty=check('自动重建空的每日队列',cfg.get('daily_replace_empty',False),10,
+        '管家或计划启动单次每日时，按当前设置重建没有进度和扣费的旧每日。已开账的预算、未决扣费、已完成步骤和多任务队列保留。',span=2)
     box.addWidget(choices)
     content.addWidget(p.daily_fee)
     targets=surface('inset')
@@ -356,14 +373,6 @@ def daily_page(p,cfg):
     field(box,'使用绿色消耗品补活跃','活跃不足 100、精力消耗不足 150 且任务为 0/1 时，使用库存最多的绿色消耗品 1 个。',p.daily_food)
     p.daily_extra_rewards=toggle(cfg.get('daily_extra_rewards',False),'领奖补全包')
     field(box,'日常领奖补全包','额外检查邮件一键领取、声望/成就/探索领奖，以及活动签到（开幕签到 / 十四日推演）。绝不触碰充值或破幕。',p.daily_extra_rewards)
-    p.daily_telegraph=toggle(cfg.get('daily_telegraph',False),'每日发报')
-    field(box,'每日发报领银币','自动进入每日发报页填版提交领取免费银币，不消耗付费货币。',p.daily_telegraph)
-    p.daily_gift=toggle(cfg.get('daily_gift',False),'同谋赠礼')
-    field(box,'同谋红心赠礼','自动识别红心/喜欢标记的库存礼物赠送给同谋，绝不购买礼物。',p.daily_gift)
-    p.daily_bounty=toggle(cfg.get('daily_bounty',False),'悬赏缉录')
-    field(box,'自动悬赏缉录','从公契栏接取悬赏委托、执行前置与线索观察、完成大悬赏并领奖返回。',p.daily_bounty)
-    p.daily_street_hunt=toggle(cfg.get('daily_street_hunt',False),'街头狩猎')
-    field(box,'自动刷狼人（街头狩猎）','直线往返巡检并逐条核对线索，自动排除普通路人、揭穿狼人目标后进入战斗。',p.daily_street_hunt)
     p.daily_exit=toggle(False,'完成后退出')
     field(box,'完成后退出','本次任务完成后关闭游戏、白银之城启动器及相关进程，再退出助手。',p.daily_exit)
     area=card(content)
@@ -386,7 +395,7 @@ def daily_page(p,cfg):
     form(area,Icon.ADD,'优先领双倍','最后只够一份时改领单倍。',p.daily_double)
     area.addWidget(caption('手动启动历练时沿用「自动战斗」的战斗模式、化解和闪避设置。队列和管家不使用测试循环。'))
     p.daily_options=(p.daily_launch,p.daily_estate,p.daily_rewards,p.daily_spend,p.manager_daily_budget,p.daily_coffee,p.daily_food,
-                     p.daily_extra_rewards,p.daily_telegraph,p.daily_gift,p.daily_bounty,p.daily_street_hunt,
+                     p.daily_extra_rewards,p.daily_telegraph,p.daily_gift,p.daily_skip_review,p.daily_replace_empty,
                      p.daily_group,p.daily_name,p.daily_fallback,p.daily_tier,p.daily_budget,p.daily_by_balance,p.daily_reserve,
                      p.daily_double,p.daily_auto_combat,p.daily_exit)
 
@@ -503,10 +512,11 @@ def daily_page(p,cfg):
     p.daily_budget.valueChanged.connect(edit_budget)
     p.daily_reserve.valueChanged.connect(summary)
     p.daily_by_balance.checkedChanged.connect(summary)
-    for option in (p.daily_spend,p.manager_daily_budget,p.daily_rewards,p.daily_launch,p.daily_estate):
+    for option in (p.daily_spend,p.manager_daily_budget,p.daily_rewards,p.daily_launch,p.daily_estate,
+                   p.daily_telegraph,p.daily_gift,p.daily_skip_review,p.daily_replace_empty):
         option.toggled.connect(summary)
-    for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_extra_rewards,p.daily_telegraph,
-                   p.daily_gift,p.daily_bounty,p.daily_street_hunt,p.daily_double,p.daily_exit):
+    for option in (p.daily_auto_combat,p.daily_coffee,p.daily_food,p.daily_extra_rewards,
+                   p.daily_double,p.daily_exit):
         option.checkedChanged.connect(summary)
     p.training_preview=training_preview
     training_preview()
@@ -554,10 +564,10 @@ def manual_pages(p,cfg):
     p.vine_retry=toggle(True,'失败后自动重试')
     field(box,'失败后自动重试','失败后继续挑战原关卡。关闭后首败即停。',p.vine_retry)
     p.vine_speed_2x=toggle(cfg.get('vine_speed_2x',False),'两倍速出牌')
-    field(box,'两倍速出牌','进入牌桌后自动检测并将倍速切至 2.0x，同时按比例缩短牌局动画等待。',p.vine_speed_2x)
+    field(box,'两倍速出牌','检测到 1.0x 时尝试切换，确认 2.0x 后才缩短出牌等待时间。',p.vine_speed_2x)
     p.vine_speed_2x.checkedChanged.connect(p.save_config)
-    p.vine_all_roles=toggle(cfg.get('vine_all_roles',False),'多角色连续推图（I–VIII）')
-    field(box,'多角色连续推图（I–VIII）','开启后按全 6 位角色、难度 I–VIII 自动推进已解锁最高关卡，通关当前角色全部难度后自动切换下一位角色。',p.vine_all_roles)
+    p.vine_all_roles=toggle(cfg.get('vine_all_roles',False),'多角色连续推图')
+    field(box,'多角色连续推图','按角色页显示的总关数逐关推进，当前角色打满后切换到下一位。核对完 6 位角色才判定全通。',p.vine_all_roles)
     p.vine_all_roles.checkedChanged.connect(p.save_config)
     p.vine_claim=toggle(False,'领取奖励')
     field(box,'领取奖励','消耗空闲行程，每份 5 点。按余额自动调整倍数，不足一份时停止。',p.vine_claim)
@@ -630,6 +640,48 @@ def manual_pages(p,cfg):
     p.cafe_mode.currentIndexChanged.connect(p.cafe_hint)
     p.cafe_reserve.valueChanged.connect(p.cafe_hint)
     p.cafe_hint()
+
+    def reset_bounty():
+        p.bounty_auto_combat.setChecked(True)
+        p.bounty_exit.setChecked(False)
+        msg = '等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'
+        if hasattr(p, 'set_bounty_status'):
+            p.set_bounty_status(msg)
+        else:
+            p.bounty_status.setText(i18n.translate_event(msg))
+    p.bounty_go=control(RunIcon.PLAY,'运行任务',p.start_bounty,True)
+    content=tasks.detail_page('bounty',p.bounty_go,reset_bounty)
+    box=tasks.forms['bounty']
+    p.bounty_auto_combat=toggle(cfg.get('bounty_auto_combat',True),'悬赏自动战斗')
+    field(box,'悬赏自动战斗','跟随「窗口采集 → 后台运行」。关闭此项后由你战斗，结束后助手继续后续步骤。',p.bounty_auto_combat)
+    p.bounty_auto_combat.checkedChanged.connect(p.save_config)
+    p.bounty_exit=toggle(False,'完成后退出')
+    field(box,'完成后退出','仅单独运行时生效。队列完成悬赏后继续下一项，不花盎司刷新。',p.bounty_exit)
+    p.bounty_status=caption(i18n.t('等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'),tr=False)
+    p._bounty_status_raw='等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'
+    content.addWidget(p.bounty_status)
+    p.bounty_options=(p.bounty_auto_combat,p.bounty_exit)
+
+    def reset_street_hunt():
+        p.street_hunt_auto_combat.setChecked(True)
+        p.street_hunt_exit.setChecked(False)
+        msg = '等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'
+        if hasattr(p, 'set_street_hunt_status'):
+            p.set_street_hunt_status(msg)
+        else:
+            p.street_hunt_status.setText(i18n.translate_event(msg))
+    p.street_hunt_go=control(RunIcon.PLAY,'运行任务',p.start_street_hunt,True)
+    content=tasks.detail_page('street_hunt',p.street_hunt_go,reset_street_hunt)
+    box=tasks.forms['street_hunt']
+    p.street_hunt_auto_combat=toggle(cfg.get('street_hunt_auto_combat',True),'街头狩猎自动战斗')
+    field(box,'街头狩猎自动战斗','跟随「窗口采集 → 后台运行」。关闭此项后由你战斗，结束后助手继续巡检。',p.street_hunt_auto_combat)
+    p.street_hunt_auto_combat.checkedChanged.connect(p.save_config)
+    p.street_hunt_exit=toggle(False,'完成后退出')
+    field(box,'完成后退出','本次任务完成后关闭游戏、白银之城启动器及相关进程，再退出助手。',p.street_hunt_exit)
+    p.street_hunt_status=caption(i18n.t('等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'),tr=False)
+    p._street_hunt_status_raw='等待开始  ·  跟随「后台运行」设置，{hotkey} 停止'
+    content.addWidget(p.street_hunt_status)
+    p.street_hunt_options=(p.street_hunt_auto_combat,p.street_hunt_exit)
 
 def capture(p,cfg):
     stack=page(p,'capture','窗口采集')

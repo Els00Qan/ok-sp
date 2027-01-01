@@ -16,6 +16,8 @@ COINIT_APARTMENTTHREADED=0x2
 RPC_E_CHANGED_MODE=ctypes.c_int32(0x80010106).value
 MUTE_CHECK_SECONDS=2.
 NO_OUTPUT_RETRY_SECONDS=60.
+RESTORE_RETRY_INTERVAL=2.
+RESTORE_RETRY_SECONDS=60.
 DEFAULT_BACKGROUND_MUTE=True
 
 
@@ -252,6 +254,7 @@ class GameMute:
         self._already=set()
         self._retry={}
         self._next_check=0.
+        self._retry_next=0.
 
     def _release_session(self,session):
         try:session.release()
@@ -266,13 +269,27 @@ class GameMute:
             except Exception:
                 # The old COM proxy may have expired during a device switch.
                 # Keep only its identity and retry with fresh proxies.
-                self._retry[key]=5
+                self._retry[key]=time.monotonic()+RESTORE_RETRY_SECONDS
                 logging.debug('恢复音频会话失败，稍后重试',exc_info=True)
             finally:self._release_session(session)
         self._already.clear()
 
-    def _retry_restore(self,active_pid=0):
-        for pid in {key[0] for key in self._retry if key[0]!=active_pid}:
+    def devices_changed(self):
+        # A device may return before the no-output backoff expires. Never
+        # enumerate COM sessions inside the Windows message handler.
+        self._next_check=self._retry_next=0.
+        if self._retry:
+            deadline=time.monotonic()+RESTORE_RETRY_SECONDS
+            self._retry=dict.fromkeys(self._retry,deadline)
+
+    def _retry_restore(self,active_pid=0,now=None):
+        # update() is periodic. Explicit ticks and the last attempt on close
+        # are immediate. Store only identities, never disconnected COM handles.
+        if now is not None and now<self._retry_next:return
+        pids={pid for (pid,_),deadline in self._retry.items()
+              if pid!=active_pid and (now is None or now<deadline)}
+        if pids and now is not None:self._retry_next=now+RESTORE_RETRY_INTERVAL
+        for pid in pids:
             try:
                 for session in self._backend.sessions(pid):
                     try:
@@ -283,10 +300,6 @@ class GameMute:
                     except Exception:logging.debug('重试恢复音频会话失败',exc_info=True)
                     finally:self._release_session(session)
             except Exception:logging.debug('重新查找待恢复的音频会话失败',exc_info=True)
-            for key in list(self._retry):
-                if key[0]!=pid:continue
-                self._retry[key]-=1
-                if not self._retry[key]:del self._retry[key]
 
     def _apply(self,pid,sessions):
         for session in sessions:
@@ -317,14 +330,14 @@ class GameMute:
         now=time.monotonic()
         if mute and type(pid) is int and self._active and pid==self._pid and now<self._next_check:return
         self._next_check=now+interval
-        self.tick(pid,mute)
+        self.tick(pid,mute,now=now)
 
-    def tick(self,pid,mute):
+    def tick(self,pid,mute,*,now=None):
         if self._closed:return
         # Never truncate a fractional or oversized identifier to another app.
         if type(pid) is not int or not 0<pid<=0xffffffff:pid=0
         mute=bool(mute) and pid>0
-        if self._retry:self._retry_restore(pid if mute else 0)
+        if self._retry:self._retry_restore(pid if mute else 0,now=now)
         if not mute:
             try:self._restore()
             finally:

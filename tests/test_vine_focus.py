@@ -5,6 +5,7 @@ from unittest.mock import Mock, call, patch
 
 import win32con as wc
 
+import actions
 from coffee import Bridge, core
 from vine import ResumablePageChange
 from tests.test_vine_takeover import screen
@@ -556,12 +557,13 @@ class FocusSwitch(WindowFixture):
         self.win.PostMessage.assert_not_called()
 
     def test_entry_key_only_if_table_still_close(self):
+        key=(actions.SCANS['F'],actions.VIRTUAL['F'])
         self.b.raw()
         self.focus(1)
         with patch('coffee.marker',return_value='close') as marker:
             self.b.interact('F')
         self.assertEqual(marker.call_count,2)
-        self.assertEqual(self.send.call_args_list,[call('F',False),call('F',True)])
+        self.assertEqual(self.send.call_args_list,[call('F',False,binding=key),call('F',True,binding=key)])
         self.focus(2)
         with patch('coffee.marker',return_value='near'),self.assertRaisesRegex(core.AbortRequested,'入口状态变化'):
             self.b.interact('F')

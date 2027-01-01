@@ -631,7 +631,7 @@ class Coffee(QObject):
                                         'rhythm_runs','round','seen','used_cards','pending_draw',
                                         'marks','levels','pending_levels','last_play','pick_cancellations',
                                         'skipped_seals','unscored','pending_growth','read_levels',
-                                        '_paired_ranks','_moon_openers',
+                                        '_paired_ranks','_moon_openers','_preview_mismatch',
                                         'started','done','spent','shop_entered','deal_stage','completed_result'):
                                 if not hasattr(v,key):continue
                                 value=getattr(v,key,None)

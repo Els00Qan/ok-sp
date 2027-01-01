@@ -46,6 +46,7 @@ SAVED_LOGIN='请手动点击「一键登录」 · 正在持续识别，登录后
 CHARACTER='请手动处理角色选择、创建或命名 · 完成后自动继续识别'
 TITLE_WAIT='国际服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
 CHILD_TITLE_MOVE='国际服 · 子会话标题页仍无开始提示，已再次发送后台鼠标移动，等待复核'
+CHILD_CURSOR_MOVE='子会话 · 已轻移鼠标唤醒标题页，等待新的开始提示'
 TITLE_WAIT_CN='国服 · 未识别到完整的 CLICK TO START，请手动检查标题页，正在持续识别'
 TITLE_MOVE='已向游戏标题页发送一次鼠标移动，等待确认开始提示'
 TITLE_CHECK='国服 · 已核实标题和菜单，等待开始提示。若仍未出现，将再次核对后尝试进入一次'
@@ -775,7 +776,15 @@ def pressed():
     return any(down(k) for k in (1,2,4,16,17,18,91,92,hotkey_vk()))
 
 
-def wake_login_cursor(identity,stop,*,mouse_guard=False,until=None):
+def _input_stamp():
+    try:
+        stamp=win32api.GetLastInputInfo()
+        return stamp if type(stamp) is int else None
+    except (OSError,win32api.error):
+        return None
+
+
+def wake_login_cursor(identity,stop,*,mouse_guard=False,until=None,allow_visible=False,child_layout=None):
     """True after a move, False if unnecessary, None to discard a stale frame."""
     h=identity[0]
     def ready():
@@ -784,14 +793,57 @@ def wake_login_cursor(identity,stop,*,mouse_guard=False,until=None):
                 and w.IsWindowEnabled(h) and not pressed()
                 and (until is None or (time.monotonic()<until and not down(hotkey_vk()))))
     try:
-        if w.GetCursorInfo()[0]!=0:return False
+        initial=w.GetCursorInfo()
+        if not isinstance(initial,tuple) or len(initial)!=3:return False
+        flag,_,pos=initial
+        reposition=None
+        # A visible cursor may belong to another app even when the game is
+        # foreground. Only nudge on a title hint, over the game itself, or
+        # inside an isolated managed child session when the target is uncovered.
+        if flag:
+            if flag!=1 or not allow_visible:return False
+            if w.WindowFromPoint(pos)!=h:
+                from managed_session import active_child_session
+                if child_layout is None or not active_child_session():return False
+                x,y=client_point(child_layout,(1286,1018))
+                if not (0<=x<child_layout.width and 0<=y<child_layout.height):return False
+                if w.GetClientRect(h)!=(0,0,child_layout.width,child_layout.height):return False
+                goal=w.ClientToScreen(h,(x,y))
+                if w.WindowFromPoint(goal)!=h:return False
+                reposition=goal
         if not ready():return None
         last=win32api.GetLastInputInfo()
+        if reposition is not None and type(last) is not int:return False
+        def unchanged():
+            current=w.GetCursorInfo()
+            if not isinstance(current,tuple) or len(current)!=3:return False
+            state,_,here=current
+            if state!=flag:return False
+            if not flag:return True
+            if here!=pos:return False
+            if reposition is not None:
+                from managed_session import active_child_session
+                return (active_child_session() and w.WindowFromPoint(reposition)==h
+                        and w.GetClientRect(h)==(0,0,child_layout.width,child_layout.height))
+            return w.WindowFromPoint(here)==h
         if (stop.wait(.35) or last!=win32api.GetLastInputInfo()
-                or w.GetCursorInfo()[0]!=0 or not ready()):return None
+                or not unchanged() or not ready()):return None
+        moved=False
         with mouse_gesture(h,mouse_guard,foreground=True):
-            if (mouse_guard or until is not None) and (not ready() or w.GetCursorInfo()[0]!=0):return None
-            win32api.mouse_event(wc.MOUSEEVENTF_MOVE,3,0,0,0)
+            if (flag or mouse_guard or until is not None) and (not ready() or not unchanged()):return None
+            if flag and last!=win32api.GetLastInputInfo():return None
+            try:
+                if reposition is not None:
+                    win32api.SetCursorPos(reposition)
+                    moved=True
+                    if not ready() or w.GetCursorPos()!=reposition or w.WindowFromPoint(reposition)!=h:
+                        return None
+                win32api.mouse_event(wc.MOUSEEVENTF_MOVE,3,0,0,0)
+            finally:
+                if moved and w.GetForegroundWindow()==h and not pressed():
+                    here=w.GetCursorPos()
+                    if here in (reposition,(reposition[0]+3,reposition[1])):
+                        win32api.SetCursorPos(pos)
         return True
     except (OSError,win32api.error):
         return False
@@ -801,11 +853,64 @@ def _child_title_input():
     """A change to real input or the active Windows session invalidates a delayed wake."""
     from managed_session import active_child_session
     if not active_child_session():return None
+    return _input_stamp()
+
+
+def wake_child_title_cursor(client,layout,stop,*,until=None,retry_input=None,mouse_guard=False):
+    """Nudge the cursor inside an isolated child session without changing focus.
+
+    Returns one of: 'no_desktop', 'input_blocked', 'sent_visible', 'sent_hidden'.
+    """
+    from managed_session import active_child_session
+    if not active_child_session():return 'no_desktop'
+    h=client[0]
+    try:foreground=w.GetForegroundWindow()
+    except (OSError,win32api.error):return 'input_blocked'
+    def ready():
+        return (active_child_session() and not stop.is_set() and not pressed() and not down(hotkey_vk())
+                and is_game(h) and locate()==h and game_identity(h)==client
+                and not read_only(h) and not w.IsIconic(h) and w.IsWindowEnabled(h)
+                and w.GetForegroundWindow()==foreground and foreground!=h
+                and w.GetClientRect(h)==(0,0,layout.width,layout.height)
+                and (until is None or time.monotonic()<until))
     try:
-        stamp=win32api.GetLastInputInfo()
-        return stamp if type(stamp) is int else None
+        initial=w.GetCursorInfo()
+        if not isinstance(initial,tuple) or len(initial)!=3:return 'no_desktop'
+        flag,_,pos=initial
+        if flag not in (0,1):return 'input_blocked'
+        last=_child_title_input()
+        if last is None:return 'no_desktop'
+        if retry_input is not None and last!=retry_input:return 'input_blocked'
+        if not ready():return 'input_blocked'
+        x,y=client_point(layout,(1286,1018))
+        if not (0<=x<layout.width and 0<=y<layout.height):return 'input_blocked'
+        goal=w.ClientToScreen(h,(x,y))
+        if w.WindowFromPoint(goal)!=h:return 'input_blocked'
+        def unchanged():
+            current=w.GetCursorInfo()
+            if not isinstance(current,tuple) or len(current)!=3:return False
+            state,_,here=current
+            return state==flag and here==pos and w.WindowFromPoint(goal)==h
+        if stop.wait(.12) or _child_title_input()!=last or not unchanged() or not ready():
+            return 'input_blocked'
+        moved=False
+        with mouse_gesture(h,mouse_guard,foreground=False):
+            if _child_title_input()!=last or not unchanged() or not ready():return 'input_blocked'
+            try:
+                win32api.SetCursorPos(goal)
+                moved=True
+                if not ready() or w.GetCursorPos()!=goal or w.WindowFromPoint(goal)!=h:
+                    return 'input_blocked'
+                win32api.mouse_event(wc.MOUSEEVENTF_MOVE,3,0,0,0)
+                stop.wait(.06)
+            finally:
+                if moved and active_child_session() and w.GetForegroundWindow()==foreground and not pressed():
+                    here=w.GetCursorPos()
+                    if here in (goal,(goal[0]+3,goal[1])):
+                        win32api.SetCursorPos(pos)
+        return 'sent_visible' if flag==1 else 'sent_hidden'
     except (OSError,win32api.error):
-        return None
+        return 'input_blocked'
 
 
 def wake_background_title(client,layout,stop,*,foreground=False,until=None,retry_input=None):
@@ -904,6 +1009,36 @@ def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guar
     """Retry a verified monthly page once without taking foreground focus."""
     if cue.kind not in CARDS or not cue.monthly_days or not cue.point:return 'changed'
     return _retry_background(identity,cue,layout,stop,refresh,cursor_sync,mouse_guard=mouse_guard)
+
+
+def retry_monthly_foreground(identity,cue,layout,stop,refresh,*,mouse_guard=False,idle_input=None,valid=None):
+    """Retry a verified foreground monthly page once after idle stability checks."""
+    if cue.kind not in CARDS or not cue.monthly_days or not cue.point:return 'changed'
+    h=identity[0]
+    if valid is None:valid=is_game
+    def ready():
+        return (not stop.is_set() and valid(h) and owner(h)==identity and locate()==h
+                and not read_only(h) and w.GetForegroundWindow()==h and not w.IsIconic(h)
+                and w.IsWindowEnabled(h) and not pressed() and not down(hotkey_vk())
+                and w.GetClientRect(h)==(0,0,layout.width,layout.height))
+    if not ready():return 'changed'
+    stamp=_input_stamp()
+    if stamp is None or (idle_input is not None and stamp!=idle_input):return 'changed'
+    try:
+        cursor=w.GetCursorPos()
+    except (OSError,win32api.error):
+        return 'changed'
+    if stop.wait(.35) or not ready():return 'changed'
+    try:
+        if _input_stamp()!=stamp or w.GetCursorPos()!=cursor:return 'changed'
+    except (OSError,win32api.error):
+        return 'changed'
+    if not refresh():return 'changed'
+    try:
+        if not ready() or _input_stamp()!=stamp or w.GetCursorPos()!=cursor:return 'changed'
+    except (OSError,win32api.error):
+        return 'changed'
+    return 'sent' if click(identity,cue.point,layout,stop,valid,False,mouse_guard=mouse_guard) else 'changed'
 
 
 def retry_title(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False,valid=None):
@@ -1079,6 +1214,7 @@ class Entry(QObject):
         cams=(Capture(),Capture(validator=valid_launcher))
         flow=Flow()
         pending_card=None
+        fg_pending_card=None
         pending_confirm=None
         card_retried=set()
         allow_start=(not retry_identity and getattr(getattr(self,'plan',None),'launch',True)
@@ -1104,6 +1240,7 @@ class Entry(QObject):
         checked_clients=set()
         cn_client=global_client=None
         child_wake=None
+        child_cursor_wake=None
         focus_tried=set()
         cursor_woken=set()
         failed_wakes={}
@@ -1124,11 +1261,11 @@ class Entry(QObject):
         def pause(key,reason):
             # Keep the same flow, owner and issued-click budget. No old cue
             # or account sample may count toward the next two-frame check.
-            nonlocal pause_until,paused_owner,first_uid,pending_card,world_since
+            nonlocal pause_until,paused_owner,first_uid,pending_card,fg_pending_card,world_since
             seconds=pauses.next(key,now,task='entry')
             pause_until=now+seconds
             paused_owner=paused_owner or last_game
-            flow.previous=flow.pending_enter=pending_card=world_since=None
+            flow.previous=flow.pending_enter=pending_card=fg_pending_card=world_since=None
             first_uid=''
             if key=='deadline' and last_title and last_title==last_game:
                 show(f'标题页超时 · {int(seconds)} 秒后复核大世界（{pauses.count}/{TITLE_RECHECK_LIMIT}） · 可手动进入，助手不再点击或重启游戏')
@@ -1180,6 +1317,7 @@ class Entry(QObject):
             while not self.stop.wait(.23):
                 # Carry the one retry across consecutive, verified hints only.
                 pending_wake,child_wake=child_wake,None
+                pending_child_cursor,child_cursor_wake=child_cursor_wake,None
                 now=time.monotonic()
                 if down(hotkey_vk()):return STOP
                 if read_only_until is not None and now>=read_only_until:
@@ -1381,10 +1519,12 @@ class Entry(QObject):
                 bg=w.GetForegroundWindow()!=h
                 if w.IsIconic(h):
                     flow.previous=None
+                    fg_pending_card=None
                     show('日常暂停 · 请还原官方启动器' if launcher else '日常暂停 · 请还原游戏窗口')
                     continue
                 if not valid(h) or (bg and not background):
                     flow.previous=None
+                    fg_pending_card=None
                     show('切回官方启动器后继续' if launcher else '日常暂停 · 请切回游戏窗口，导航需要前台')
                     continue
                 if reader is None:reader=Vision()
@@ -1405,6 +1545,7 @@ class Entry(QObject):
                 if (layout,bg)!=previous_layout:
                     flow.previous=None
                     title_wake=None
+                    fg_pending_card=None
                     previous_layout=layout,bg
                 if not launcher:img=layout.frame(img)
                 cue=self.detect(img,launcher,reader)
@@ -1423,10 +1564,16 @@ class Entry(QObject):
                 if not valid(h) or (w.GetForegroundWindow()!=h)!=bg or owner(h)!=identity or w.IsIconic(h):
                     flow.previous=None
                     title_wake=None
+                    fg_pending_card=None
                     continue
                 if pending_card and (not bg or pending_card[:2]!=(identity,layout)
                                      or not pending_card[2].matches(cue)):
                     pending_card=None
+                if fg_pending_card and (bg or fg_pending_card[:2]!=(identity,layout)
+                                        or not fg_pending_card[2].matches(cue)
+                                        or pressed() or not w.IsWindowEnabled(h)
+                                        or _input_stamp()!=fg_pending_card[4]):
+                    fg_pending_card=None
                 if getattr(self,'account_locked',False) and (cue.kind in (*LOGIN_HINTS,'enter','confirm')
                                                              or cue.stage=='title_hint'):
                     return '轮换期间登录状态改变，请重新核对账号'
@@ -1491,6 +1638,11 @@ class Entry(QObject):
                         and not manual_login and pending_wake[:2]==(self.run_identity,layout)
                         and w.IsWindowEnabled(h) and not pressed() and _child_title_input()==pending_wake[3]):
                     child_wake=pending_wake
+                if (pending_child_cursor and cue.stage=='title_hint' and bg and not watch and not pinned
+                        and not manual_login and pending_child_cursor[:2]==(self.run_identity,layout)
+                        and allow_start and not matched and (profile.international or title)
+                        and w.IsWindowEnabled(h) and not pressed() and _child_title_input()==pending_child_cursor[3]):
+                    child_cursor_wake=pending_child_cursor
                 stable=flow.stable(identity,cue)
                 if not stable:
                     world_since=now if cue.kind=='world' else None
@@ -1556,16 +1708,21 @@ class Entry(QObject):
                           and not getattr(self,'account_locked',False) and now-captured<=INPUT_FRAME_MAX_AGE
                           and (identity,'enter') not in flow.used and wake_key not in cursor_woken)
                 if may_wake and not bg and (auto_login or cue.kind=='enter' or cue.stage=='title_hint'):
-                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard,until=input_until)
+                    hint=cue.stage=='title_hint' and not watch
+                    woke=wake_login_cursor(identity,self.stop,mouse_guard=mouse_guard,until=input_until,
+                                           allow_visible=hint,child_layout=layout if hint else None)
                     if woke:
                         cursor_woken.add(wake_key)
-                        show('登录 · 已轻移隐藏鼠标，重新核对登录画面')
+                        if hint:
+                            trace_ui('entry','title_wake','sent')
+                            show(TITLE_MOVE)
+                        else:show('登录 · 已轻移隐藏鼠标，重新核对登录画面')
                     if woke is not False:
                         flow.previous=None
                         continue
                 if cue.stage=='title_hint':
-                    # A visible cursor can also leave the caption asleep. Use
-                    # window messages for that case, including in a child session.
+                    # Keep the client-local path for background and child
+                    # sessions, and when the physical cursor is outside the game.
                     evidence='cn_logo' if title else 'menu_only'
                     if evidence not in title_evidence:
                         title_evidence.add(evidence)
@@ -1578,22 +1735,38 @@ class Entry(QObject):
                         sent=wake_background_title(self.run_identity,layout,self.stop,
                                                    until=input_until,retry_input=stamp)
                         trace_ui('entry','title_wake','retried' if sent else 'cancelled')
+                        if sent and _child_title_input()==stamp:
+                            child_cursor_wake=(self.run_identity,layout,time.monotonic()+TITLE_MOVE_RETRY_DELAY,stamp)
                         show(CHILD_TITLE_MOVE if sent else TITLE_WAIT)
+                        continue
+                    if child_cursor_wake and now>=child_cursor_wake[2]:
+                        stamp=child_cursor_wake[3]
+                        child_cursor_wake=flow.previous=None
+                        status=wake_child_title_cursor(self.run_identity,layout,self.stop,
+                                                       until=input_until,retry_input=stamp,mouse_guard=mouse_guard)
+                        trace_ui('entry','child_title_wake',status)
+                        show(CHILD_CURSOR_MOVE if status in ('sent_visible','sent_hidden')
+                             else TITLE_WAIT if profile.international else TITLE_WAIT_CN)
                         continue
                     if may_wake and (now<failed_wakes.get(wake_key,0.) or pressed()
                                      or (bg and now+TITLE_ACTIVATION_WAIT>=input_until)):
                         show(TITLE_WAIT if profile.international else TITLE_WAIT_CN)
                         continue
                     stamp=None
-                    if (may_wake and bg and profile.international and not watch
-                            and global_client==self.run_identity):
+                    # #76 is the CN logo with an empty caption. A domestic
+                    # sidebar alone must never arm a desktop cursor movement.
+                    if (may_wake and bg and not watch and not matched and
+                            ((profile.international and global_client==self.run_identity)
+                             or (title and profile.rotation_allowed and cn_client==self.run_identity))):
                         stamp=_child_title_input()
                     if may_wake and wake_background_title(self.run_identity,layout,self.stop,
                                                           foreground=not bg,until=input_until):
                         cursor_woken.add(wake_key)
                         if stamp is not None:
-                            child_wake=(self.run_identity,layout,time.monotonic()+TITLE_MOVE_RETRY_DELAY,stamp)
-                        if bg and profile.rotation_allowed and cn_client==self.run_identity:
+                            delayed=(self.run_identity,layout,time.monotonic()+TITLE_MOVE_RETRY_DELAY,stamp)
+                            if profile.international:child_wake=delayed
+                            else:child_cursor_wake=delayed
+                        elif bg and profile.rotation_allowed and cn_client==self.run_identity:
                             title_wake=(self.run_identity,layout,time.monotonic())
                         trace_ui('entry','title_wake','sent')
                         show('国际服 · 已向后台标题页发送鼠标移动，等待确认开始提示' if bg and profile.international else TITLE_MOVE)
@@ -1684,6 +1857,15 @@ class Entry(QObject):
                         trace_ui('entry',cue.kind,'blocked',elapsed_ms=elapsed*1000)
                         pause(cue.kind,f'小月卡{name}页仍在，不重复点击')
                         continue
+                    if fg_pending_card and now-captured<=INPUT_FRAME_MAX_AGE:
+                        current_uid=read_uid(task_frame(img),reader,digits=len(profile.uid) or 10)
+                        if current_uid!=fg_pending_card[3]:
+                            fg_pending_card=None
+                            if current_uid:
+                                finish_card('account_changed')
+                                return '月卡账号 UID 发生变化，请手动核对后继续'
+                        else:
+                            fg_pending_card=(*fg_pending_card[:5],fg_pending_card[5]+1)
                     if pending_card and elapsed>=2 and now-captured<=INPUT_FRAME_MAX_AGE:
                         account_changed=False
                         def refresh_card():
@@ -1726,6 +1908,50 @@ class Entry(QObject):
                             else:
                                 finish_card('cancelled')
                                 show('小月卡 · 窗口、画面或输入已变化，已取消补点')
+                    elif (fg_pending_card and fg_pending_card[5]>=2 and elapsed>=2
+                          and now-captured<=INPUT_FRAME_MAX_AGE):
+                        account_changed=False
+                        expected_uid=fg_pending_card[3]
+                        expected_cue=fg_pending_card[2]
+                        idle_stamp=fg_pending_card[4]
+                        def refresh_fg_card():
+                            nonlocal account_changed
+                            checked=time.monotonic()
+                            try:raw=cams[0].grab(h)
+                            except RuntimeError:return False
+                            if Viewport.detect(raw)!=layout:return False
+                            frame=layout.frame(raw)
+                            fresh=self.detect(frame,False,reader)
+                            if not (cue.matches(fresh) and expected_cue.matches(fresh)):return False
+                            current_uid=read_uid(task_frame(frame),reader,digits=len(profile.uid) or 10)
+                            if current_uid!=expected_uid:
+                                account_changed=bool(current_uid)
+                                return False
+                            end=time.monotonic()
+                            return end-checked<=INPUT_FRAME_MAX_AGE and end-flow.monthly_time<=8
+                        retry_of=card_operation.op_id if card_operation else None
+                        finish_card('no_response')
+                        card_operation=UiOperation('entry',cue.kind,'card_retry',bg,retry_of=retry_of)
+                        def same_card_client(hwnd):
+                            return (is_game(hwnd) and game_identity(hwnd)==self.run_identity
+                                    and time.monotonic()-flow.monthly_time<=8)
+                        result=retry_monthly_foreground(identity,cue,layout,self.stop,refresh_fg_card,
+                                                        mouse_guard=mouse_guard,idle_input=idle_stamp,
+                                                        valid=same_card_client)
+                        card_operation.dispatch('sent' if result=='sent' else 'not_sent')
+                        fg_pending_card=None
+                        card_retried.add(cue.kind)
+                        if account_changed:
+                            finish_card('account_changed')
+                            return '月卡补点前账号 UID 发生变化，未继续操作'
+                        trace_ui('entry',cue.kind,'retried' if result=='sent' else 'cancelled',elapsed_ms=elapsed*1000)
+                        if result=='sent':
+                            flow.monthly_time=time.monotonic()
+                            name='领取' if cue.kind=='monthly' else '关闭'
+                            show(f'小月卡 · {name}页已在前台补点一次 · 等待页面变化')
+                        else:
+                            finish_card('cancelled')
+                            show('小月卡 · 窗口、画面或输入已变化，已取消补点')
                     continue
                 if cue.kind=='connecting':
                     show('正在连接服务器 · 等待加载')
@@ -1793,6 +2019,11 @@ class Entry(QObject):
                         monthly_owner=identity
                     if bg and not launcher and cue.monthly_days and cue.kind not in card_retried:
                         pending_card=(identity,layout,cue)
+                    elif (not bg and not launcher and cue.monthly_days and monthly_uid
+                          and cue.kind not in card_retried):
+                        stamp=_input_stamp()
+                        if stamp is not None:
+                            fg_pending_card=(identity,layout,cue,monthly_uid,stamp,0)
                     label='点击领取' if cue.kind=='monthly' else '点击空白区域关闭'
                     watch=now+150,f'小月卡 · 已点「{label}」，仍未确认后续页面','enter'
                     mode='后台消息' if bg else '前台左键'

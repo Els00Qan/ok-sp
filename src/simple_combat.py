@@ -209,6 +209,7 @@ class Setup:
     def __init__(self):
         self.verified=False
         self.ready=False
+        self.uncertain=None
         self.history=[]
         self.last=None
         self.count=0
@@ -225,7 +226,35 @@ class Setup:
         self.deadline=None
         self.last=None
         self.count=0
-        self.history=[]
+        if self.uncertain is None:self.history=[]
+
+    def mark_uncertain(self,step,now):
+        self.last=None
+        self.count=0
+        # Navigation that was already retryable still consumes one attempt.
+        # Keep the same delays, scroll limit and adjacent-tab checks.
+        if step.action.startswith('scroll') or step.label.startswith(SWITCH_TAB):
+            self.next_at=now+.55
+            self.history.append(step)
+        else:
+            self.uncertain=step
+
+    def _advanced(self,img,step):
+        # Only reached on an uncertain press. Re-read the page rather than
+        # retaining screenshots or inferring success from a coordinate change.
+        prev=self.uncertain
+        if prev.label==step.label:return False
+        g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
+        state=page(g)
+        if not state and step.label in ('打开游戏菜单','自动战斗就绪'):state='world'
+        if prev.label=='打开游戏菜单':return state=='menu'
+        if prev.label=='打开游戏设置':return state in ('settings','combat')
+        if prev.label==VERIFIED:return state in ('menu','world')
+        if prev.label==LEAVE_MENU:return state=='world'
+        if state!='combat':return False
+        if prev.label in EXPANSIONS:
+            return step.label==EXPANSIONS[prev.label] and find(g,'open',ARROW_X,prev.y,dy=3)
+        return EXPANSIONS.get(step.label)!=prev.label
 
     def propose(self,img):
         g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
@@ -246,7 +275,7 @@ class Setup:
             if not state and self.history and self.history[-1].label==LEAVE_MENU:
                 return Step('自动战斗就绪')
             return None
-        if self.history and self.history[-1].label in EXPANSIONS:
+        if not self.uncertain and self.history and self.history[-1].label in EXPANSIONS:
             # A posted click is not proof the dropdown opened. Only a matching
             # option with its selection mark, or the same still-closed row,
             # can authorize another click. Never follow a shifted row.
@@ -286,9 +315,20 @@ class Setup:
             self.count=0
             return None
         if self.deadline is None:self.deadline=now+35
+        if self.uncertain and not self._advanced(img,step):
+            self.last=None
+            self.count=0
+            return None
         self.count=self.count+1 if step==self.last else 1
         self.last=step
         if self.count<2:return None
+        if self.uncertain:
+            pending,self.uncertain=self.uncertain,None
+            if pending.label==VERIFIED:
+                # From now on propose() must interpret this as the exit path.
+                self.record(pending,now)
+                return None
+            self.history.append(pending)
         if not step.action:
             self.ready=True
             return step

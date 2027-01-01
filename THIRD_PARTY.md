@@ -7,6 +7,7 @@ OK-SP 是独立维护的《白银之城》辅助工具。项目使用下列组�
 | 组件 | 用途 | 来源与说明 |
 | --- | --- | --- |
 | [SilverWiki 白银之城非官方中文数据库](https://silverwiki.pages.dev/) | 角色、外观、物品、技能和旅馆选卡匹配 | 感谢 SilentAutumn（一曲清秋_Autumn）整理资料。离线索引保存编号、名称、分类、培养关联、头像特征和技能图标轮廓。原图和完整说明仅用于本地整理，游戏图像归原权利人所有。技能摘要与选卡优先级由 OK-SP 整理。 |
+| [白银之城 Wiki 旅馆事件](https://sp.csxylic.com/hotel/events/) | 旅馆事件与选项识别 | [mc-ctrl/SilverPalaceWiki 数据快照](https://github.com/mc-ctrl/SilverPalaceWiki/blob/49d14ff40a69fe4d934da7a639aea72d32422c08/WikiOutput/hotel.json)。仅提取界面短标签、对话指纹、事件编号和分支条件，未附整段剧情、图片或网站程序。助手自行决定选项，不推断具体奖励。 |
 | [SilverPalace.life 蓝舌技能页](https://silverpalace.life/zh-hant/characters/skink/skills/#skill-10103) | 蓝舌绝技图标识别 | 用于补充技能 10103 的轮廓。离线索引记录来源和原文件校验值，运行时读取本地轮廓。 |
 | [Gloaming02/silverpalace-auto](https://github.com/Gloaming02/silverpalace-auto) | 红藤秘弈补牌推演与末手决策参考 | 参考[策略设计](https://github.com/Gloaming02/silverpalace-auto/tree/4adeadae3c4447825361ec185c0d352c5e1f01ca)，由 OK-SP 独立实现。 |
 | [comtypes](https://github.com/enthought/comtypes) | Windows 本机子会话控件 | MIT License |

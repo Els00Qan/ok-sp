@@ -128,6 +128,20 @@ class PassStallExit(TestCase):
         self.assertEqual(r.page.call_args.kwargs['retries'],1)
         r.click.assert_not_called()
 
+    def test_tasks_to_track_without_a_receipt_never_counts(self):
+        r=self.route()
+        r.page=Mock(return_value='pass_track')
+        with self.assertRaises(roam.ReviewRequired):r.pass_finish('pass_tasks')
+        r.click.assert_not_called()
+        self.assertEqual(r.free,0)
+
+    def test_tasks_to_track_after_a_real_overlay_counts_once(self):
+        r=self.route()
+        r.page=Mock(side_effect=['got','pass_track'])
+        r.pass_finish('pass_tasks')
+        r.click.assert_called_once_with(640,661)
+        self.assertEqual(r.free,1)
+
     def test_unexpected_track_page_after_claim_stops_final_without_claim_count(self):
         r=self.route()
         r.page=Mock(return_value='pass_tasks')

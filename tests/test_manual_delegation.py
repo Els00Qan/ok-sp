@@ -105,6 +105,94 @@ class ManualDelegation(InputFixture):
         self.assertTrue(self.attack.posted)
         self.send.assert_not_called()
 
+    def background_axis(self):
+        r=self.prepare('Q(.5), switch(2)')
+        self.mode('background')
+        r.director.background=True
+        r.state['dispatch_impl']=actions.background_input
+        for cfg in (self.cfg,r.cfg):
+            cfg.update(background=True,combat_background=True)
+        return r
+
+    def test_background_typing_does_not_cancel_held_skill_or_block_down(self):
+        r=self.background_axis()
+        self.manual.update((81,49))
+        self.assertTrue(self.control(10.45))
+        self.assertTrue(self.control(10.55))
+        self.assertEqual(self.count(wc.WM_KEYDOWN),1)
+        self.assertEqual(r.director.rotation.held,{'Q':'trial_up:Q'})
+        self.manual.update((1,17))
+        self.control(10.65)
+        self.assertEqual(self.count(wc.WM_KEYUP),0)
+        r.director.release_holds()
+        self.assertEqual(self.count(wc.WM_KEYUP),1)
+        self.send.assert_not_called()
+
+    def test_background_still_honors_assistant_hotkey(self):
+        self.background_axis()
+        self.manual.add(actions.hotkey_vk())
+        self.control(10.45)
+        self.assertEqual(self.count(wc.WM_KEYDOWN),0)
+        self.send.assert_not_called()
+
+    def test_background_dispatch_still_stops_on_actual_focus_change(self):
+        self.background_axis()
+        self.mode('foreground')
+        self.control(10.45)
+        self.assertEqual(self.count(wc.WM_KEYDOWN),0)
+        self.send.assert_not_called()
+
+    def test_physical_interact_does_not_consume_other_windows_execution_prompt(self):
+        r=self.background_axis()
+        self.manual.add(actions.VIRTUAL['F'])
+        with patch('rotation_driver.resolve_interaction_key',return_value='F'):
+            r.director.execute_edge(self.h,r.cfg,r.state['dispatch'],lambda:True,
+                                    (720,1280,3),10.45)
+        self.assertEqual(r.moves,['F'])
+        self.assertEqual(self.count(wc.WM_KEYDOWN),1)
+        self.assertEqual(self.count(wc.WM_KEYUP),1)
+        self.send.assert_not_called()
+
+    def test_no_foreground_owner_cannot_override_manual_input(self):
+        r=self.background_axis()
+        self.win.GetForegroundWindow.return_value=0
+        self.manual.add(81)
+        self.control(10.45)
+        self.assertEqual(self.count(wc.WM_KEYDOWN),0)
+        self.assertFalse(r.moves)
+
+    def test_same_process_dialog_cannot_override_manual_input(self):
+        r=self.background_axis()
+        self.manual.update((81,actions.VIRTUAL['F']))
+        with patch.object(actions.win32process,'GetWindowThreadProcessId',return_value=self.owner), \
+                patch('rotation_driver.resolve_interaction_key',return_value='F'):
+            self.control(10.45)
+            r.director.execute_edge(self.h,r.cfg,r.state['dispatch'],lambda:True,
+                                    (720,1280,3),10.55)
+        self.assertEqual(self.count(wc.WM_KEYDOWN),0)
+        self.assertFalse(r.moves)
+
+    def test_foreground_owner_change_during_dispatch_revokes_background_key(self):
+        r=self.background_axis()
+        self.manual.add(81)
+        def changed(*args,**kwargs):
+            self.win.GetForegroundWindow.return_value=22
+            return actions.background_input(*args,**kwargs)
+        r.state['dispatch_impl']=changed
+        self.control(10.45)
+        self.assertEqual(r.moves,['trial_down:Q'])
+        self.assertEqual(self.count(wc.WM_KEYDOWN),0)
+        self.send.assert_not_called()
+
+    def test_physical_interact_still_wins_in_foreground(self):
+        r=self.prepare('Q(.5), switch(2)')
+        self.manual.add(actions.VIRTUAL['F'])
+        with patch('rotation_driver.resolve_interaction_key',return_value='F'):
+            r.director.execute_edge(self.h,r.cfg,r.state['dispatch'],lambda:True,
+                                    (720,1280,3),10.45)
+        self.assertFalse(r.moves)
+        self.send.assert_not_called()
+
     def test_daily_director_receives_current_route(self):
         from rotation_driver import Director
         from tests.test_defense_routes import DefenseRoutes, frame

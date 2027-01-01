@@ -112,7 +112,8 @@ class ReadOnlyPause(TestCase):
 
     def test_queue_expiry_keeps_sent_set_and_rechecks_the_destination(self):
         r=self.route()
-        phases=iter([('receipt',(467,659)),('receipt',(467,659)),('world',())])
+        r.frame=Mock(return_value=None)
+        phases=iter([('receipt',(467,659))]*3+[('world',())])
         def stable(read,*args,**kwargs):
             value=read(None)
             if value is None:raise daily.ObservationTimeout()
@@ -120,7 +121,11 @@ class ReadOnlyPause(TestCase):
         r.stable.side_effect=stable
         with patch('queue_handoff.exit_step',side_effect=phases):
             self.assertEqual(handoff.return_world(r,'vine',False),'world')
-        r.click.assert_called_once_with(467,659)
+        r.frame.assert_called_once()
+        r.click.assert_called_once()
+        self.assertEqual(r.click.call_args.args,(467,659))
+        with patch('queue_handoff.exit_step',return_value=('world',())):
+            self.assertIsNone(r.click.call_args.kwargs['nav_check'](None))
         r.send.assert_not_called()
         self.assertAlmostEqual(sum(c.args[0] for c in r.wait.call_args_list),3.)
 

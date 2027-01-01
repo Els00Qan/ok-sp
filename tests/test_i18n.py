@@ -113,6 +113,21 @@ class I18nCoreTest(unittest.TestCase):
         for bad in (None, '', 'fr_FR', 123, []):
             self.assertEqual(i18n.normalize_language(bad), 'zh_CN')
 
+    def test_verified_hotel_daily_and_vine_events_keep_counts(self):
+        i18n.set_language('en_US')
+        for event,n in [('希尔伯特旅馆 · 补给商店 · 已采购 5 件，返回房间','5'),
+                        ('希尔伯特旅馆 · 补给商店 · 购买 Card9','Card9'),
+                        ('多角色推图 · 切换到角色 02','02'),
+                        ('日常 · 每日发报 中断，未重复操作 · 已停止日常',''),
+                        ('日常 · 额外领奖 结果待核对',''),
+                        ('活动签到 · 未核实领取回执，已暂停，未重复领取',''),
+                        ('邮件领取 3 次','3'),
+                        ('街头狩猎 · 未核实战斗结果，已核实击杀 1 只（排除路人 7 名）','7')]:
+            with self.subTest(event=event):
+                translated=i18n.translate_event(event)
+                self.assertNotRegex(translated,r'[一-龥{}]')
+                self.assertIn(n,translated)
+
     def test_coffee_hint_and_recovery_messages(self):
         i18n.set_language('en_US')
         self.assertIn('Start Brewing', i18n.t('尚未启动，核对领奖和保留体力后点右上角「开始制作」'))
@@ -242,6 +257,66 @@ class I18nCoreTest(unittest.TestCase):
             self.assertNotEqual(translated, msg, f'Not translated: {msg}')
             self.assertFalse(CJK_RE.search(translated), f'Leftover CJK in {msg!r} -> {translated!r}')
 
+    def test_hotel_door_short_phrases_keep_existing_translation(self):
+        i18n.set_language('en_US')
+        prefix = '希尔伯特旅馆 · '
+        phrases = [
+            '银色门框侧移未生效',
+            '银色门框侧移已达上限',
+            '核对是否过门',
+            '侧移对准银色门框',
+            '核对侧移对准银色门框',
+            '穿过已对准的房门',
+            '核对穿过已对准的房门',
+        ]
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                translated = i18n.translate_event(prefix + phrase)
+                self.assertTrue(translated.startswith("Hilbert's Hotel · "), translated)
+                self.assertFalse(CJK_RE.search(translated), translated)
+        self.assertIn('Sidestepping to line up with the silver doorway',
+                      i18n.translate_event(prefix + '核对侧移对准银色门框'))
+        i18n.set_language('zh_CN')
+        for phrase in phrases:
+            self.assertEqual(i18n.translate_event(prefix + phrase), prefix + phrase)
+
+    def test_street_hunt_reasons_translate_fixed_and_counted_reasons(self):
+        i18n.set_language('en_US')
+        reasons = [
+            '巡逻连续无进展，已安全停止',
+            '巡逻画面持续无位移，已安全停止',
+            '连续等待 0 次无进展，已安全停止',
+            '连续等待 6 次无进展，已安全停止',
+            '连续等待 12 次无进展，已安全停止',
+            '巡逻画面在相同位置反复切换 0 次无新进展，已安全停止',
+            '巡逻画面在相同位置反复切换 4 次无新进展，已安全停止',
+            '巡逻画面在相同位置反复切换 17 次无新进展，已安全停止',
+        ]
+        for reason in reasons:
+            msg = f'街头狩猎 · {reason}，已核实击杀 3 只（排除路人 2 名）'
+            with self.subTest(reason=reason):
+                translated = i18n.translate_event(msg)
+                self.assertFalse(CJK_RE.search(translated), translated)
+                self.assertIn('Street Hunt · ', translated)
+                self.assertIn('Verified kills 3', translated)
+                self.assertIn('bystanders excluded 2', translated)
+                for number in re.findall(r'\d+', reason):
+                    self.assertIn(number, translated)
+        verified = i18n.translate_event(
+            '街头狩猎 · 未核实战斗结果，已核实击杀 1 只（排除路人 7 名）')
+        self.assertEqual(
+            verified,
+            'Street Hunt · Battle outcome unverified. Verified kills 1, bystanders excluded 7.',
+        )
+        unknown_reason = '未记录的新理由'
+        unresolved = i18n.translate_event(
+            f'街头狩猎 · {unknown_reason}，已核实击杀 1 只（排除路人 7 名）')
+        self.assertIn(unknown_reason, unresolved)
+        i18n.set_language('zh_CN')
+        for reason in reasons:
+            msg = f'街头狩猎 · {reason}，已核实击杀 3 只（排除路人 2 名）'
+            self.assertEqual(i18n.translate_event(msg), msg)
+
     def test_opening_handoff_and_nested_status_keep_capture_details(self):
         import entry
         import onboarding
@@ -285,6 +360,7 @@ class I18nPanelIntegrationTest(unittest.TestCase):
             p = app.Panel()
             p.timer.stop()
             p.window_monitor.stop()
+            self.addCleanup(app.dispose_closed_panel,p)
             self.addCleanup(p.close)
             return p
 

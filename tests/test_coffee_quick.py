@@ -183,7 +183,12 @@ class CoffeeQuick(TestCase):
         buttons=[('继续制作',127,597),('退出经营',127,657)]
         modal=[('结束经营',639,276),('是否结束当前的日常营业关卡？',636,352),
                ('取消',526,426),('确认',755,425)]
-        self.v.words.side_effect=[[('666',1220,40)],title,buttons,title,buttons,modal,modal,[]]
+        def words(img,x,*args):
+            if not self.b.interact.called and x==1184:return [('666',1220,40)]
+            if not self.b.click.called:return {24:title,79:buttons}.get(x,[])
+            if self.b.click.call_count==1 and x==385:return modal
+            return []
+        self.v.words.side_effect=words
         self.task.end_service(666)
         self.b.interact.assert_called_once_with('menu')
         self.assertEqual([c.args[0] for c in self.b.click.call_args_list],[(127,657),(755,425)])
@@ -202,7 +207,8 @@ class CoffeeQuick(TestCase):
         from screen import StaleFrame
         self.b.background=True
         self.v.words.return_value=[('666',1220,40)]
-        self.b.grab.side_effect=[self.frame,self.frame,self.frame,StaleFrame()]+[scene()]*12
+        after_exit=Mock(side_effect=[StaleFrame()]+[scene()]*12)
+        self.b.grab.side_effect=lambda:after_exit() if self.b.click.called else self.frame
         delays=[]
         def wait(delay):
             if delay>=3:delays.append(delay)

@@ -837,10 +837,10 @@ index 0000000..f56ff77
 +    }
 +}
 diff --git a/src-tauri/src/portable.rs b/src-tauri/src/portable.rs
-index 3c3e343..670b975 100644
+index 3c3e343..9cb7e4f 100644
 --- a/src-tauri/src/portable.rs
 +++ b/src-tauri/src/portable.rs
-@@ -1,9 +1,60 @@
+@@ -1,9 +1,85 @@
 -//! Portable archives start the bundled interpreter without starting Tauri.
 +//! Interactive HTTP and ZIP installs use Tauri. Tasks still start the bundled interpreter.
 +use crate::package_ui::{self, Launch};
@@ -872,7 +872,32 @@ index 3c3e343..670b975 100644
 +    if meta_path.is_file() {
 +        package_ui::restore_preferences(&mut app, &serde_json::from_slice(&fs::read(meta_path)?)?)?;
 +    }
++    // Some pre-Standard installs persisted the platform as the profile.
++    // Resolve it before either the native UI or the headless launcher reads it.
++    let yaml = dir.join("working/pyappify.yml");
++    if app.name == "ok-sp" && legacy_profile(&app.current_profile) && yaml.is_file() {
++        let config = App::from_yaml(&fs::read_to_string(yaml)?)?;
++        migrate_profile(&mut app, &config);
++    }
 +    Ok(app)
++}
++
++fn legacy_profile(name: &str) -> bool {
++    let name = name.trim();
++    name.eq_ignore_ascii_case("Windows") || name.eq_ignore_ascii_case("Win32")
++}
++
++fn migrate_profile(saved: &mut App, config: &App) {
++    // Never select an arbitrary first profile or rewrite app.json. In
++    // particular, a real Windows profile in another package stays untouched.
++    if saved.name == "ok-sp"
++        && config.name == saved.name
++        && legacy_profile(&saved.current_profile)
++        && config.profiles.len() == 1
++        && config.profiles[0].name == "Standard"
++    {
++        saved.current_profile.clone_from(&config.profiles[0].name);
++    }
 +}
 +
 +pub fn start_package(dir: &Path, method: &str, target: &str) -> Result<()> {
@@ -902,7 +927,7 @@ index 3c3e343..670b975 100644
  pub fn try_launch() -> bool {
      let Ok(exe) = env::current_exe() else {
          return false;
-@@ -13,28 +64,63 @@ pub fn try_launch() -> bool {
+@@ -13,28 +89,63 @@ pub fn try_launch() -> bool {
      };
      let app_dir = root.join("data/apps").join(name);
      let package = app_dir.join("pyappify-package.json").is_file();
@@ -974,7 +999,7 @@ index 3c3e343..670b975 100644
      let working = dir.join("working");
      let yaml = working.join("pyappify.yml");
      let config = if yaml.is_file() {
-@@ -50,22 +136,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -50,22 +161,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
          entry.starts_with(working.canonicalize()?) || entry.starts_with(python.canonicalize()?),
          "Entry point outside the portable app"
      );
@@ -1028,7 +1053,7 @@ index 3c3e343..670b975 100644
      }
      let mut command = if entry
          .extension()
-@@ -91,11 +201,23 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -91,11 +226,23 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
              command.env_remove(key);
          }
      }
@@ -1052,7 +1077,7 @@ index 3c3e343..670b975 100644
      } else if !dir.join("repo").exists() {
          if let Some(version) = &saved.current_version {
              command
-@@ -103,17 +225,46 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
+@@ -103,17 +250,116 @@ fn launch(exe: &Path, dir: &Path, package: bool) -> Result<()> {
                  .env("PYAPPIFY_APP_STARTING_VERSION", version);
          }
      }
@@ -1082,8 +1107,78 @@ index 3c3e343..670b975 100644
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::waits_for_result;
++    use super::{migrate_profile, package_ui, waits_for_result, App};
 +    use std::ffi::OsString;
++
++    #[test]
++    fn legacy_profile_is_resolved_before_strict_startup() {
++        let config = App::from_yaml("name: ok-sp\nprofiles: [{name: Standard}]").unwrap();
++        for alias in ["Windows", "win32", " WINDOWS "] {
++            let mut saved = config.clone();
++            let manifest = serde_json::json!({"app":"ok-sp","profile":alias,"version":"v1.0.1"});
++            package_ui::restore_preferences(&mut saved, &manifest).unwrap();
++            assert!(config.require_profile(&saved.current_profile).is_err());
++            migrate_profile(&mut saved, &config);
++            assert_eq!(saved.current_profile, "Standard");
++            assert!(config.require_profile(&saved.current_profile).is_ok());
++            assert_eq!(saved.current_version.as_deref(), Some("v1.0.1"));
++        }
++    }
++
++    #[test]
++    fn profile_migration_never_guesses_or_overrides_a_real_profile() {
++        let mut saved = App::from_yaml("name: ok-sp\nprofiles: [{name: Standard}]").unwrap();
++        for profiles in [
++            "[{name: Windows}, {name: Standard}]",
++            "[{name: Standard}, {name: Other}]",
++            "[{name: Standard}, {name: Standard}]",
++            "[{name: Custom}]",
++        ] {
++            let config = App::from_yaml(&format!("name: ok-sp\nprofiles: {profiles}")).unwrap();
++            saved.current_profile = "Windows".into();
++            migrate_profile(&mut saved, &config);
++            assert_eq!(saved.current_profile, "Windows");
++        }
++        let config = saved.clone();
++        saved.current_profile = "Unknown".into();
++        migrate_profile(&mut saved, &config);
++        assert!(config.require_profile(&saved.current_profile).is_err());
++        saved.name = "different".into();
++        saved.current_profile = "Windows".into();
++        migrate_profile(&mut saved, &config);
++        assert_eq!(saved.current_profile, "Windows");
++    }
++
++    #[test]
++    fn installed_legacy_profile_uses_current_yaml_without_disk_writes() {
++        use std::{env, fs};
++        let dir = env::temp_dir().join(format!("ok-sp-legacy-profile-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        fs::create_dir(dir.join("working")).unwrap();
++        let state = dir.join("app.json");
++        let json = r#"{"name":"ok-sp","current_profile":"Windows","last_start":null}"#;
++        fs::write(&state, json).unwrap();
++        let yaml = "name: ok-sp\nprofiles: [{name: Standard, main_script: app.py}]";
++        fs::write(dir.join("working/pyappify.yml"), yaml).unwrap();
++        let manifest = dir.join("pyappify-package.json");
++        for meta in [
++            None,
++            Some(r#"{"app":"ok-sp","version":"v1.0.1"}"#),
++            Some(r#"{"app":"ok-sp","version":"v1.0.1","profile":"Windows"}"#),
++        ] {
++            if let Some(text) = meta {
++                fs::write(&manifest, text).unwrap();
++            }
++            let saved = super::read_saved(&dir).unwrap();
++            let config = App::from_yaml(yaml).unwrap();
++            let profile = config.require_profile(&saved.current_profile).unwrap();
++            assert_eq!(profile.main_script, "app.py");
++            assert_eq!(fs::read_to_string(&state).unwrap(), json);
++        }
++        fs::write(&manifest, r#"{"app":"other","profile":"Windows"}"#).unwrap();
++        assert!(super::read_saved(&dir).is_err());
++        fs::remove_dir_all(dir).unwrap();
++    }
 +
 +    #[test]
 +    fn only_wait_for_one_shot_commands() {
@@ -1104,7 +1199,7 @@ index 3c3e343..670b975 100644
  }
 
  /// Verify and restore the package's files from its full ZIP with the bundled Python client.
-@@ -148,7 +299,7 @@ fn repair(exe: &Path, dir: &Path, working: &Path, python: &Path, package: bool)
+@@ -148,7 +394,7 @@ fn repair(exe: &Path, dir: &Path, working: &Path, python: &Path, package: bool)
  }
 
  /// Bring the main window of a process running this app's interpreter to the front.

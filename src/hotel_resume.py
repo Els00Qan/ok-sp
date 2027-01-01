@@ -1,20 +1,53 @@
 """Recover a lost hotel exit without ever registering or checking out."""
 import re
+import cv2
 import numpy as np
 from hotel_setup import TIERS, ROMAN, names, level_info, tier_target, StayRetry
-from hotel_route import NAV_RECHECK_MAX, PREFIX, floor_number, room_view, scenery_delta
+from hotel_route import NAV_RECHECK_MAX, floor_number, room_view, scenery_delta
 from vision import Seen
 import detail_log
+from hotel_protocol import PREFIX,PAUSE_LABEL
 
 SEARCH_TIMEOUT=10.
 CROSSING_TIMEOUT=20.
 CROSSING_LIMIT=30.
+# Foreground input saves the game at the room entrance and needs separate
+# camera alignment after the countdown. On slow OCR that legitimately takes
+# longer than the background budget; keep a bounded but more generous one.
+FOREGROUND_CROSSING_TIMEOUT=30.
+FOREGROUND_CROSSING_LIMIT=60.
 FINAL_STEP_GRACE=4.
 PROGRESS_WINDOW=5.
 # The room HUD and the "choose a door" objective are already back during
 # the game's five second countdown. Movement would cancel the relocation.
 RESET_HOLD=6.5
-PAUSE_LABEL=PREFIX+'找门或过门超时 · 打开暂停菜单'
+# A repeated change of the live room context during pause confirmation is not
+# progress. Stop after a few fresh disagreements instead of returning the same
+# "核对" prompt forever.
+CONTEXT_CHANGE_LIMIT=3
+
+
+def room_fraction(v,img):
+    """OCR the top-left room progress digits; callers validate the text."""
+    if v is None or img is None:return ''
+    return ''.join(t for t,_,_ in v.words(img,19,95,106,128,.75,2.5))
+
+
+def pause_header(v,img,scale=2):
+    """The normalized pause-page header used by recovery decisions."""
+    return names(v,img,(18,25,337,250),scale)
+
+
+def pause_page(v,img):
+    """Return truthy header rows only when the pause page is visible."""
+    if v is None:return []
+    try:
+        header=v.words(img,18,25,337,250,.78,2)
+        if any(t=='暂停中' for t,_,_ in header) and any(t=='进度' for t,_,_ in header):
+            return header
+    except Exception:
+        return []
+    return []
 
 
 def three_stems(img,x,y):
@@ -29,6 +62,134 @@ def three_stems(img,x,y):
             and any(all(abs(b.mean()-p-offset)<=1.5 for b,p in zip(groups,(2,7,11)))
                     for offset in (0,3))
             and bars.sum()<=63)
+
+
+def _verified_two(v,img,tier,*,pause,header=()):
+    """A phantom third I needs two clean strokes and a separate exact II read."""
+    if not isinstance(img,np.ndarray):return False
+    x,y,box=((165+16*(len(tier)-6),218,(27,200,269,244)) if pause
+             else (158+15*(len(tier)-6),166,(24,156,262,184)))
+    crop=img[y:y+10,x:x+19]
+    if crop.shape!=(10,19,3):return False
+    bars=crop.mean(axis=2)>145
+    peaks=np.flatnonzero(bars.sum(axis=0)>=8)
+    groups=np.split(peaks,np.flatnonzero(np.diff(peaks)>1)+1)
+    if (len(groups)!=2 or any(len(g)>2 for g in groups)
+            or not any(all(abs(g.mean()-p-shift)<=1.5 for g,p in zip(groups,(2,7)))
+                       for shift in (0,3))
+            or bars[:,peaks[-1]+2:].sum()>3 or bars.sum()>43):
+        return False
+    # The correct read can come from the full header alone. Still require
+    # the same title on the rank line and two independent visible stems.
+    lines=[s for s in header if '层级难度' in s]
+    if lines==[tier+'难度II']:return True
+    if lines and lines!=[tier+'难度III']:return False
+    # Extra space after a narrow numeral can create another stem in the
+    # OCR result. Trim it before trying other scales of the full label.
+    reads=(((23,207,250,238),2),((29,203,221,242),3),(box,3.5),(box,2)) if pause else (
+           ((26,156,202,184),3),(box,3),(box,1.5))
+    for rect,scale in reads:
+        rows=names(v,img,rect,scale)
+        if rows==[tier+'难度II']:return True
+        # No numeral and extra strokes are inconclusive. A different
+        # tier, valid conflicting rank, or multiple labels is a veto.
+        if rows and (len(rows)!=1 or rows[0] not in {
+                tier+'难度'+suffix for suffix in ('','III','IIII','IIIII')}):
+            return False
+    # Reflections and a dark door can add a third stem on every full
+    # line. The original full tier and the measured two bars are required
+    # above. Independently read the suffix aligned to the tier name.
+    suffix=(x-49,201,x+36,245) if pause else (x-49,154,x+30,182)
+    words=names(v,img,suffix,2)
+    if words==['级难度II']:return True
+    # Bright door edges behind the pause menu can extend past the rank
+    # on every wide crop. Trim at the measured glyphs and require the
+    # entire tier plus its numeral, never the screen position on its own.
+    return (pause and words==['级难度III'] and lines==[tier+'难度III']
+            and names(v,img,(27,205,x+21,238),1.5)==[tier+'难度II'])
+
+
+def _single_stem(crop):
+    if crop.shape!=(10,19,3):return
+    bars=crop.mean(axis=2)>145
+    peaks=np.flatnonzero(bars.sum(axis=0)>=8)
+    if (1<=len(peaks)<=2 and peaks[-1]-peaks[0]<=1
+            and 6<=peaks.mean()<=11 and bars.sum()-bars[:,peaks].sum()<=4):
+        return peaks
+
+
+def _gold_stem(crop,peaks):
+    blue,green,red=crop[:,peaks].astype(np.int16).transpose(2,0,1)
+    return np.count_nonzero((red-blue>32)&(green-blue>22)&(red>=green)&(green>155))>=8
+
+
+def _pause_one(v,img,tier,header):
+    # On a dark pause panel the separate crop can drop I or turn it
+    # into an opening quote. Never substitute the selected difficulty.
+    label=tier+'难度I'
+    if not isinstance(img,np.ndarray):return False
+    x=165+16*(len(tier)-6)
+    crop=img[218:228,x:x+19]
+    peaks=_single_stem(crop)
+    if peaks is None or not _gold_stem(crop,peaks):return False
+    lines=[t for t in header if '层级难度' in t]
+    if lines in ([tier+'难度'],[tier+'难度「']):
+        # The full header can also clip I or turn it into 「. Two exact
+        # readings at different scales must agree with the original floor.
+        fresh=pause_header(v,img,1.5)
+        digits=lambda rows:[t for t in rows if re.fullmatch(r'[1-9][0-9]?/(?:8|12)',t)]
+        return ('暂停中' in fresh and '进度' in fresh and len(digits(header))==1
+                and digits(header)==digits(fresh)
+                and [t for t in fresh if '层级难度' in t]==[label]
+                and names(v,img,(27,205,x+21,238),2.5)==[label])
+    return lines==[label] and names(v,img,(27,200,269,244),1.5)==[label]
+
+
+def _room_one(v,img,tier):
+    # On a dark wall the 2.5x crop can drop I entirely. Only retry for
+    # one isolated stem in the numeral band, then require the whole line.
+    if not isinstance(img,np.ndarray):return False
+    x=158+15*(len(tier)-6)
+    crop=img[166:176,x:x+19]
+    peaks=_single_stem(crop)
+    if peaks is None:return False
+    exact=False
+    label=tier+'难度'
+    for scale in (2,3):
+        rows=names(v,img,(24,156,262,184),scale)
+        if rows==[label+'I']:exact=True
+        elif rows and rows not in ([label],[label+'1']):return False
+    if exact:return True
+    tight=names(v,img,(25,153,x+18,185),3)
+    if tight==[label+'I']:return True
+    if tight and tight not in ([label],[label+'1']):return False
+    # On the lit arches the text detector crops off the final I at every
+    # scale. An isolated *gold* stroke plus the full line on a contrast
+    # crop can disambiguate the digit 1. Never use the bare digit alone.
+    if not _gold_stem(crop,peaks):
+        return False
+    gray=cv2.cvtColor(img[156:186,24:x+54],cv2.COLOR_BGR2GRAY)
+    contrast=np.clip((gray.astype(np.int16)-90)*3,0,255).astype(np.uint8)
+    focused=cv2.cvtColor(contrast,cv2.COLOR_GRAY2BGR)
+    rows=names(v,focused,(0,0,focused.shape[1],30),2)
+    if rows in ([label+'I'],[label+'1']):return True
+    if rows and (len(rows)!=1 or not rows[0].endswith('层级难度')
+                 or any(rows[0]==other+'难度' and other!=tier for other in TIERS)):
+        return False
+    # In 5/8 the detector repeatedly clips the isolated gold I on the
+    # right. Bypass detection only for the known HUD band. Both insets
+    # must read the complete tier and rank as a single confident line.
+    recognise=getattr(getattr(v,'ocr',None),'ocr',None)
+    if not callable(recognise):return False
+    for part in (img[160:179,31:x+14],img[158:183,29:x+18]):
+        try:
+            result=recognise(np.ascontiguousarray(part),det=False,cls=False)
+            if not isinstance(result,(list,tuple)) or len(result)!=1:return False
+            ((text,confidence),)=result[0]
+            if not (confidence>=.95 and text in (label+'I',label+'1')):return False
+        except (ValueError,TypeError,RuntimeError,cv2.error):
+            return False
+    return True
 
 
 def room_context(v,img):
@@ -48,20 +209,23 @@ def _read_room(v,img):
     if found and found[0][1]==3:
         # An extra OCR stroke on II must not supply a false resume context.
         tier=found[0][0]
-        if not three_stems(img,158+15*(len(tier)-6),166):return None,True
-        return found[0],False
+        if three_stems(img,158+15*(len(tier)-6),166):return found[0],False
+        if _verified_two(v,img,tier,pause=False):return (tier,2),False
+        return None,True
     # 川 and quotes are OCR artefacts, not rank aliases. Require the full
     # tier and the actual three strokes, with no contradictory rank.
     possible=[tier for tier in TIERS
-              if any(tier+'难度'+s in rows for s in ('I','II','IIII','IIIII','"','"I','川',''))]
+              if any(tier+'难度'+s in rows for s in ('I','II','1','IIII','IIIII','"','"I','川',''))]
     if len(possible)==1 and (not found or found[0] in ((possible[0],1),(possible[0],2))):
         tier=possible[0]
         if three_stems(img,158+15*(len(tier)-6),166):return (tier,3),False
+        if rows in ([tier+'难度'],[tier+'难度1']) and _room_one(v,img,tier):
+            return (tier,1),False
     return (found[0] if found else None),False
 
 
 def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False):
-    header=names(v,img,(18,25,337,250))
+    header=pause_header(v,img)
     if '暂停中' not in header or '进度' not in header:
         detail_log.snapshot('暂停页.非暂停界面',floor=floor,header=header[:8])
         return
@@ -72,7 +236,8 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
         detail_log.snapshot('暂停页.进度不符',floor=floor,header=header[:8],progress=progress)
         return
     current,total=map(int,progress[0].split('/'))
-    if current!=floor or current>=total or (total_rooms is not None and total!=total_rooms):
+    if (current!=floor or current>=total
+            or (total_rooms is not None and total!=total_rooms)):
         detail_log.snapshot('暂停页.层数不符',floor=floor,current=current,total=total)
         return
     # In a full header OCR pass the narrow I of IV can disappear.
@@ -80,10 +245,12 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
     # never infer a rank from the absence of a numeral.
     missing=set()
     extra_strokes=set()
+    rank_reads=[]
     # At 1440p enlarged III often turns into quotes or four/five strokes.
     # Try 2x before the larger crops when 2.5x cannot identify a rank.
     for scale in (2.5,2,3,3.5):
         difficulty=names(v,img,(27,200,269,244),scale)
+        rank_reads.append(difficulty)
         contexts=[(tier,i) for tier in TIERS for i in range(1,len(ROMAN))
                   if tier+'难度'+ROMAN[i] in difficulty]
         if len(contexts)>1:
@@ -93,6 +260,8 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
             tier,rank=contexts[0]
             if rank in (1,2) and three_stems(img,165+16*(len(tier)-6),218):
                 contexts=[(tier,3)]
+            elif rank==3 and scale!=3.5 and _verified_two(v,img,tier,pause=True,header=header):
+                contexts=[(tier,2)]
             if expected and expected!=contexts[0]:
                 detail_log.snapshot('暂停页.难度与预期不符',scale=scale,
                                     read=contexts[0],expected=expected)
@@ -102,30 +271,36 @@ def pause_choice(v,img,floor,expected=None,*,total_rooms=None,require_rank=False
         extra_strokes.update(tier for tier in TIERS
                              if any(tier+'难度'+s in difficulty for s in ('IIII','IIIII')))
     else:
-        # At 1440p the cropped III can gain strokes at every scale. Require
-        # the registered rank, full header and actual glyphs to agree.
-        if require_rank:
-            # A missing numeral may be tolerable for saving this room. Never
-            # substitute the planned rank for an early checkout.
-            return
-        if not expected:
-            detail_log.snapshot('暂停页.难度未定且无预期',missing=sorted(missing),
-                                extra=sorted(extra_strokes))
-            return
-        tier,rank=expected
-        if extra_strokes:
-            if tier+'难度"I' in header:
-                header=names(v,img,(18,25,337,250),1.5)
-            if (extra_strokes!={tier} or missing-{tier} or rank!=3
-                    or tier+'难度III' not in header):
-                detail_log.snapshot('暂停页.难度回退不符',expected=expected,
-                                    missing=sorted(missing),extra=sorted(extra_strokes),
-                                    header=header[:8])
+        tier=next(iter(missing)) if len(missing)==1 else ''
+        if (tier and (not expected or expected==(tier,1))
+                and all(row in ([],[tier+'难度'],[tier+'难度「']) for row in rank_reads)
+                and _pause_one(v,img,tier,header)):
+            contexts=[(tier,1)]
+        else:
+            # At 1440p the cropped III can gain strokes at every scale. Require
+            # the registered rank, full header and actual glyphs to agree.
+            if require_rank:
+                # A missing numeral may be tolerable for saving this room. Never
+                # substitute the planned rank for an early checkout.
                 return
-        elif missing!={tier}:
-            detail_log.snapshot('暂停页.缺失层级不符',expected=expected,missing=sorted(missing))
-            return
-        contexts=[expected]
+            if not expected:
+                detail_log.snapshot('暂停页.难度未定且无预期',missing=sorted(missing),
+                                    extra=sorted(extra_strokes))
+                return
+            tier,rank=expected
+            if extra_strokes:
+                if tier+'难度"I' in header:
+                    header=pause_header(v,img,1.5)
+                if (extra_strokes!={tier} or missing-{tier} or rank!=3
+                        or tier+'难度III' not in header):
+                    detail_log.snapshot('暂停页.难度回退不符',expected=expected,
+                                        missing=sorted(missing),extra=sorted(extra_strokes),
+                                        header=header[:8])
+                    return
+            elif missing!={tier}:
+                detail_log.snapshot('暂停页.缺失层级不符',expected=expected,missing=sorted(missing))
+                return
+            contexts=[expected]
     # Use the same pixel check for explicit III, corrected I/II, and the
     # missing-numeral fallback. The expected rank alone cannot prove III.
     tier,rank=contexts[0]
@@ -211,18 +386,36 @@ def renew(v,img,context):
     if any(s in ('登记入住','配置阵容') for s,_,_ in rows):
         detail_log.snapshot('续订.当前是入住按钮',texts=[s for s,_,_ in rows][:8])
         return
-    hits=[(x,y) for s,x,y in rows if s=='续订客房' and 750<x<1240 and 610<y<685]
-    if len(hits)==1:return hits[0]
+    # The stay-ending button shares this row on the left. Only accept the
+    # right-hand renewal button, and never click a point that also carries a
+    # checkout/restart label on the same frame.
+    # Recorded rows put the ending/restart control at x=802..968 and the
+    # real 续订客房 control at x=1120, so the right-hand boundary stays above
+    # the observed left-hand controls without excluding that real button.
+    hits=[(x,y) for s,x,y in rows if s=='续订客房' and 1000<x<1240 and 610<y<685]
+    if len(hits)==1:
+        x,y=hits[0]
+        ending=('终止并结算','退出','退出结算','重新挑战','退出战斗','退出旅馆')
+        if any(s in ending and abs(u-x)<=60 and abs(v-y)<=24 for s,u,v in rows):
+            detail_log.snapshot('续订.按钮与离开重叠',hits=hits,texts=[s for s,_,_ in rows][:8])
+            return
+        return hits[0]
     detail_log.snapshot('续订.按钮不唯一',hits=hits,texts=[s for s,_,_ in rows][:8])
 
 
 class DoorRecovery:
+    # Reset can be useful repeatedly in a long stay. Count delivered resets,
+    # not OCR polls, and do not give a failed room a new budget on interruption.
+    MAX_RESETS_PER_ROOM=4
+
     def __init__(self):
         self.used=set()
         self.repeated=set()
         self.rechecked=set()
         self.unstuck_sent=set()
+        self.resets_by_room={}
         self.unstuck_allowed=False
+        self.unstuck_permitted=False
         self.menu_settle_until=0.
         self.reset_after=0.
         self.reset_probe=None
@@ -243,6 +436,7 @@ class DoorRecovery:
         self.halted=False
         self.retry_kind=''
         self.context=self.expected=self.candidate=None
+        self.context_changes=0
         self.until=self.deadline=0.
 
     def interrupt(self):
@@ -251,6 +445,7 @@ class DoorRecovery:
         self.reset_probe=None
         self.pause_message=PAUSE_LABEL
         self.last=None
+        self.context_changes=0
         self.stall_probe=None
         self.since=None
         self.last_verified=None
@@ -259,7 +454,8 @@ class DoorRecovery:
         self.progress_at=None
 
     def watch(self,floor,verified,now,*,approaching=False,progress=False,finishing=False,entry=None,
-              reader=None,img=None,total_rooms=None,stalled='',allow_unstuck=False):
+              reader=None,img=None,total_rooms=None,stalled='',allow_unstuck=False,slow=0.,
+              foreground=False):
         if self.phase:return
         # A route can request an early pause, never authorize one. Require
         # the same reason, objective and full fraction again on a fresh tick.
@@ -294,17 +490,27 @@ class DoorRecovery:
             self.last=None
             self.since=now
         if self.since is None:self.since=now
+        # A slow capture/OCR loop gets the same budget in frames rather than
+        # wall-clock seconds. Fast loops keep the original 10/20 second bounds;
+        # normal test calls without a timing hint are unchanged.
+        scale=min(3.,slow/.45) if isinstance(slow,(int,float)) and slow>.45 else 1.
+        base=(FOREGROUND_CROSSING_TIMEOUT if foreground and self.crossing
+              else CROSSING_TIMEOUT)
+        limit=(FOREGROUND_CROSSING_LIMIT if foreground and self.crossing
+               else CROSSING_LIMIT)
         if self.crossing and self.last is None:
             if progress:self.progress_at=now
-            if (now-self.since>=CROSSING_TIMEOUT and self.progress_at is not None
-                    and now-self.progress_at<=PROGRESS_WINDOW):
+            if (now-self.since>=base*scale and self.progress_at is not None
+                    and now-self.progress_at<=PROGRESS_WINDOW*scale):
                 self.extended=True
-        timeout=(CROSSING_LIMIT if self.extended else CROSSING_TIMEOUT) if self.crossing else SEARCH_TIMEOUT
+        timeout=((limit if self.extended else base)
+                 if self.crossing else SEARCH_TIMEOUT)*scale
         early=now-self.since<timeout
         if early:
             if not (stalled and total_rooms and not progress and not finishing
-                    and floor not in self.rechecked and floor not in self.repeated
-                    and (floor not in self.used or self.progress_at is not None)):
+                    and (allow_unstuck or (
+                        floor not in self.rechecked and floor not in self.repeated
+                        and (floor not in self.used or self.progress_at is not None)))):
                 return
         if early or (total_rooms and isinstance(img,np.ndarray)):
             # The ordinary timeout must not bypass the fresh-frame check
@@ -331,30 +537,44 @@ class DoorRecovery:
         # A single crest, an ignored turn or a blocked strafe can arm the
         # crossing timer. Only progress after a delivered approach in this
         # observation window can justify saving the same room a second time.
-        if floor in self.rechecked:
-            return self.stop('本层重新识别后仍未过门，已停止自动重试，请手动过门')
-        if floor in self.repeated or floor in self.used and self.progress_at is None:
-            # A route retry rebuilds the navigator, so bound it here, on the
-            # stay itself. No further save or retry until the room advances.
-            self.rechecked.add(floor)
-            if floor in self.repeated:reason='本层已恢复两次，仍未过门'
-            elif self.crossing:reason='本层恢复后未确认靠近房门，未再次保留进度'
-            else:reason='本层恢复后仍未找到门'
-            return self.stop(reason+'，请手动过门','route')
         # Use the actual registered difficulty, never a preference. When
         # taking over mid-run require two consecutive room readings.
         current=entry or (room_context(reader,img) if reader is not None else None)
+        native=bool(allow_unstuck and total_rooms and current)
+        if not native:
+            # A route retry rebuilds the navigator, so bound it here, on the
+            # stay itself. No further save or retry until the room advances.
+            # Native resets have a separate per-room bound independent
+            # of the more restrictive save-and-renew counter.
+            if floor in self.rechecked:
+                return self.stop('本层重新识别后仍未过门，已停止自动重试，请手动过门')
+            if floor in self.repeated or floor in self.used and self.progress_at is None:
+                self.rechecked.add(floor)
+                if floor in self.repeated:reason='本层已恢复两次，仍未过门'
+                elif self.crossing:reason='本层恢复后未确认靠近房门，未再次保留进度'
+                else:reason='本层恢复后仍未找到门'
+                return self.stop(reason+'，请手动过门','route')
         if self.last!=('pause',floor):
             self.candidate=current
-            self.unstuck_allowed=bool(allow_unstuck and total_rooms and current and
-                                      floor not in self.used and floor not in self.unstuck_sent)
+            self.context_changes=0
+            # Check the live room again before clicking the native reset.
+            self.unstuck_allowed=native
+            self.unstuck_permitted=bool(allow_unstuck and total_rooms)
             self.last=('pause',floor)
             reason=stalled if early else ('过门超时' if self.crossing else '找门超时')
             return Seen(PREFIX+reason+' · 再次核对选门目标')
-        if not allow_unstuck or current!=self.candidate:self.unstuck_allowed=False
+        if not allow_unstuck or current!=self.candidate:
+            self.unstuck_allowed=False
         if current!=self.candidate:
             self.candidate=current
+            self.context_changes+=1
+            if self.context_changes>=CONTEXT_CHANGE_LIMIT:
+                return self.stop('选门目标反复变化，无法核对原层级和难度，已停止自动重试，请手动核对')
             return Seen(PREFIX+'再次核对原层级和难度')
+        # The native reset still requires the caller's permission on this
+        # menu-authorizing observation too; a stale permission from an earlier
+        # attempt must not re-arm a reset the caller just withdrew.
+        self.unstuck_permitted=bool(self.unstuck_permitted and allow_unstuck and total_rooms)
         self.expected=current
         # Keep the exact menu token for input authorization. An early stall
         # has a verified cause and must not be reported as a timer expiry.
@@ -367,6 +587,10 @@ class DoorRecovery:
         return Seen(PREFIX+text)
 
     def confirm(self,key,label,point):
+        if key=='unstuck' and self.resets_by_room.get(self.floor,0)>=self.MAX_RESETS_PER_ROOM:
+            self.last=None
+            self.unstuck_permitted=self.unstuck_allowed=False
+            return self.stop('本层已多次脱离卡死，仍未过门，请手动核对')
         old=self.last
         self.last=(key,point)
         if not old or old[0]!=key or max(abs(x-y) for x,y in zip(point,old[1]))>6:
@@ -375,14 +599,25 @@ class DoorRecovery:
 
     def still_valid(self,v,img):
         """Do not reuse a cached menu hit after the mouse idle wait."""
-        if not self.last or not self.context:return False
+        if not self.last:return False
         key,previous=self.last
+        final=bool(self.total_rooms and self.floor>=self.total_rooms)
+        if not self.context and not (key=='unstuck' and self.unstuck_allowed and final):
+            return False
         if key=='weekly':
             return not self.weekly_closed and weekly_overlay(v,img)==previous
         if key=='unstuck':
-            if not self.unstuck_allowed or self.phase!='pause' or self.floor in self.unstuck_sent:return False
-            choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,require_rank=True)
-            point=unstuck_button(v,img) if choice and choice[0]==self.context==self.expected else None
+            if not self.unstuck_allowed or self.phase!='pause':return False
+            if final:
+                headers=pause_header(v,img)
+                fraction=any(re.fullmatch(rf'{self.floor}/{self.total_rooms}',s)
+                             for s in headers)
+                point=(unstuck_button(v,img)
+                       if '暂停中' in headers and '进度' in headers and fraction else None)
+            else:
+                choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,
+                                    require_rank=True)
+                point=unstuck_button(v,img) if choice and choice[0]==self.context==self.expected else None
         elif key=='save':
             choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms)
             point=choice[1] if choice and choice[0]==self.context else None
@@ -407,8 +642,10 @@ class DoorRecovery:
             return
         first=key!=self.phase
         if key=='unstuck':
+            self.resets_by_room[self.floor]=self.resets_by_room.get(self.floor,0)+1
             self.unstuck_sent.add(self.floor)
             self.unstuck_allowed=False
+            self.unstuck_permitted=False
             self.reset_after=now+RESET_HOLD
             self.reset_interrupted=False
             self.reset_probe=None
@@ -516,21 +753,63 @@ class DoorRecovery:
                 if self.weekly_closed:return self.stop('每周报酬仍遮挡续订，请手动关闭','weekly_overlay')
                 return self.confirm('weekly','点击空白处关闭每周报酬',blank)
         if self.phase=='pause':
+            progress=floor_number(g,img,v,with_total=True) if v is not None else None
+            if (progress and progress[0]==progress[1] and progress[1] in (8,12)
+                    and progress[0]==self.floor and self.total_rooms is None):
+                self.total_rooms=progress[1]
+            headers=pause_header(v,img) if v is not None else []
+            fractions=[s for s in headers if re.fullmatch(r'[1-9][0-9]?/(?:8|12)',s)]
+            if '暂停中' in headers and '进度' in headers and len(fractions)==1:
+                shown,total=map(int,fractions[0].split('/'))
+                if (total in (8,12) and 1<=shown<=total
+                        and (self.total_rooms is None or total==self.total_rooms)):
+                    if shown!=self.floor:
+                        # The room advanced while the previous plan still held
+                        # the old number; the pause page is the live truth.
+                        self.expected=self.context=None
+                        self.floor=shown
+                    if shown==total:
+                        self.total_rooms=total
+            final=bool(self.total_rooms and self.floor>=self.total_rooms)
+            if final and (self.unstuck_allowed or self.unstuck_permitted) and v is not None:
+                # The final room (8/8 or 12/12) cannot save/renew. Trust only
+                # the pause page heading, its exact fraction and the named
+                # reset button; rank glyph OCR on the boss room is too flaky
+                # for a two-frame reset confirmation.
+                fraction=f'{self.floor}/{self.total_rooms}' in headers
+                button=unstuck_button(v,img)
+                if '暂停中' in headers and '进度' in headers and fraction and button:
+                    self.unstuck_allowed=True
+                    return self.confirm('unstuck','脱离卡死，重新定位房门',button)
+                self.last=None
+                return Seen(PREFIX+f'第 {self.floor} 间 · 等待核对暂停菜单和脱离卡死')
+            can_reset=bool(self.unstuck_allowed or self.unstuck_permitted)
             choice=pause_choice(v,img,self.floor,self.expected,total_rooms=self.total_rooms,
-                                require_rank=self.unstuck_allowed)
-            if self.unstuck_allowed:
+                                require_rank=can_reset)
+            if self.unstuck_allowed or self.unstuck_permitted:
+                button=unstuck_button(v,img) if choice else None
+                if (choice and self.unstuck_permitted and not self.unstuck_allowed
+                        and button):
+                    # The live HUD read failed, but the pause page itself just
+                    # verified the same floor, tier and rank. A visible native
+                    # reset is the preferred recovery instead of saving and
+                    # re-entering the room.
+                    self.unstuck_allowed=True
+                if choice and self.expected is None:
+                    self.expected=choice[0]
                 # The heading, fraction, rank and buttons finish fading
                 # in at different times. A partial page is not evidence
                 # that the client lacks a reset button.
-                reset=unstuck_button(v,img) if choice and choice[0]==self.expected else None
+                reset=button if button and choice and choice[0]==self.expected else None
                 if reset:
                     if self.context!=choice[0]:self.last=None
                     self.context=choice[0]
                     return self.confirm('unstuck','脱离卡死，重新定位房门',reset)
                 self.last=None
-                if now<self.menu_settle_until:
+                if self.unstuck_allowed and now<self.menu_settle_until:
                     return Seen(PREFIX+'等待暂停菜单和脱离卡死按钮清晰')
                 self.unstuck_allowed=False
+                self.unstuck_permitted=False
             if choice:
                 context,pt=choice
                 if self.context!=context:self.last=None
@@ -539,15 +818,20 @@ class DoorRecovery:
         elif self.phase in ('renew','unstuck'):
             expected=(self.floor,self.total_rooms) if self.total_rooms else self.floor
             reset=self.phase=='unstuck'
-            if ((stage=='doors' if reset else stage in ('doors','approach','start','event'))
+            reset_final=bool(reset and self.total_rooms and self.floor>=self.total_rooms)
+            # A native reset can also happen in an hourglass/elite room; its
+            # return screen legitimately reads as approach/start/event.
+            stage_ok=stage in ('doors','approach','start','event')
+            if (stage_ok
                     and floor_number(g,img,v,with_total=bool(self.total_rooms))==expected):
                 current,conflict=_read_room(v,img)
-                if reset and (not current or current!=self.context):
+                if reset and not reset_final and (not current or current!=self.context):
                     self.last=None
                     return Seen(PREFIX+'脱离卡死后核对原层级和难度')
                 # Keep the floor fallback for absent text, never for a
                 # readable rank contradicted by the glyphs on the screen.
-                if conflict or (current and self.context and current!=self.context):
+                if (not reset_final
+                        and (conflict or (current and self.context and current!=self.context))):
                     self.last=None
                     return Seen(PREFIX+'续订后层级或难度不符，等待重新核对')
                 stable=not (reset or self.total_rooms) or self.reset_settled(g,now)

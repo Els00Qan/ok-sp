@@ -92,13 +92,28 @@ TABLE_TEXT=cv2.resize(UI['venue_far'],None,fx=.77,fy=.77,interpolation=cv2.INTER
 TABLE_ICON=cv2.resize(UI['front_icon'],None,fx=.51,fy=.51,interpolation=cv2.INTER_AREA)
 
 
+def _prompt_has_vine_text(g,reader):
+    if reader is None:return False
+    rows=reader.words(g,660,350,860,405)
+    if not isinstance(rows,(list,tuple)):return False
+    for row in rows:
+        if row and isinstance(row[0],str):
+            tok=game_text.token(row[0])
+            if '红藤秘弈' in tok or '红藤博弈' in tok or 'scarletgambit' in tok:
+                return True
+    return False
+
+
 def marker(g,reader=None):
+    world_hud=not active(g) and any(has(g,k,.70) for k in ('mini_h','mini_tab','mini_alt'))
     if interaction_key(g,reader):
-        if (locate(g,TABLE_TEXT,(698,360,775,392),.78)
-                and locate(g,TABLE_ICON,(667,360,703,392),.76)
-                and not active(g) and any(has(g,k,.70) for k in ('mini_h','mini_tab','mini_alt'))):
+        if world_hud and (
+                (locate(g,TABLE_TEXT,(698,360,775,392),.78) and locate(g,TABLE_ICON,(667,360,703,392),.76))
+                or _prompt_has_vine_text(g,reader)):
             return 'close'
         return None  # Different interaction or a partially rendered prompt.
+    if world_hud and locate(g,TABLE_ICON,(660,355,710,398),.62) and _prompt_has_vine_text(g,reader):
+        return 'close'
     if movement_hud(g) and table_position(g):
         return 'near'
 

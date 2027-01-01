@@ -10,7 +10,7 @@ import i18n
 from config_store import atomic_write_text
 from panel_kit import split_row, Button, caption, label, layout, surface, toggle
 from plan_tools import decode
-from task_plan import TASKS, validate_accounts
+from task_plan import QUEUE_TASKS as TASKS, validate_accounts
 import screen
 
 
@@ -201,7 +201,7 @@ class AccountQueue:
     def schedule_snapshot(self,mode,anchor,paid,skip_coffee,skip_vine_loss=False):
         self.q.plans.available()
         entries,preview=self.snapshot()
-        warning=i18n.t('各账号按各自的方案预算消费。' if paid else '不消费体力、空闲行程或补活跃物品。')
+        warning=i18n.t('各账号按各自方案消费，包含已启用的库存赠礼。' if paid else '不使用体力、空闲行程、补活跃物品或库存礼物。')
         if skip_coffee:warning+=i18n.t('会跳过未领取的咖啡奖励。')
         if skip_vine_loss:warning+=i18n.t('交接时将放弃红藤失败奖励。')
         prompt=(f'{mode} · {anchor:%Y-%m-%d %H:%M}\n'+'\n'.join(preview)+'\n\n'+warning+
@@ -234,7 +234,7 @@ class AccountQueue:
             q.plans.available()
             entries,preview=self.snapshot()
             spend=self.cost.isChecked()
-            warning=i18n.t('各账号分别按方案清体力、领奖和补活跃。' if spend else '本次不消费体力、空闲行程或补活跃物品。')
+            warning=i18n.t('各账号分别按方案清体力、领奖、补活跃和赠礼。' if spend else '本次不使用体力、空闲行程、补活跃物品或库存礼物。')
             if q.j.skip_coffee:warning+=i18n.t('交接时将跳过未领的咖啡奖励。')
             if q.j.skip_vine_loss:warning+=i18n.t('交接时将放弃红藤失败奖励。')
             identity=screen.game_identity(screen.locate())

@@ -12,12 +12,14 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-import time
+import re
+from urllib.parse import urlsplit
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from axis_import import MAX_SOURCE, Preview, preview_axis
-from silver_match import ROLES
+from silver_match import ROLES, valid_party
+from config_store import atomic_write_text
 
 # Public, data-only registry. Clients still verify every entry locally.
 DEFAULT_MIRRORS: tuple[str, ...] = (
@@ -90,20 +92,50 @@ def parse_entry(raw: dict) -> WorkshopEntry | None:
     )
 
 
-def parse_index_document(doc: dict) -> list[WorkshopEntry]:
-    if not isinstance(doc, dict):
-        return []
-    items = doc.get('items')
+def parse_index_document(doc: dict, *, strict: bool = False) -> list[WorkshopEntry]:
+    """Local tools may filter bad entries. A mirror must supply a complete catalog."""
+    items = doc.get('items') if isinstance(doc, dict) else None
     if not isinstance(items, list):
+        if strict:
+            raise ValueError('在线工坊索引格式无效')
         return []
-    entries: list[WorkshopEntry] = []
-    seen: set[str] = set()
+    if strict:
+        schema = doc.get('schema_version', 1)
+        count = doc.get('count', len(items))
+        if ('error' in doc or type(schema) is not int or schema != 1
+                or type(count) is not int or count != len(items)
+                or (not items and ('count' not in doc or 'schema_version' not in doc))):
+            raise ValueError('在线工坊索引格式无效')
+    entries = []
+    seen = set()
     for raw in items:
         entry = parse_entry(raw)
-        if entry and entry.id not in seen:
-            seen.add(entry.id)
-            entries.append(entry)
+        if not entry or entry.id in seen:
+            if strict:
+                raise ValueError('在线工坊索引包含无效或重复的条目')
+            continue
+        if strict:
+            fields = ('id','title','version','description','author','updated_at','sha256','sp1','payload_url','source_type')
+            tags = raw.get('tags', [])
+            if (any(not isinstance(raw[k], str) for k in fields if k in raw)
+                    or not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)
+                    or len(raw['roles']) != 4 or not valid_party(entry.roles)
+                    or sum(k in raw for k in ('sp1', 'payload', 'payload_url')) != 1
+                    or bool(entry.sp1) != (entry.source_type == 'sp1')
+                    or (entry.sha256 and not re.fullmatch('[0-9a-f]{64}', entry.sha256))):
+                raise ValueError('在线工坊索引包含无效或重复的条目')
+            if entry.payload_url:
+                _check_payload_url(entry)
+        seen.add(entry.id)
+        entries.append(entry)
     return entries
+
+
+def _check_payload_url(entry):
+    url = urlsplit(entry.payload_url)
+    if (url.scheme != 'https' or not url.hostname or url.username is not None
+            or not re.fullmatch('[0-9a-f]{64}', entry.sha256)):
+        raise ValueError('在线排轴地址或校验值无效')
 
 
 def canonical_sha256(text: str) -> str:
@@ -154,23 +186,35 @@ class WorkshopClient:
             raise ValueError('远端排轴工坊数据过大，已拒绝读取')
         return data
 
+    def _validated_catalog(self, raw: bytes) -> list[WorkshopEntry]:
+        if not isinstance(raw, bytes) or len(raw) > INDEX_MAX_BYTES:
+            raise ValueError('在线工坊索引格式无效')
+        doc = json.loads(raw.decode('utf-8-sig'))
+        entries = parse_index_document(doc, strict=True)
+        # Never follow payload links while browsing an index. Embedded content
+        # can be fully checked before we replace the last good offline copy.
+        for entry in entries:
+            if not entry.payload_url:
+                # Validate held E steps without opting the user into playing
+                # them. An explicit choice is still required in the preview.
+                self.resolve_preview(entry, include_long_skill=True)
+        return entries
+
     def load_cache(self) -> list[WorkshopEntry]:
-        if not self.cache_path or not self.cache_path.exists():
+        if not self.cache_path:
             return []
         try:
-            doc = json.loads(self.cache_path.read_text(encoding='utf-8'))
-            return parse_index_document(doc)
-        except (OSError, json.JSONDecodeError):
+            with self.cache_path.open('rb') as file:
+                return self._validated_catalog(file.read(INDEX_MAX_BYTES + 1))
+        except (OSError, ValueError, RecursionError):
             return []
 
-    def _save_cache(self, raw_doc: dict) -> None:
+    def _save_cache(self, raw: bytes) -> None:
         if not self.cache_path:
             return
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            wrapped = dict(raw_doc)
-            wrapped['cached_at'] = int(time.time())
-            self.cache_path.write_text(json.dumps(wrapped, ensure_ascii=False, indent=2), encoding='utf-8')
+            atomic_write_text(self.cache_path, raw.decode('utf-8-sig'))
         except OSError:
             pass
 
@@ -180,11 +224,10 @@ class WorkshopClient:
         for url in self.mirrors:
             try:
                 raw = self._fetcher(url, INDEX_MAX_BYTES)
-                doc = json.loads(raw.decode('utf-8-sig'))
-                entries = parse_index_document(doc)
-                self._save_cache(doc)
+                entries = self._validated_catalog(raw)
+                self._save_cache(raw)
                 return entries, f'在线工坊已更新（{len(entries)} 套）'
-            except (URLError, OSError, ValueError, json.JSONDecodeError, UnicodeError) as exc:
+            except (URLError, OSError, ValueError, RecursionError) as exc:
                 errors.append(str(exc))
         if allow_cache_fallback:
             cached = self.load_cache()
@@ -194,15 +237,23 @@ class WorkshopClient:
             return [], '尚未配置在线工坊索引地址'
         raise RuntimeError('无法连接在线工坊镜像源：' + (errors[-1] if errors else '无可用地址'))
 
-    def resolve_preview(self, entry: WorkshopEntry, *, include_execution: bool = False) -> Preview:
+    def resolve_preview(self, entry: WorkshopEntry, *, include_execution: bool = False,
+                        include_long_skill: bool = False) -> Preview:
         """Load, verify sha256 (when declared), and translate an entry via axis_import.preview_axis."""
         if entry.sp1:
             source_text = entry.sp1
         elif entry.payload is not None:
             source_text = json.dumps(entry.payload, ensure_ascii=False, separators=(',', ':'))
         elif entry.payload_url:
+            _check_payload_url(entry)
             raw = self._fetcher(entry.payload_url, MAX_SOURCE)
             source_text = raw.decode('utf-8-sig')
+            # base_raw_url in build_workshop_index points at the rotation
+            # document. Its checksum covers the nested payload, not metadata.
+            if canonical_sha256(source_text) != entry.sha256:
+                doc = json.loads(source_text)
+                if isinstance(doc, dict) and isinstance(doc.get('payload'), dict):
+                    source_text = json.dumps(doc['payload'], ensure_ascii=False, separators=(',', ':'))
         else:
             raise ValueError('该工坊条目缺少排轴内容')
 
@@ -211,4 +262,10 @@ class WorkshopClient:
             if actual != entry.sha256:
                 raise ValueError('排轴校验失败（SHA-256 不匹配），已拒绝导入')
 
-        return preview_axis(source_text, include_execution=include_execution)
+        preview = preview_axis(source_text, include_execution=include_execution,
+                               include_long_skill=include_long_skill)
+        axis = preview.axis
+        team = (axis.get('timeline') or {}).get('team') or list(axis.get('roles', {}))[:4]
+        if tuple(team) != entry.roles:
+            raise ValueError('排轴编队与工坊索引不一致')
+        return preview

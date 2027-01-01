@@ -97,7 +97,7 @@ class HotelReset(unittest.TestCase):
         self.assertTrue(self.r.halted)
         self.assertEqual(self.r.retry_kind,'recovery')
 
-    def test_same_room_twice_preserves_the_normal_save_recovery_budget(self):
+    def test_same_room_stall_offers_the_native_reset_again_without_a_cap(self):
         self.target()
         self.r.record(12.2)
         with patch('hotel_resume.floor_number',return_value=(3,12)) as read:
@@ -122,7 +122,44 @@ class HotelReset(unittest.TestCase):
         self.assertEqual(seen.action,'menu')
         self.r.record(31.4)
         self.assertFalse(self.see(32).action)
-        self.assertEqual(self.see(32.2).point,(254,1194))
+        reset=self.see(32.2)
+        self.assertIn('脱离卡死',reset.label)
+        self.assertEqual((reset.action,reset.point),('click',(2404,1320)))
+
+    def test_exhausted_recovery_budget_does_not_block_another_native_reset(self):
+        self.r.used.add(3)
+        self.r.repeated.add(3)
+        self.r.rechecked.add(3)
+        self.r.unstuck_sent.add(3)
+        common=dict(entry=self.ctx,total_rooms=12,allow_unstuck=True,img=self.img)
+        self.img[286:334,566:622]=10
+        self.assertIsNone(self.r.watch(3,True,1.,**common))
+        self.img[286:334,566:622]=90
+        self.assertFalse(self.r.watch(3,True,11.2,**common).action)
+        self.img[286:334,566:622]=170
+        seen=self.r.watch(3,True,11.4,**common)
+        self.assertEqual(seen.action,'menu')
+        self.assertFalse(self.r.halted)
+        self.assertTrue(self.r.unstuck_allowed)
+
+    def test_pause_page_can_authorize_native_reset_when_live_context_is_unreadable(self):
+        self.img[286:334,566:622]=10
+        self.assertIsNone(self.r.watch(3,True,1.,entry=None,total_rooms=12,
+                                       allow_unstuck=True,img=self.img))
+        self.img[286:334,566:622]=90
+        self.assertFalse(self.r.watch(3,True,11.2,entry=None,total_rooms=12,
+                                      allow_unstuck=True,img=self.img).action)
+        self.img[286:334,566:622]=170
+        opened=self.r.watch(3,True,11.4,entry=None,total_rooms=12,
+                            allow_unstuck=True,img=self.img)
+        self.assertEqual(opened.action,'menu')
+        self.assertTrue(self.r.unstuck_permitted)
+        self.assertFalse(self.r.unstuck_allowed)
+        self.r.record(11.4)
+        self.assertFalse(self.see(12.).action)
+        reset=self.see(12.2)
+        self.assertIn('脱离卡死',reset.label)
+        self.assertEqual((reset.action,reset.point),('click',(2404,1320)))
 
     def test_countdown_and_delayed_hud_cannot_unlock_movement(self):
         self.target()

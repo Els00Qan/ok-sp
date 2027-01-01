@@ -428,6 +428,7 @@ class RewardApproach:
         self.scan_right=True
         self.prior=None
         self.moves=self.turns=self.scans=0
+        self.progress_moves=self.progress_turns=self.progress_back=0
         self.missing_since=None
         self.settle_until=0
         self.pending=0
@@ -559,6 +560,7 @@ class RewardApproach:
         # up but the marker's own bobbing never buys a fresh travel window.
         point=pos[:2]
         moved=False
+        shifted=False
         if self.target is None:
             self.target=point
             self.progress_dir=None
@@ -579,6 +581,7 @@ class RewardApproach:
                     self.target=point
                     self.progress_dir=(dx,dy)
                     moved=True
+                    shifted=True
                     anchor=point
                 else:
                     recent.remove(revisit)
@@ -592,7 +595,15 @@ class RewardApproach:
                 self.progress_dir=None
                 self.progress_history=[(elapsed,point[0],point[1])]
             self.progress_view=view
-        if moved:self.progress_at=elapsed
+        if moved:
+            self.progress_at=elapsed
+            # Refresh the stall budgets, not total steps: the latter also
+            # govern close-range strides, detours and the first sighting log.
+            # Camera movement by itself cannot grant more turn attempts.
+            self.progress_moves=self.moves
+            self.progress_back=self.back_steps
+            if shifted or self.strafe:
+                self.progress_turns=self.turns
 
     def guard_turn(self,side,elapsed):
         """Stop ping-ponging when the reward guide keeps flipping sides."""
@@ -801,7 +812,7 @@ class RewardApproach:
                         behind=pos[1]>410 or (not self.orb_seen and pos[1]<=140 and abs(pos[0]-640)<190)
                         if (self.strafe or self.back_steps) and self.bypass(route,img,behind):return False
                         if behind:
-                            if self.back_steps>=18:
+                            if self.back_steps-self.progress_back>=18:
                                 raise RewardSearchStopped('未能靠近身后的奖励点')
                             self.back_steps+=1
                             route.send('back',delay=.26)
@@ -809,7 +820,7 @@ class RewardApproach:
                     if not self.weekly and not background and pos[1]>410:
                         # Foreground bottom/side off-camera arrow: it is a
                         # turn cue only, never permission to walk into it.
-                        if self.turns>=120:
+                        if self.turns-self.progress_turns>=120:
                             raise RewardSearchStopped('未能对准奖励点，已停止转向')
                         self.turns+=1
                         side=-1 if pos[0]<640 else 1 if pos[0]>640 else (1 if self.scan_right else -1)
@@ -825,7 +836,7 @@ class RewardApproach:
                             self.guard_turn(-1 if pos[0]<640 else 1,elapsed)
                             route.send('left' if pos[0]<640 else 'right',delay=.15)
                             return False
-                        if self.turns>=120:
+                        if self.turns-self.progress_turns>=120:
                             raise RewardSearchStopped('未能对准奖励点，已停止转向')
                         self.turns+=1
                         if background:
@@ -837,7 +848,7 @@ class RewardApproach:
                                 self.strafe=True
                                 route.note('历练 · 后台镜头未转动，按奖励标记侧移对准')
                             if self.strafe:
-                                if self.turns>=36:
+                                if self.turns-self.progress_turns>=36:
                                     raise RewardSearchStopped('侧移未能靠近奖励点，已停止移动')
                                 self.guard_turn(-1 if pos[0]<640 else 1,elapsed)
                                 route.send('left' if pos[0]<640 else 'right',pos,.32)
@@ -846,7 +857,7 @@ class RewardApproach:
                         route.send('turn_left' if pos[0]<640 else 'turn_right',pos,.12)
                     else:
                         self.turn_origin=None
-                        if self.moves>=36:
+                        if self.moves-self.progress_moves>=36:
                             raise RewardSearchStopped('未能靠近奖励点，已停止移动')
                         self.moves+=1
                         # The badge sticks to the top of the HUD arc at close
@@ -930,7 +941,7 @@ class Route:
     # tied to the detected viewport and never store an extra native frame.
     frame_adapter=None
 
-    def __init__(self,job,h):
+    def __init__(self,job,h,*,camera=None,reader=None):
         self.job=job
         self.book=job.book
         self.plan=self.book.plan
@@ -939,8 +950,8 @@ class Route:
         self.h=h
         self.identity=owner(h)
         self.run_identity=vars(job).get('run_identity')
-        self.reader=Vision()
-        self.cam=Capture()
+        self.reader=reader if reader is not None else Vision()
+        self.cam=camera if camera is not None else Capture()
         self.epoch=0
         self.follow_pin=False
         self.at_detail=False
@@ -1366,6 +1377,41 @@ class Route:
         self.send('click',(x,y),nav_check=nav_check,nav_label=nav_label,wait_cursor=wait_cursor,
                   **({'page_check':page_check} if page_check is not None else {}))
 
+    def drag(self,x1,y1,x2,y2,*,steps=20,duration=.45):
+        if down(hotkey_vk()) or self.stop.is_set():
+            self.stop.set()
+            raise RuntimeError('已停止日常')
+        if not self.valid():
+            self.wait_focus()
+        import win32process
+        from actions import cursor_drag,same_target
+        from viewport import physical_shape
+        owner=win32process.GetWindowThreadProcessId(self.h)
+        height,width=physical_shape(self.shape)
+        reason=['cursor_or_bounds']
+        def target_exists():return bool(same_target(self.h,owner))
+        def safe():
+            if down(hotkey_vk()) or self.stop.is_set():
+                reason[0]='已停止日常'
+                return False
+            if not self.valid():
+                reason[0]='窗口焦点或状态未就绪'
+                return False
+            if not target_exists():
+                reason[0]='游戏窗口已变化'
+                return False
+            if w.IsIconic(self.h):
+                reason[0]='游戏窗口已最小化'
+                return False
+            rect=w.GetClientRect(self.h)
+            if rect!=(0,0,width,height):
+                reason[0]=f'窗口尺寸变化({rect[2]}x{rect[3]}!={width}x{height})'
+                return False
+            return True
+        if not cursor_drag(self.h,(2*x1,2*y1),(2*x2,2*y2),self.shape,safe,target_exists,
+                           steps=steps,duration=duration):
+            raise RuntimeError(f'日常 · 拖动未完成 · {reason[0]}')
+
     def coffee_click(self,point,check):
         self.send('click',point,page_check=check)
 
@@ -1378,7 +1424,8 @@ class Route:
 
     def home(self):
         def click(point,check):
-            self.send('click',point,hotel_button=lambda img:point if check(img) else None)
+            verify=lambda img:point if check(img) else None
+            self.send('click',point,hotel_button=verify,nav_check=verify,nav_label='返回大世界 · 主页',wait_cursor=True)
         state=return_navigation.recover(self.frame,click,lambda:self.send('menu'),self.wait,self.note,reader=self.reader)
         if state=='menu':
             self.send('menu')
@@ -1643,12 +1690,36 @@ class Route:
         if point is None or (point==dv.PASS_CAPPED and tab!='pass_tasks'):
             raise roam.ReviewRequired('侦探行令未确认是否存在待领奖励，未继续操作')
         if point==dv.PASS_CAPPED or point==():return point
+        clicked=False
+        for retry in range(2):
+            try:
+                # Refresh the frame if OCR in pass_page made the timestamp stale (>0.5s),
+                # so send() never aborts with stale_frame before pressing.
+                stamp=getattr(self,'stamp',0.)
+                if stamp and clock()-stamp>0.5:
+                    self.frame()
+                def verify(img):
+                    fresh=dv.pass_reward(img,tab,self.reader)
+                    if same_nav_point(point,fresh):return point
+                self.click(*point,page_check=verify)
+                clicked=True
+                break
+            except (RuntimeError,OSError) as exc:
+                if getattr(exc,'final',False) or self.stop.is_set():raise
+                unpressed='未按下' in str(exc) and '已按下' not in str(exc)
+                if unpressed and retry==0:
+                    # Strictly confirmed not pressed: re-verify the tab and retry once.
+                    point=self.pass_page(tab)
+                    if point==dv.PASS_CAPPED or point==():return point
+                    if point is None:
+                        raise roam.ReviewRequired('侦探行令未确认是否存在待领奖励，未继续操作') from exc
+                    continue
+                if unpressed:
+                    raise roam.ReviewRequired(f'侦探行令未发出「一键收取」点击，未重复领取 · {exc}') from exc
+                raise roam.ReviewRequired('侦探行令领取后未能确认结果，请检查弹窗，未重复领取') from exc
+        if not clicked:
+            raise roam.ReviewRequired('侦探行令未发出「一键收取」点击，未重复领取')
         try:
-            # Even a failed dispatch may already have sent mouse-down.
-            def verify(img):
-                fresh=dv.pass_reward(img,tab,self.reader)
-                if same_nav_point(point,fresh):return point
-            self.click(*point,page_check=verify)
             self.note('侦探行令 · 已点击一键收取，等待奖励回执')
             return self.pass_finish(tab)
         except (RuntimeError,OSError) as exc:
@@ -1702,7 +1773,9 @@ class Route:
                         raise roam.ReviewRequired(reason) from exc
                     if status==dv.PASS_CAPPED:
                         return dv.PASS_CAPPED
-                elif tab!='pass_tasks':
+                elif tab!='pass_tasks' or not overlays:
+                    # A page transition alone is not a reward receipt. Only
+                    # accept the automatic jump after a verified overlay.
                     raise roam.ReviewRequired('行录页面已变化，请手动核对')
                 self.free+=1
                 return
@@ -2118,7 +2191,7 @@ class Route:
         if approach_gate(self,missing):
             self.send('F')
 
-    def battle(self,resume=''):
+    def battle(self,resume='',*,exit_check=None):
         trace_ui('daily','phase','battle')
         job=getattr(self,'job',None)
         options=getattr(job,'rotation_plan',None)
@@ -2132,7 +2205,7 @@ class Route:
         journal=getattr(getattr(panel,'worker',None),'journal',None)
         self.battle_hp=DefenseHP(journal) if self.plan.auto_combat and journal is not None else None
         try:
-            return Route._battle(self,resume,director)
+            return Route._battle(self,resume,director,exit_check=exit_check)
         finally:
             self.battle_priority=None
             try:
@@ -2142,7 +2215,7 @@ class Route:
                 self.battle_hp=None
                 if self.plan.auto_combat:self.attack.release()
 
-    def _battle(self,resume,director):
+    def _battle(self,resume,director,*,exit_check=None):
         auto=self.plan.auto_combat
         if not resume:
             self.note('历练 · 等待战斗界面，自动战斗已开启' if auto else '历练 · 请手动战斗，结束后将继续领奖')
@@ -2345,6 +2418,12 @@ class Route:
             # Simplified mode hides the entire HUD during ultimate animations.
             # Never start an attack here or carry it onto a known page.
             if hold_watch:hold_watch.reset()
+            if exit_check is not None and now>=probe_at:
+                probe_at=now+.45
+                settled=exit_check(img)
+                if settled:
+                    self.attack.release()
+                    return settled
             if (auto and not director and seen>=2 and not (weekly and dv.weekly_complete(img))
                     and not dv.navigation(img) and not dv.prompt(img,'take',self.reader)
                     and clock()-self.stamp<.16 and not combat_menu_visible(img)
@@ -2352,6 +2431,13 @@ class Route:
                 self.wait(.05)
                 continue
             self.attack.release()
+            if exit_check is not None:
+                if seen>=2 and now-last>8.0 and dv.navigation(img)=='world':
+                    return exit_check(img) or 'world'
+                if seen<2 and now>started+45:
+                    raise RuntimeError('未进入战斗，已停止')
+                self.wait(.12)
+                continue
             if weekly and self.book.weekly_trial and dv.weekly_complete(img):
                 # The completion HUD may flash before the boss death cinematic.
                 self.wait(3)
@@ -2633,6 +2719,22 @@ class Route:
             if self.book.pending or (ledger is not None and ledger.pending):
                 raise roam.ReviewRequired('上次日常账单待核对，未继续操作')
             if self.book.rematch_pending:raise roam.ReviewRequired(REMATCH_REVIEW)
+            bounty_only=(self.plan.bounty and not (
+                self.plan.launch or self.plan.budget or self.plan.estate or self.plan.rewards
+                or self.plan.extra_rewards or self.plan.telegraph or self.plan.companion_gift or self.plan.street_hunt))
+            street_hunt_only=(self.plan.street_hunt and not (
+                self.plan.launch or self.plan.budget or self.plan.estate or self.plan.rewards
+                or self.plan.extra_rewards or self.plan.telegraph or self.plan.companion_gift or self.plan.bounty))
+            if bounty_only or street_hunt_only:
+                if bounty_only and ledger is not None and ledger.completed('bounty'):
+                    return '悬赏缉录结束 · 已核对本轮进度'
+                trace_ui('daily','phase','takeover')
+                self._run_daily_extras(lambda step: step in self.book.completed_steps)
+                if bounty_only and ledger is not None and 'bounty' not in self.book.completed_steps:
+                    # A verified empty board also completes this queue item.
+                    roam.checkpoint(self,'bounty')
+                trace_ui('daily','phase','complete')
+                return (f'悬赏缉录结束 · 共领奖 {self.free} 次' if bounty_only else '街头狩猎结束')
             trace_ui('daily','phase','start_page')
             initial=self.page(*START_PAGES,timeout=16,starting=True)
             if initial=='assist_prompt':
@@ -2755,6 +2857,16 @@ class Route:
             if self.plan.has_extras:
                 self._run_daily_extras(completed)
             trace_ui('daily','phase','complete')
+            bounty_only=(self.plan.bounty and not (
+                self.plan.launch or self.plan.budget or self.plan.estate or self.plan.rewards
+                or self.plan.extra_rewards or self.plan.telegraph or self.plan.companion_gift or self.plan.street_hunt))
+            if bounty_only:
+                return f'悬赏缉录结束 · 共领奖 {self.free} 次'
+            street_hunt_only=(self.plan.street_hunt and not (
+                self.plan.launch or self.plan.budget or self.plan.estate or self.plan.rewards
+                or self.plan.extra_rewards or self.plan.telegraph or self.plan.companion_gift or self.plan.bounty))
+            if street_hunt_only:
+                return '街头狩猎结束'
             return f'日常结束 · 共领奖 {self.free} 次 · '+self.book.summary()
         finally:
             self.attack.release()
@@ -2770,20 +2882,44 @@ class Route:
             steps.append(('telegraph', lambda: [daily_extras.run_telegraph(self)]))
         if self.plan.companion_gift:
             steps.append(('companion_gift', lambda: [daily_extras.run_companion_gifts(self)]))
+        def _combat_hook(route, tag):
+            if route.plan.auto_combat:
+                return route.battle(exit_check=lambda img: street_tasks.bounty_combat_settled(route, img))
         if self.plan.bounty:
-            steps.append(('bounty', lambda: [street_tasks.run_bounty(self)]))
+            steps.append(('bounty', lambda: [street_tasks.run_bounty(self, combat_hook=_combat_hook)]))
         if self.plan.street_hunt:
+            # StreetHuntRunner waits for a battle result even with automation off.
             steps.append(('street_hunt', lambda: [street_tasks.run_street_hunt(self)]))
+
+        labels = {'extra_rewards': '额外领奖', 'telegraph': '每日发报', 'companion_gift': '同谋赠礼',
+                  'bounty': '悬赏缉录', 'street_hunt': '街头狩猎'}
         for step, runner in steps:
+            if self.stop.is_set():
+                raise RuntimeError('已停止日常')
             if completed(step):
                 continue
             trace_ui('daily', 'phase', step)
             try:
                 outcomes = runner()
-                self.free += sum(o.claimed for o in outcomes if o.step != 'street_hunt')
-                self.note(daily_extras.summarize_outcomes(outcomes))
             except Exception as exc:
-                self.note(f'{step} 执行异常已跳过 · {exc}')
+                if self.stop.is_set() or getattr(exc, 'final', False):
+                    raise
+                # Retrying a whole runner could resubmit a gift or an order.
+                # Only retry individual inputs known not to have been sent.
+                raise roam.ReviewRequired(f'日常 · {labels[step]} 中断，未重复操作 · {exc}') from exc
+            if self.stop.is_set():
+                raise RuntimeError('已停止日常')
+            if not outcomes:
+                raise roam.ReviewRequired(f'日常 · {labels[step]} 未返回结果，已暂停')
+            self.free += sum(o.claimed for o in outcomes if o.step != 'street_hunt')
+            self.note(daily_extras.summarize_outcomes(outcomes))
+            for outcome in outcomes:
+                if not outcome.ok:
+                    raise roam.ReviewRequired(outcome.detail or f'日常 · {labels[step]} 结果待核对')
+            if all(o.skipped for o in outcomes):
+                continue
+            if self.stop.is_set():
+                raise RuntimeError('已停止日常')
             roam.checkpoint(self, step)
             self.book.completed_steps.add(step)
 
@@ -2894,14 +3030,22 @@ class Daily(Entry):
         # Entry.run resets the session when the worker starts. A no-spend
         # resume must still go through Entry's original-client retry checks.
         if original:=getattr(self,'resume_identity',None):self.run_identity=original
-        trace_ui('daily','phase','entry')
-        msg=super().loop(path,folder)
-        trace_ui('daily','phase','entry_ready' if msg==READY else 'entry_incomplete')
-        if msg!=READY:return msg
-        if self.plan.launch_only and not self.plan.exit_after:
-            self.completed_identity=self.run_identity
-            return msg
-        h=locate()
+        standalone_street=(not self.plan.launch and (self.plan.bounty or self.plan.street_hunt) and not (
+            self.plan.budget or self.plan.estate or self.plan.rewards
+            or self.plan.extra_rewards or self.plan.telegraph or self.plan.companion_gift))
+        h=locate() if standalone_street else None
+        if h:
+            self.ready_owner=owner(h)
+            trace_ui('daily','phase','entry_ready')
+        else:
+            trace_ui('daily','phase','entry')
+            msg=super().loop(path,folder)
+            trace_ui('daily','phase','entry_ready' if msg==READY else 'entry_incomplete')
+            if msg!=READY:return msg
+            if self.plan.launch_only and not self.plan.exit_after:
+                self.completed_identity=self.run_identity
+                return msg
+            h=locate()
         if not h:return '请先进入游戏大世界，或勾选启动游戏'
         if ((self.run_identity and game_identity(h)!=self.run_identity)
                 or (getattr(self,'ready_owner',None) and owner(h)!=self.ready_owner)):

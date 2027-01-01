@@ -57,7 +57,10 @@ class WindowPlacement(QObject):
             panel.setScreen(target)
         self.area_connection=None
         self.fit_pending=False
-        self.watch_screen(panel.screen())
+        # Apply the target monitor's work area explicitly. Qt may keep the old
+        # screen until the restored window is shown; using panel.screen() here
+        # would otherwise apply the primary monitor's minimum to the target.
+        self.watch_screen(target or panel.screen())
         panel.windowHandle().screenChanged.connect(self.watch_screen)
         if not rect:
             panel.setGeometry(initial_rect(panel.screen().availableGeometry()))
@@ -73,11 +76,19 @@ class WindowPlacement(QObject):
     def watch_screen(self,screen):
         if screen is None:return
         if self.area_connection is not None:
-            QObject.disconnect(self.area_connection)
+            # A hot-unplugged display can destroy its Qt connection first.
+            try:QObject.disconnect(self.area_connection)
+            except RuntimeError:pass
+        self.area_screen=screen
         self.area_connection=screen.availableGeometryChanged.connect(self.work_area_changed)
-        self.work_area_changed(screen.availableGeometry())
+        self.apply_area(screen.availableGeometry())
 
     def work_area_changed(self,area):
+        source=self.sender()
+        if source is not None and source!=self.area_screen:return
+        self.apply_area(area)
+
+    def apply_area(self,area):
         if not area.isValid():return
         self.panel.setMinimumSize(MINIMUM.boundedTo(area.size()))
         # Allow the native move / DPI change to settle before constraining
@@ -102,13 +113,17 @@ class WindowPlacement(QObject):
         maximized=panel.isMaximized()
         rect=panel.normalGeometry() if maximized or panel.isMinimized() else panel.geometry()
         if not rect.isValid():return
+        # Fit against the monitor that actually contains the restored/current
+        # window; panel.screen() can still report the previous screen while a
+        # multi-monitor DPI or monitor change settles.
+        screen=QGuiApplication.screenAt(rect.center()) or panel.screen()
         if self.fit_pending and not maximized and not panel.isMinimized():
             self.fit_pending=False
-            fitted=fit_rect(rect,panel.screen().availableGeometry(),panel.minimumSize())
+            fitted=fit_rect(rect,screen.availableGeometry(),panel.minimumSize())
             if fitted!=rect:
                 panel.setGeometry(fitted)
                 rect=panel.geometry()
-        screen=QGuiApplication.screenAt(rect.center()) or panel.screen()
+                screen=QGuiApplication.screenAt(rect.center()) or screen
         area=screen.availableGeometry()
         data=dict(screen=screen.name(),left=rect.x()-area.x(),top=rect.y()-area.y(),
                   width=rect.width(),height=rect.height(),maximized=maximized,collapsed=panel.collapsed)

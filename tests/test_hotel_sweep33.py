@@ -472,9 +472,39 @@ class ExitSweepTests(unittest.TestCase):
             self.checkout.record(i+.3)
         self.assertFalse(self.frame(2.).action)
         self.assertFalse(self.frame(2.3).action)
-        self.assertFalse(self.frame(18.).action)
-        self.assertEqual(self.checkout.retry_kind,'checkout_path')
+        # The exhausted sweep now re-anchors with the game's own position
+        # reset instead of halting the whole checkout.
+        self.assertEqual(self.frame(18.).action,'menu')
+        self.assertEqual(self.checkout.retry_kind,'')
         self.assertFalse(self.checkout.sent)
+        self.assertEqual(self.checkout.reset_state,'arm')
+        self.checkout.record(18.05)
+        self.assertEqual(self.checkout.reset_state,'verify')
+        # A failed reset is retried from the pause menu instead of halting
+        # the whole checkout with a manual prompt.
+        self.assertEqual(self.frame(44.).action,'menu')
+        self.assertEqual(self.checkout.retry_kind,'')
+        self.assertFalse(self.checkout.halted)
+        self.assertEqual(self.checkout.reset_state,'arm')
+
+    def test_missed_reset_countdown_is_treated_as_done_instead_of_stopping(self):
+        self.checkout.reset_state='wait'
+        self.checkout.reset_at=0.
+        self.checkout.idle_since=0.
+        self.checkout.steps=40
+        self.checkout.turns=70
+        self.checkout.backs=9
+        self.checkout.strafes=8
+        img=cv2.cvtColor(self.wall,cv2.COLOR_GRAY2BGR)
+        seen=self.checkout.observe(self.reader,img,'finish',30.)
+        self.assertFalse(seen.action)
+        self.assertIn('位置已重置',seen.label)
+        self.assertEqual(self.checkout.reset_state,'')
+        self.assertEqual(self.checkout.resets,1)
+        self.assertFalse(self.checkout.halted)
+        self.assertIsNone(self.checkout.idle_since)
+        self.assertEqual((self.checkout.steps,self.checkout.turns,
+                          self.checkout.backs,self.checkout.strafes),(0,0,0,0))
 
     def test_frozen_exit_caption_in_foreground_stops_alignment(self):
         self.door=[('退房离店',840,184)]

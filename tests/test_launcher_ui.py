@@ -34,6 +34,7 @@ class LauncherPreferences(unittest.TestCase):
 
     def panel(self):
         p=app.Panel()
+        self.addCleanup(app.dispose_closed_panel,p)
         self.addCleanup(p.close)
         p.window_monitor.stop()
         p.setAttribute(Qt.WA_DontShowOnScreen)

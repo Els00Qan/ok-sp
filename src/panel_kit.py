@@ -5,7 +5,7 @@ import glass_styles
 import glass_surfaces
 import frosted_backdrop
 import i18n
-from PySide6.QtCore import Qt, QSize, QRectF, QEvent, QTimer
+from PySide6.QtCore import Qt, QSize, QRectF, QEvent, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap, QIcon, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -486,6 +486,8 @@ class _PageStack(QStackedWidget):
 
 class Shell(FramelessWindow):
     """Window chrome and navigation. The owner supplies actions and pages."""
+    devicesChanged = Signal()
+
     def build_shell(self):
         self._glass = None
         self._backdrop_timer = QTimer(self)
@@ -745,10 +747,13 @@ class Shell(FramelessWindow):
         self.refresh_backdrop()
 
     def nativeEvent(self, event_type, message):
-        if getattr(self, '_glass', None) and event_type == b'windows_generic_MSG':
+        if event_type == b'windows_generic_MSG' and message:
             from ctypes.wintypes import MSG
+            code = MSG.from_address(int(message)).message
+            if code == 0x0219:  # WM_DEVICECHANGE
+                self.devicesChanged.emit()
             # Recheck system transparency and DWM composition without polling.
-            if MSG.from_address(int(message)).message in (0x001A, 0x031E):
+            if code in (0x001A, 0x031E) and getattr(self, '_glass', None):
                 self._backdrop_timer.start(0)
         return super().nativeEvent(event_type, message)
 

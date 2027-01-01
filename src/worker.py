@@ -5,9 +5,9 @@ from entry import PERMISSION, STAGE_NAMES, recognize as recognize_entry
 from viewport import Viewport, task_frame
 from combat import Guard,PriorityFrame,SimpleModeWatch,active,combat_frame_limit,defense_strip
 from daily_vision import navigation, weekly_complete
-from hotel import Hotel, Checkout, room, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
+from hotel import Hotel, Checkout, room, timed_battle, MENU as HOTEL_MENU, ENTRY, PREFIX as HOTEL_PREFIX
 from hotel_route import NAV_RECHECK_MAX,same_card_view,same_recast_view,grapple_prompt,scenery_delta
-from hotel_resume import PAUSE_LABEL
+from hotel_protocol import PAUSE_LABEL
 from hotel_chest import Chest
 from quest import Quest, LABELS, MOVES
 from explore_assist import ExploreAssist
@@ -22,6 +22,7 @@ from diagnostics import MemorySpan,memory_samples
 import threading
 import time
 import logging
+import re
 import detail_log
 import resilience
 import pythoncom
@@ -30,7 +31,7 @@ from PySide6.QtCore import QObject, Signal
 CLOCK=time.monotonic
 
 
-def explore_assist_seen(assist, vision, small, cfg, *, in_combat=False, now=None):
+def explore_assist_seen(assist, vision, small, cfg, *, in_combat=False, now=None, recheck=False):
     """Run opt-in exploration real-time assist (grapple/interact/fast_travel) on a 720p frame."""
     if in_combat or small is None or not any(cfg.get(k) for k in ('auto_grapple','auto_interact','fast_travel')):
         return None
@@ -39,7 +40,7 @@ def explore_assist_seen(assist, vision, small, cfg, *, in_combat=False, now=None
                         auto_grapple=bool(cfg.get('auto_grapple')),
                         auto_interact=bool(cfg.get('auto_interact')),
                         fast_travel=bool(cfg.get('fast_travel')),
-                        now=now)
+                        frame=small,reader=vision,recheck=recheck,now=now)
     if act is None:
         return None
     pt=(act.point[0]*2,act.point[1]*2) if act.point else ()
@@ -50,6 +51,28 @@ def explore_assist_seen(assist, vision, small, cfg, *, in_combat=False, now=None
     if act.kind=='fast_travel' and pt:
         return Seen('开荒辅助 · '+act.detail,'click',pt)
     return None
+
+
+def recheck_exploration(cam,scope,bg,allowed,assist,vision,cfg,seen):
+    # The cursor may have waited for the user. Re-identify the target on the
+    # same capture device and window immediately before the actual down edge.
+    h,identity,layout,method,foreground=scope
+    def ready():
+        return (allowed() and (foreground!=h)==bg and cam.method==method
+                and w.GetForegroundWindow()==foreground and not down(hotkey_vk())
+                and is_game(h,return_identity=True)==identity and not read_only(h))
+    if not ready():return False
+    started=CLOCK()
+    try:
+        raw=cam.grab(h)
+        if Viewport.detect(raw)!=layout:return False
+        current=task_frame(layout.frame(raw))
+        if active(current,allow_hotel=True):return False
+        other=explore_assist_seen(assist,vision,current,cfg,recheck=True)
+    except (StaleFrame,CaptureUnavailable,ValueError):
+        return False
+    return bool(other and assist.same_seen(seen,other) and CLOCK()-started<.55 and ready())
+
 
 class FrameLog:
     """Limit each event type independently, even when labels change every frame."""
@@ -137,11 +160,17 @@ def same_door_view(previous,current,reader=None,route=None):
     # and floor, both sides of the room, then the overall camera movement.
     g=cv2.cvtColor(current,cv2.COLOR_BGR2GRAY)
     from hotel import door_objective,timed_battle
+    from hotel_route import floor_number
+    # The clock may appear before the door HUD has faded out.
+    if timed_battle(g):return False
     stage=room(g)
     if stage!='doors':
         shop_exit=stage=='buy' and route and route.vendor
         if ((stage not in ('','lobby','approach') and not shop_exit) or not reader
-                or timed_battle(g) or not door_objective(reader,current,g)):return False
+                or not door_objective(reader,current,g)):return False
+        # Reacquire the floor if only text proves a partially covered HUD.
+        if (route and route.confirmed_room and
+                floor_number(g,current,reader,with_total=True)!=route.confirmed_room):return False
     old=cv2.cvtColor(previous,cv2.COLOR_BGR2GRAY)
     searching=route and route.background and route.pending in ('search','reframe','reframe_back')
     delta=(scenery_delta if searching else cv2.absdiff)(old,g)
@@ -152,10 +181,10 @@ def same_door_view(previous,current,reader=None,route=None):
     scene=delta[16:470,24:1256].mean()
     stable=(scene<5 and delta[88:222,20:220].mean()<3 and delta[196:214,48:210].mean()<3
             and delta[40:465,825:1210].mean()<4 and delta[225:440,30:275].mean()<5)
-    if stable and route:
+    if route:
         # A small change to the room fraction or crest can disappear into
         # the scene average. Stop a retreat if the old lane lights up again.
-        stable=delta[95:128,19:106].mean()<4
+        stable=stable and delta[95:128,19:106].mean()<4
         if route.pending=='retreat' and route.approach_x is not None:
             x=route.approach_x
             lane=delta[12:220,max(0,x-80):x+80]
@@ -164,10 +193,98 @@ def same_door_view(previous,current,reader=None,route=None):
             _,x,y=route.door_hint
             crest=delta[max(0,y-18):y+45,max(0,x-36):x+36]
             stable=stable and crest.size and crest.mean()<6
+    if route and route.pending in ('threshold','threshold_back') and getattr(route,'leaf_hint',None) is not None:
+        from hotel_gate import open_leaf_centre
+        if (not route.background or stage!='doors' or not reader or not route.last
+                or not route.crossing_ready(route.now) or not route.confirmed_room
+                or route.last[:2] not in (('threshold','right'),('threshold','left'),('threshold_back','back'))):
+            return False
+        before,after=open_leaf_centre(previous),open_leaf_centre(current)
+        if (before is None or after is None or abs(before-route.leaf_hint)>8 or abs(before-after)>24
+                or abs(after-525)<=95 or (before-525)*(after-525)<=0):
+            return False
+        if route.pending=='threshold' and route.last[1]!=('right' if after>525 else 'left'):
+            return False
+        # The brass glare animates behind the HUD. Verify both fractions
+        # directly while retaining the stability checks outside that strip.
+        if (scene>=5 or delta[40:465,825:1210].mean()>=4 or delta[225:440,30:275].mean()>=5
+                or delta[196:214,48:210].mean()>=3 or delta[88:222,20:220].mean()>=3):
+            return False
+        return (floor_number(old,previous,reader,with_total=True)==route.confirmed_room
+                and floor_number(g,current,reader,with_total=True)==route.confirmed_room)
+    if route and route.pending=='cross' and getattr(route,'silver_until',0):
+        from hotel_route import silver_shop_centre
+        # The silver shop exit is verified by its own complete arch on both
+        # fresh frames, not by the full-scene average that animated mist or
+        # the moving avatar can spoil in background mode.
+        if (not route.background or route.vendor
+                or route.confirmed_room not in ((4,12),(10,12))
+                or route._room()!=route.confirmed_room
+                or not route.last or route.last[:2]!=('cross','walk')
+                or reader is None or not 0<=route.now<=route.silver_until
+                or stage!='doors' or room(old)!='doors'
+                or timed_battle(old) or scene>=18):
+            return False
+        before,after=silver_shop_centre(previous),silver_shop_centre(current)
+        if not (before and after and abs(before-after)<=24):
+            return False
+        if previous is current or not cv2.absdiff(previous,current).any():
+            return False
+        try:
+            before_room=floor_number(old,previous,reader,with_total=True)
+            after_room=floor_number(g,current,reader,with_total=True)
+        except AttributeError:
+            return False
+        return bool(before_room==after_room==route.confirmed_room)
+    if route and route.pending=='silver_align':
+        from hotel_route import silver_shop_edge
+        # A moving silver veil shines through the left HUD. Re-read both
+        # room fractions and the jamb itself before a bounded correction.
+        if (not route.background or route.confirmed_room not in ((4,12),(10,12))
+                or not route.last or route.last[:2]!=('silver_align','left')
+                or reader is None or scene>=18 or delta[40:465,825:1210].mean()>=4):
+            return False
+        before,after=silver_shop_edge(previous),silver_shop_edge(current)
+        return bool(before and after and abs(before-after)<=16
+                    and floor_number(old,previous,reader,with_total=True)==route.confirmed_room
+                    and floor_number(g,current,reader,with_total=True)==route.confirmed_room)
+    if route and route.pending=='event':
+        # Only a currently confirmed solo event on the short route. A
+        # motionless wall must never substitute for the 6/8 HUD and sign.
+        if stage!='doors' or reader is None or scene>=18 or not route.door_hint:return False
+        if stable:return route.sole_event_door(route.door_hint,current,g,reader)
+        return (route.confirm_walk(current,g,reader) or route.confirm_turn(current,g,reader)
+                or route.confirm_event_shift(current,g,reader))
     if stable:return True
-    # Moving wallpaper or the tail of a step can change the background.
-    # Never infer a turn, retreat or crossing from a remembered marker.
-    return bool(route and stage=='doors' and scene<18 and not timed_battle(g)
+    if (route and stage=='doors' and route.pending=='final' and scene<8
+            and reader is not None and room(old)=='doors' and not timed_battle(old)
+            and route.last and route.last[1] in ('left','right')
+            and delta[196:214,48:210].mean()<3 and delta[95:128,19:106].mean()<9):
+        return bool(route.confirmed_room==floor_number(old,previous,reader,with_total=True)
+                    and route.confirm_final_shift(current,g,reader))
+    # After a measured approach allow a small back-off through peripheral
+    # idle motion only when a fresh read still proves this exact room. The
+    # lane check above also applies when the surrounding view is unstable.
+    if (route and stage=='doors' and scene<18 and reader is not None
+            and route.pending=='retreat' and route.last and route.last[0]=='retreat'
+            and route.last[1] in ('back','left','right') and route.walk_at is not None
+            and route.confirmed_room and route.confirmed_room==route._room()
+            and delta[88:222,20:220].mean()<3):
+        fraction=delta[95:128,19:106]
+        if fraction.mean()>=4:
+            # An animated doorway can shine through the translucent counter.
+            # Only back off if both complete fractions agree and the white
+            # strokes stay fixed. Never extend this to crossing or turning.
+            before=old[95:128,19:106]>210
+            after=g[95:128,19:106]>210
+            if (not route.background or route.last[1]!='back' or fraction.mean()>=9
+                    or delta[196:214,48:210].mean()>=3 or before.sum()<24
+                    or (before!=after).sum()>3 or room(old)!='doors'
+                    or timed_battle(old) or floor_number(old,previous,reader,with_total=True)!=route.confirmed_room):
+                return False
+        return floor_number(g,current,reader,with_total=True)==route.confirmed_room
+    # Any other drift requires reacquiring the labelled walk.
+    return bool(route and stage=='doors' and scene<18
                 and route.confirm_walk(current,g,reader))
 
 
@@ -237,6 +354,24 @@ class HotelNavigation:
         worker.event.emit(note)
 
 
+def hotel_door_run(pending,point,*,recover=False,after_detour=False,background=False):
+    """Sprint once a labelled door is aligned or its crossing committed."""
+    if recover:return False
+    # A lateral tap can move a near crest from 514 to 658 on the 1280
+    # view. Walking a short step lets us remeasure before we hit the open
+    # leaf. Keep the normal sprint for aligned doors and committed crossings.
+    if (background and pending in ('normal','hard') and point
+            and 200<=point[1]<390 and point[0]>=1240):
+        return False
+    # A right detour round the healing table leaves the door to the
+    # left. Walk clear of the table, then reacquire before sprinting.
+    if (after_detour and pending in ('normal','hard') and point
+            and 330<=point[1]<420 and point[0]<1060):
+        return False
+    return bool((point and pending in ('normal','hard','final','supply','event'))
+                or pending in ('leaf_walk','cross'))
+
+
 def owned_sprint_room(hotel,ledger):
     s=hotel.sprint
     return (s.phase=='room' and s.owned and not s.post and not s.pending
@@ -300,6 +435,7 @@ class Worker(QObject):
         self.hotel_chest=Chest()
         self.hotel_config_dir=None
         self.hotel_checkout=Checkout()
+        self.hotel_rounds_done=0
         self.room_timer=None
         self.retry_budget=resilience.RetryBudget()
         self.pauses=resilience.PauseBackoff()
@@ -378,6 +514,7 @@ class Worker(QObject):
         # screen as a fresh registration. Reset only for a new hotel task.
         if cfg.get('hotel') and not paused_hotel:
             self.hotel_checkout=Checkout()
+            self.hotel_rounds_done=0
         self.cfg=self.edition_config(cfg)
         self.clips.enable(cfg.get('combat_replay',False))
         self.live=live
@@ -387,6 +524,70 @@ class Worker(QObject):
                          auto_combat=bool(cfg.get('auto_combat')),assume_combat=bool(cfg.get('assume_combat')))
         if not (live or self.preparing) or not cfg.get('auto_combat'):
             self.combat_paused=False
+
+    @staticmethod
+    def manual_stay(cfg,ledger):
+        return (ledger is None and cfg.get('hotel_manual') is True
+                and all(cfg.get(k) for k in ('hotel','hotel_start','hotel_route'))
+                and cfg.get('hotel_mode','full')=='full'
+                and not cfg.get('managed_task') and not cfg.get('queue_resume_stay'))
+
+    def travel_to_hotel(self,hotel,cfg,ledger,version,h,cam,vision,picture,battle,seen):
+        # Existing saves, room takeovers, queues and all in-flight checkout
+        # screens stay in the hotel state machine, even after focus loss.
+        check=hotel.checkout
+        if check.travel_checked or not self.manual_stay(cfg,ledger):return False
+        if (battle or hotel.session_seen or hotel.stage or hotel.entry.clicked or
+                hotel.entry.target or hotel.entry.halted or hotel.entry.sent
+                or hotel.bill is not None or hotel.reward_page or check.phase or check.halted
+                or hotel.recovery.phase or seen.action):
+            check.travel_checked=True
+            return False
+        from hotel_entry import needs_travel, travel_from_worker
+        if not needs_travel(picture):return False
+        if not self.live or version!=self.version or self.exit.is_set():return True
+        check.travel_checked=True
+        self.attack.end_battle()
+        try:
+            travel_from_worker(self,h,cam,vision,cfg,self.attack,version)
+        except Exception as exc:
+            # The route already bounded its own rechecks. Do not repeat a
+            # possibly delivered transfer after a capture or target change.
+            if self.live and version==self.version and not self.exit.is_set():
+                self.live=False
+                self.halted.emit(HOTEL_PREFIX+'前往旅馆已停止 · '+str(exc))
+            logging.info('Hotel travel ended: %s',type(exc).__name__)
+        return True
+
+    def next_hotel(self,hotel,cfg,ledger,version,h):
+        """Return (repeat, final message) only for verified manual checkouts."""
+        total=cfg.get('hotel_loops',1)
+        if (not self.manual_stay(cfg,ledger) or type(total) is not int or not 2<=total<=99
+                or not cfg.get('hotel_return') or cfg.get('hotel_claim')
+                or hotel.checkout is not self.hotel_checkout or not hotel.checkout.returned
+                or not hotel.checkout.halted or hotel.reward_page or hotel.bill is not None
+                or hotel.entry.halted or hotel.recovery.halted or hotel.sprint.halted):
+            return False,''
+        def active():
+            return (self.live and version==self.version and not self.exit.is_set()
+                    and self.ledger is None and self.run_target and self.same_target(h)
+                    and not read_only(h) and not down(hotkey_vk()))
+        stopped=HOTEL_PREFIX+'循环已停止，未开始下一局'
+        if not active():return False,stopped
+        self.hotel_rounds_done+=1
+        count=f'{self.hotel_rounds_done}/{total}'
+        if self.hotel_rounds_done>=total:
+            return False,HOTEL_PREFIX+f'循环完成 {count} 次，已退房返回大世界'
+        message=HOTEL_PREFIX+f'已退房 {count} 次，等待下一局'
+        self.status.emit(message)
+        self.event.emit(message)
+        for _ in range(30):
+            if self.exit.wait(.05) or not active():return False,stopped
+        # A loop reuses the same run target and chest, including any limits.
+        # Only the completed room state is discarded.
+        self.hotel_checkout=Checkout()
+        self.run_hotel=None
+        return True,''
 
     def combat_focus(self,bg):
         if bg:self.attack.release()
@@ -466,6 +667,9 @@ class Worker(QObject):
         if sent:
             self.event.emit('自动战斗 · '+step.label)
             setup.record(step,CLOCK())
+        elif attempt.pressed:
+            # A focus change can occur between the down edge and the return.
+            setup.mark_uncertain(step,CLOCK())
         return True
 
     def run(self):
@@ -902,12 +1106,48 @@ class Worker(QObject):
                         # A desk or a room has no access to the world settings menu.
                         # Do not mark this takeover as a successful settings check.
                         from hotel_entry import at_desk
-                        if (battle or room(cv2.cvtColor(small,cv2.COLOR_BGR2GRAY))
-                                or (not setup.history and at_desk(small,vision))):
+                        from hotel import score as hotel_score
+                        takeover_gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+                        header=None
+                        try:header_rows=vision.words(small,10,60,250,235,.72,2.)
+                        except Exception:header_rows=None
+                        if isinstance(header_rows,list):
+                            keys=set()
+                            for text,_,_ in header_rows:
+                                match=re.fullmatch(r'([1-9][0-9]?)/(8|12)',text)
+                                if match:header=(int(match[1]),int(match[2]))
+                                for key in ('难度','层级','进度','一扇门','下一房间'):
+                                    if key in text:keys.add(key)
+                            if len(keys)<2:header=None
+                        readable_room=room(takeover_gray)
+                        desk_now=not setup.history and at_desk(small,vision)
+                        mid_stay=(header is not None
+                                  or (hotel_score(takeover_gray,'progress')>.72
+                                      and max(hotel_score(takeover_gray,'exit'),
+                                              hotel_score(takeover_gray,'level'),
+                                              hotel_score(takeover_gray,'doors'))>.60))
+                        if (not (battle or readable_room or desk_now or mid_stay)
+                                and not setup.history and cfg.get('hotel_route') and cfg.get('hotel_start')):
+                            header=hotel.phone.takeover_room(small,takeover_gray,vision)
+                            mid_stay=header is not None
+                        if battle or readable_room or desk_now or mid_stay:
                             setup_suspended=True
                             need_setup=False
                             setup_wait=None
                             setup.suspend()
+                            if mid_stay and not battle and not readable_room and not desk_now:
+                                # A doorway close-up can keep every HUD template
+                                # below threshold, so the readable-stage branch
+                                # never marks the stay. Seed it here: the entry
+                                # observer must not mistake the room header for
+                                # the desk, and the idle watchdog needs a floor
+                                # before it may use the pause page.
+                                hotel.session_seen=True
+                                hotel.nav_active_at=CLOCK()
+                                hotel.dark_since=None
+                                if header:
+                                    hotel.route.confirmed_room=header
+                                    hotel.recovery.total_rooms=header[1]
                             self.event.emit('旅馆 · 中途接手，战斗中仅提醒简化模式状态')
                     if need_setup:
                         attack.release()
@@ -987,8 +1227,18 @@ class Worker(QObject):
                         options=hotel.budget_config(cfg,ledger) if ledger is not None else cfg
                         options=hotel.settings(options)
                         previous_receipt=hotel.sprint.meter.receipt
+                        hotel.external_slow=(max(0.,stamp-hotel.last_frame)
+                                             if isinstance(getattr(hotel,'last_frame',None),(int,float))
+                                             and hotel.last_frame>0 else 0.)
+                        hotel.foreground=not bg
                         with hotel_observation() as evidence:
                             seen=task_seen=hotel.observe(picture,battle,vision,options,stamp)
+                        if (not probe and not observing and self.live and allowed()
+                                and cfg.get('hotel_manual')
+                                and self.travel_to_hotel(hotel,cfg,ledger,version,h,cam,vision,
+                                                         picture,battle,seen)):
+                            ui.interrupt('travel')
+                            continue
                         receipt=hotel.sprint.meter.receipt
                         receipt_id=ui.observe(hotel,seen,bg,stamp,evidence,frame=picture,
                                               doors=hotel.stage in ('doors','shop_exit'),battle=bool(battle),
@@ -1034,8 +1284,14 @@ class Worker(QObject):
                             continue
                         if (hotel.manual_finish or stop_hotel) and self.live and version==self.version and not probe:
                             attack.end_battle()
+                            repeat,message=self.next_hotel(hotel,cfg,ledger,version,h)
+                            if repeat:
+                                last=-1
+                                continue
+                            if version!=self.version or not self.live or self.exit.is_set():continue
                             self.live=False
-                            self.halted.emit(seen.label if stop_hotel or hotel.stage=='finish' else '希尔伯特旅馆已到退房页，任务结束，请手动结算')
+                            self.halted.emit(message or (seen.label if stop_hotel or hotel.stage=='finish'
+                                                else '希尔伯特旅馆已到退房页，任务结束，请手动结算'))
                             continue
                         # Guard already proves a live battle; the hotel count and
                         # boss-health OCR only enrich its label. Do not make the
@@ -1187,7 +1443,11 @@ class Worker(QObject):
                     door_move=doors and seen.action in MOVES
                     grapple=doors and hotel.stage=='doors' and seen.action=='F' and hotel.route.pending=='grapple'
                     entry_target=hotel.entry.target if navigating and not hotel.stage else None
-                    entry_click=bool(entry_target and seen.action=='click' and hotel.entry.word in ENTRY
+                    # Reading the whole desk can exceed 400 ms even when the
+                    # tier button never moves. Reprove only a matching tab or
+                    # registration, with the same deadline and post-wait guard.
+                    entry_click=bool(entry_target and seen.action=='click'
+                                     and (hotel.entry.word in ENTRY or hotel.entry.selecting_tab)
                                      and entry_target[0]==hotel.entry.word and seen.label==HOTEL_PREFIX+hotel.entry.word)
                     nav=None
                     if doors and (door_move or grapple or not seen.action):nav=door_nav
@@ -1262,7 +1522,7 @@ class Worker(QObject):
                         if battle:guard.unsent_prompt(seen.action)
                         guard.switch_focus()
                         quest.interrupt()
-                        hotel.interrupt(slow_frame=stable and hotel_on and hotel.stage in ('doors','shop_exit'))
+                        hotel.interrupt(slow_frame=stable and hotel_on and hotel.stage in ('doors','shop_exit','shop'))
                         setup_wait=None
                         continue
                     battle_limit=combat_frame_limit(seen.action)
@@ -1352,7 +1612,16 @@ class Worker(QObject):
                         recovering=hotel.recovery.phase or seen.label==PAUSE_LABEL
                         limit=(battle_limit if battle else NAV_RECHECK_MAX if sprint_action else
                                .8 if recovering else HOTEL_ACTION_TTL)
-                        fresh=bool(card_move) or CLOCK()-nav_stamp<limit
+                        # Shop and free refresh proposals always go through
+                        # a separate fresh-frame check before dispatch.
+                        offer_move=not battle and ((hotel.stage=='shop' and hotel.shop_ready is not None)
+                                                   or hotel.route.pending=='card_refresh')
+                        # A question can take longer than the click TTL to
+                        # read. Like a shop offer, revalidate its entire state
+                        # after the cursor wait; never post from the first frame.
+                        phone_click=(not battle and hotel.stage=='phone' and seen.action=='click'
+                                     and hotel.phone.pending and hotel.phone.point==seen.point)
+                        fresh=bool(card_move or offer_move or phone_click) or CLOCK()-nav_stamp<limit
                         move=seen.action if fresh else None
                         if battle and move in ('left','right'):
                             if battle[0]!='战斗中' or not cfg.get('hotel_start') or not cfg.get('hotel_route'):
@@ -1395,10 +1664,7 @@ class Worker(QObject):
                                 continue
                     elif explore_seen:
                         move=seen.action if CLOCK()-stamp<.55 else None
-                        if move:
-                            tasks.choose(seen.action,bg,stamp)
-                            self.journal.add('explore_assist',label=seen.label,action=move,background=bool(bg))
-                            self.event.emit(seen.label)
+                        if move:tasks.choose(seen.action,bg,stamp)
                     else:
                         move=gate.choose(seen,cfg,CLOCK(),cursor_visible=story_visible)
                         if move:tasks.choose(seen.action,bg,stamp)
@@ -1445,6 +1711,9 @@ class Worker(QObject):
                         if not (bg_allowed and battle):continue
                         cfg=dict(cfg,verified_battle=True)
                     attempt=InputAttempt()
+                    if explore_seen and move:
+                        attempt.before_press=lambda:recheck_exploration(
+                            cam,story_scope,bg,allowed,explore,vision,cfg,seen)
                     if battle and move in ('guard','dodge'):
                         # Focus restoration can outlive the original cue.
                         attempt.on_time=lambda:0<=CLOCK()-stamp<combat_frame_limit(move)
@@ -1456,10 +1725,35 @@ class Worker(QObject):
                     if bg and door_move and hotel.route.pending in ('reframe','reframe_back'):
                         cfg=dict(cfg,hotel_reframe=True)
                     if hotel_on and move=='walk':
-                        crossing=hotel.route.pending in ('leaf_walk','cross') if bg else (
-                            door_move and hotel.route.pending=='leaf_walk' and hotel.route.focus_kind=='supply')
+                        # Crossing pulses get the longer hold in the foreground
+                        # as well.  A close doorway must keep moving while the
+                        # crest is off-screen, instead of using a short .46 s
+                        # approach tap and immediately re-checking OCR.
+                        crossing=hotel.route.pending in ('leaf_walk','cross')
+                        # Once a verified battle door is found and aligned,
+                        # run the lane and the threshold instead of tapping W,
+                        # stopping and re-identifying between every pulse.
+                        running=bool(door_move and hotel_door_run(
+                            hotel.route.pending,seen.point,recover=hotel.route.recover_at,
+                            after_detour=bg and bool(hotel.route.sidesteps),background=bg))
+                        run_stop=None
+                        if running:
+                            def run_stop():
+                                if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return True
+                                try:
+                                    grab=cam.grab(h)
+                                    if Viewport.detect(grab)!=layout:return True
+                                    view=task_frame(layout.frame(grab))
+                                    gray=cv2.cvtColor(view,cv2.COLOR_BGR2GRAY)
+                                except Exception:
+                                    return True
+                                if timed_battle(gray):return True
+                                area=gray[130:540,120:1160]
+                                if area.size and area.max()<=8:return True
+                                return room(gray) in ('cards','result','finish','gift','souvenir',
+                                                      'recast','shop','buy','card_notice')
                         cfg=dict(cfg,hotel_diagonal=bg and hotel.route.pending=='leaf_diagonal',
-                                 hotel_cross=crossing)
+                                 hotel_cross=crossing,hotel_run=running,hotel_run_stop=run_stop)
                     stay=None
                     if sprint_action and move in ('click','menu'):
                         def refresh_sprint():
@@ -1490,15 +1784,62 @@ class Worker(QObject):
                         if bg and cfg.get('cursor_sync',True):
                             cfg=dict(cfg,refresh=refresh_recovery,card_retry=True)
                         elif not refresh_recovery():continue
+                    elif hotel_on and offer_move and move in ('click','menu','F'):
+                        def refresh_hotel_offer():
+                            if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return False
+                            checked_at=CLOCK()
+                            try:
+                                fresh=cam.grab(h)
+                                if Viewport.detect(fresh)!=layout:return False
+                                current=task_frame(layout.frame(fresh)).copy()
+                                if hotel.stage=='shop':
+                                    valid=hotel.shop_still_valid(current,vision,seen,cfg,checked_at)
+                                else:
+                                    valid=(cfg.get('hotel_free_refresh') is True and
+                                           hotel.route.refresh_still_valid(small,current,vision,seen))
+                                # A slow OCR response cannot authorize a
+                                # changed or older frame, even at the cursor.
+                                if valid and CLOCK()-checked_at>=HOTEL_ACTION_TTL:
+                                    from hotel_shop import same_offer_frame, same_shop_offer
+                                    offer=(hotel.shop_ready[0] if hotel.stage=='shop'
+                                           and hotel.shop_ready and hotel.shop_ready[1]==seen else None)
+                                    shelf=offer and offer.kind in ('buy','confirm','exit')
+                                    if CLOCK()-checked_at>=(1.45 if shelf else .85) or not allowed():return False
+                                    checked_at=CLOCK()
+                                    last=cam.grab(h)
+                                    if Viewport.detect(last)!=layout:return False
+                                    latest=task_frame(layout.frame(last))
+                                    valid=(same_shop_offer(current,latest,vision,offer) if shelf
+                                           else same_offer_frame(current,latest))
+                            except (StaleFrame,CaptureUnavailable,ValueError):
+                                return False
+                            return (valid and (hotel.stage!='shop' or CLOCK()<hotel.shop_deadline)
+                                    and CLOCK()-checked_at<HOTEL_ACTION_TTL and allowed()
+                                    and (w.GetForegroundWindow()!=h)==bg)
+                        # The background cursor may wait several seconds.
+                        # Re-read after that wait, before any actual press.
+                        aligned=move=='click' and cfg.get('cursor_sync',True)
+                        if not (bg and aligned) and not refresh_hotel_offer():
+                            ui.cancel('changed')
+                            continue
+                        if aligned:cfg=dict(cfg,refresh=refresh_hotel_offer)
                     elif hotel_on and move=='click' and hotel.stage=='phone':
                         def refresh_phone():
-                            if not allowed():return False
-                            img=cam.grab(h)
-                            return (Viewport.detect(img)==layout and
-                                    hotel.phone.still_valid(task_frame(layout.frame(img)),vision))
-                        if bg and cfg.get('cursor_sync',True):
-                            cfg=dict(cfg,refresh=refresh_phone,card_retry=True)
-                        elif not refresh_phone():continue
+                            if not allowed() or (w.GetForegroundWindow()!=h)!=bg:return False
+                            checked_at=CLOCK()
+                            try:
+                                img=cam.grab(h)
+                                valid=(Viewport.detect(img)==layout and
+                                       hotel.phone.still_valid(task_frame(layout.frame(img)),vision))
+                            except (StaleFrame,CaptureUnavailable,ValueError):
+                                return False
+                            return (valid and CLOCK()-checked_at<HOTEL_ACTION_TTL and allowed()
+                                    and (w.GetForegroundWindow()!=h)==bg)
+                        aligned=cfg.get('cursor_sync',True)
+                        if not (bg and aligned) and not refresh_phone():
+                            ui.cancel('changed')
+                            continue
+                        if aligned:cfg=dict(cfg,refresh=refresh_phone,card_retry=True)
                     elif (hotel_on and move=='click' and hotel.entry.target and
                           seen.label==HOTEL_PREFIX+hotel.entry.word and
                           (ledger is not None or hotel.entry.word in ENTRY or hotel.entry.selecting_tab
@@ -1561,6 +1902,12 @@ class Worker(QObject):
                     if move and nav and 'ready_age_ms' not in nav_timing:
                         nav_timing['ready_age_ms']=round((CLOCK()-nav_stamp)*1000)
                     sent=bool(move and dispatch(h,move,seen,dict(cfg,attempt=attempt,allow_covered_input=covered),allowed,layout))
+                    if (not sent and move=='click' and hotel_on and not battle and hotel.stage=='shop'
+                            and not attempt.pressed and not attempt.switched and allowed()
+                            and (w.GetForegroundWindow()!=h)==bg):
+                        hotel.shop_unsent(seen,attempt,CLOCK())
+                    if explore_seen and sent:
+                        self.journal.add('explore_assist',label=seen.label,action=move,background=bool(bg))
                     if observed:observed.delivered(sent,attempt)
                     if move and ui.current:ui.dispatch(sent,attempt,stamp)
                     if move and tasks.current:
@@ -1649,6 +1996,8 @@ class Worker(QObject):
                                 if door_move:
                                     hotel.route.move_ms=(attempt.move_ms if sent and bg and not attempt.switched else 0.)
                                 controller.record(seen,CLOCK())
+                                if hotel_on and hotel.stage=='shop' and (not sent or attempt.switched):
+                                    hotel.interrupt()
                             else:
                                 gate.record(seen,move,CLOCK())
                                 # Keep the cooldown on a partial gesture, but
@@ -1657,7 +2006,7 @@ class Worker(QObject):
                             if stay is not None and not sent:stay.cancel()
                     if sent:
                         # Prompt reactions are already debounced by Guard.
-                        name={**LABELS,'menu':'Esc','hotel_card':'旅馆选卡键','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':(KEY_NAMES.get(VIRTUAL.get('dodge'), '')+' 闪避').strip()}[move]
+                        name={**LABELS,'menu':'Esc','grapple':'按 '+KEY_NAMES.get(VIRTUAL['grapple'],'T'),'hotel_card':'旅馆选卡键','hold':'长按左键','Space':'空格','guard':'右键化解','dodge':(KEY_NAMES.get(VIRTUAL.get('dodge'), '')+' 闪避').strip()}[move]
                         if move not in MOVES and move!='attack':
                             retry=f' · 补点 {stay.presses-1}/2' if stay is not None and stay.presses>1 else ''
                             if move in ('guard','dodge'):retry=guard.retry_label()

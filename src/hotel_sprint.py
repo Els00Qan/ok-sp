@@ -14,10 +14,9 @@ from hotel_chest import marker,optional_reward
 from hotel_stats import StayMeter
 from ui_guard import StableRegion,trace_ui
 from vision import Seen
+from hotel_protocol import PREFIX,PAUSE_SPRINT
 
-PREFIX='希尔伯特旅馆 · '
 MODES=('weekly','elite')
-PAUSE_SPRINT=PREFIX+'速刷 · 核对提前结算，打开暂停菜单'
 MAX_SECONDS=3*3600
 DENY=('消耗','购买','兑换','精力','体力','放弃','清除','覆盖','续订','删除','重新挑战','终止并结算',
       '支付','扣除','花费','无法','失去','不能','不会','无奖励','不再','未能','丢失')

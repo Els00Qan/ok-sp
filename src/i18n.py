@@ -213,6 +213,18 @@ def translate_event(text: str) -> str:
     exact = _strings.get(text)
     if exact is not None:
         return exact
+    if '。已保留更新包' in text:
+        kept=re.fullmatch(r'(.+?)。已保留更新包(?:（位于 (.+)）)?，无需重新下载。手动迁移时，.*',text,re.S)
+        if kept:
+            reason,place=kept.groups()
+            if reason not in _strings and '：' in reason:
+                title,detail=reason.split('：',1)
+                reason=t(title)+': '+detail
+            else:reason=t(reason)
+            return (reason+'. Package retained'+(' in '+place if place else '')+
+                    '. No need to download it again. For a manual move, exit the assistant, back up data, '
+                    'extract the full package into a new writable folder, and copy only settings-standard.json '
+                    'and personal settings to the corresponding locations.')
     # Worker logs already contain the actual shortcut. Look up only known
     # templates so user names and unrelated game keys are never substituted.
     key=hotkey_name()
@@ -265,8 +277,46 @@ def translate_event(text: str) -> str:
     hotel = '希尔伯特旅馆 · '
     if text.startswith(hotel):
         part = text[len(hotel):]
-        if part in _strings or part.startswith('速刷 · '):
+        if part.startswith(('前往旅馆 · ','前往旅馆已停止 · ')):
+            title,detail=part.split(' · ',1)
+            return t(hotel)+t(title)+' · '+translate_event(detail)
+        if part in _strings or part.startswith(('速刷 · ','补给商店 · ')):
             return t(hotel) + translate_event(part)
+    if text.startswith('补给商店 · '):
+        purchase = re.fullmatch(r'补给商店 · 购买 (.+)', text)
+        if purchase:
+            return t('补给商店 · 购买 {item}', item=t(purchase[1]))
+        receipt = re.fullmatch(r'补给商店 · 已采购 (\d+) 件，返回房间', text)
+        if receipt:
+            return t('补给商店 · 已采购 {count} 件，返回房间', count=receipt[1])
+    if text.startswith('街头狩猎'):
+        hunt = re.fullmatch(r'街头狩猎 · (.+)，已核实击杀 (\d+) 只（排除路人 (\d+) 名）', text)
+        if hunt:
+            return t('街头狩猎 · {reason}，已核实击杀 {kills} 只（排除路人 {count} 名）',
+                     reason=translate_event(hunt[1]), kills=hunt[2], count=hunt[3])
+        done = re.fullmatch(r'街头狩猎击杀 (\d+) 只（排除路人 (\d+) 名）', text)
+        if done:
+            return t('街头狩猎击杀 {kills} 只（排除路人 {count} 名）', kills=done[1], count=done[2])
+    if text.startswith('多角色推图 · 切换到角色 '):
+        return t('多角色推图 · 切换到角色 {hero}', hero=text.rsplit(' ',1)[1])
+    if text.startswith('日常 · '):
+        error = re.fullmatch(r'日常 · ([^ ·]+) 中断，未重复操作 · (.+)', text)
+        if error:
+            return t('日常 · {step} 中断，未重复操作 · {reason}',step=t(error[1]),reason=t(error[2]))
+        missing = re.fullmatch(r'日常 · ([^ ·]+) (未返回结果，已暂停|结果待核对)', text)
+        if missing:
+            return t('日常 · {step} '+missing[2], step=t(missing[1]))
+    # Translate the short receipt fields without modifying the canonical journal.
+    rewards = ('邮件','活动签到','声望','成就','城区探索')
+    if text.startswith(rewards) or text.startswith('未找到'):
+        fields = text.split(' · ')
+        if len(fields)>1 and fields[0] in rewards:
+            return ' · '.join(translate_event(s) for s in fields)
+        result = re.fullmatch(r'(未找到)?(.+?)(入口，已跳过|无可领奖励|领取 (\d+) 次)', text)
+        if result and result[2] in rewards:
+            token = (result[1] or '')+'{label}'+('领取 {n} 次' if result[4] else result[3])
+            if token in _strings:
+                return t(token,label=t(result[2]),n=result[4])
     if text.startswith('速刷 · '):
         return ' · '.join(_short_run_part(part) for part in text.split(' · '))
     if text.startswith('历练导航未通过核对 · '):

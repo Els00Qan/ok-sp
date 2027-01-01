@@ -38,7 +38,11 @@ class Gestures(unittest.TestCase):
         mock('actions.is_game',return_value=True)
         mock('actions.duration',return_value=0)
         mock('actions.time.sleep')
-        mock('actions.send',side_effect=lambda key,up:self.edges.append((key,up,self.locked)))
+        interact=(actions.SCANS['F'],actions.VIRTUAL['F'])
+        def physical(key,up,*,binding=None):
+            self.assertEqual(binding,interact if key=='F' else None)
+            self.edges.append((key,up,self.locked))
+        mock('actions.send',side_effect=physical)
 
     def dispatch(self,move,**options):
         f=actions.perform if self.win.GetForegroundWindow()==10 else actions.background_input

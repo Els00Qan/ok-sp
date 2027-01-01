@@ -145,3 +145,46 @@ class GateEvidence:
                     if all(cv2.absdiff(old[40:96, u-3:u+6], wall).mean() < 4
                            for old in self._frames[:-1]):
                         return hint
+
+
+def open_leaf_centre(img):
+    """Find a very close wooden door by its brass plate and glowing threshold.
+
+    At this distance neither the crest nor lintel fits on screen. A handle
+    without the matching sill (or gold floor without a door) is ambiguous.
+    Only a recent, identified crossing can use this for lateral correction.
+    """
+    if not isinstance(img, np.ndarray) or img.shape != (720, 1280, 3):
+        return None
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    plate = cv2.inRange(hsv[235:555, 120:1110], (10, 72, 155), (26, 221, 255))
+    plate = cv2.morphologyEx(plate, cv2.MORPH_CLOSE, np.ones((13, 4), np.uint8))
+    handles = [(int(x + w // 2) + 120, int(w)) for x, y, w, h, area in
+               cv2.connectedComponentsWithStats(plate)[2][1:]
+               if 24 <= w <= 60 and 118 <= h <= 218 and 3.4*w <= h <= 6.6*w
+               and 45 <= y <= 101 and area >= .36*w*h]
+    if len(handles) != 1:
+        return None
+    x, width = handles[0]
+    wood = cv2.inRange(hsv[:580], (1, 93, 12), (24, 255, 160))
+    if (wood[55:274, x-width//2:x+width//2] != 0).mean() < .70:
+        return None
+    floor = cv2.inRange(hsv[590:718, 100:1180], (12, 58, 163), (28, 192, 255))
+    bands = np.flatnonzero(np.count_nonzero(floor, axis=0) >= 12) + 100
+    if len(bands) < 100:
+        return None
+    groups = [a for a in np.split(bands, np.flatnonzero(np.diff(bands) > 36) + 1) if len(a) >= 60]
+    if len(groups) != 1:
+        return None
+    left, right = int(groups[0][0]), int(groups[0][-1])
+    if not 185 <= right-left <= 460 or len(groups[0]) < .62*(right-left):
+        return None
+    if 8 <= left-x <= 112:
+        jamb = right
+    elif 8 <= x-right <= 112:
+        jamb = left
+    else:
+        return None
+    if (wood[82:550, jamb-45:jamb+45] != 0).mean(axis=0).max() < .78:
+        return None
+    return (left+right)//2

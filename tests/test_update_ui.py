@@ -99,7 +99,9 @@ class UpdatesTest(unittest.TestCase):
         extra=root/'runtime/sessions/secondary/settings-standard.json'
         extra.parent.mkdir(parents=True)
         extra.write_text('secondary')
-        with (patch.object(self.u,'ready',return_value=True),patch.object(ui,'start_install') as start,
+        with (patch.object(self.u,'ready',return_value=True),
+              patch.object(ui.update_sources,'prepare_applier',return_value='script'),
+              patch.object(ui.update_sources.pu,'_start_applier') as start,
               patch.object(ui.QMessageBox,'warning')):
             self.u.stage=('v0.2.19','job')
             self.u.install()
@@ -107,7 +109,7 @@ class UpdatesTest(unittest.TestCase):
             self.panel.cfgpath.write_text('main')
             self.u.stage=('v0.2.19','job')
             self.u.install()
-            start.assert_called_once_with('job')
+            start.assert_called_once_with('script','job','')
             saved=next((root/'runtime/rollback-backups').glob('*/settings-standard.json'))
             self.assertEqual(saved.read_text(),'main')
             self.assertEqual((saved.parent/extra.relative_to(root)).read_text(),'secondary')
@@ -387,6 +389,55 @@ class UpdatesTest(unittest.TestCase):
         start.assert_called_once_with(result["job_path"])
         self.closed.assert_called_once()
         self.assertFalse(self.u.installing)
+
+    def test_launcher_busy_retry_uses_same_download_and_waits_for_idle(self):
+        staged=('v0.2.19','same.zip.job')
+        self.u.stage=staged
+        busy=ui.update_sources.portable_update.LauncherBusy('busy')
+        with (patch.object(self.u,'ready',side_effect=[True,False,True]),
+              patch.object(ui,'start_install',side_effect=[busy,None]) as start,
+              patch.object(ui.QMessageBox,'warning',return_value=ui.QMessageBox.Retry),
+              patch.object(self.u,'download') as fetch):
+            self.u.install()
+            self.assertEqual(self.u.stage,staged)
+            self.assertTrue(self.u.install_timer.isActive())
+            self.closed.assert_not_called()
+            self.u.install()
+            start.assert_called_once_with(staged[1])
+            self.u.install()
+            self.assertEqual([c.args for c in start.call_args_list],[(staged[1],)]*2)
+            self.closed.assert_called_once()
+            fetch.assert_not_called()
+
+    def test_rollback_busy_retries_before_backup_or_changing_preferences(self):
+        ui.pyappify.app_version='v0.2.21'
+        self.panel.auto_update=SimpleNamespace(isChecked=lambda: True,
+                                               setChecked=lambda v: changes.append(v))
+        self.panel.config_write_blocked=False
+        busy=ui.update_sources.portable_update.LauncherBusy('busy')
+        for cancel in (True,False):
+            changes=[]
+            self.u.pause_checks=True
+            self.u.stage=('v0.2.19','job')
+            with (patch.object(self.u,'ready',return_value=True),
+                  patch.object(ui.update_sources,'prepare_applier',side_effect=[busy,busy,'script']),
+                  patch.object(ui.update_sources.pu,'_start_applier') as start,
+                  patch.object(ui,'backup_settings') as backup,
+                  patch.object(ui.QMessageBox,'warning',side_effect=[
+                      ui.QMessageBox.Retry,ui.QMessageBox.Cancel if cancel else ui.QMessageBox.Retry])):
+                self.u.install()
+                self.u.install()
+                backup.assert_not_called()
+                start.assert_not_called()
+                self.assertEqual(changes,[])
+                if cancel:
+                    self.assertIsNone(self.u.stage)
+                    self.assertFalse(self.u.pause_checks)
+                else:
+                    self.u.install()
+                    backup.assert_called_once_with(self.panel,'v0.2.19')
+                    start.assert_called_once_with('script','job','')
+                    self.assertEqual(changes,[False])
 
     def test_failed_download_reports_error(self):
         with patch("pyappify.package_update.update_to_version", side_effect=OSError("timed out")), \

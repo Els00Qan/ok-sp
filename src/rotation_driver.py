@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from actions import ComboHolds, InputAttempt, VIRTUAL, down
+from actions import ComboHolds, InputAttempt, VIRTUAL, background_combat, down, other_app_focus
 from combo_axis import ComboAxis, ROLE_ALIASES, role_script
 from role_policy import TEAM_NAME, parse_plan
 from silver_match import valid_party
@@ -1306,9 +1306,14 @@ class Director:
             self._execute_blocked=False
             self._weak_hold=False
 
-    def combo_edge(self,key,h,cfg,dispatch,valid,shape,gate=None):
+    def _other_focus(self,h,cfg):
+        if self.background is True and background_combat(cfg):
+            return other_app_focus(h)
+
+    def combo_edge(self,key,h,cfg,dispatch,valid,shape,gate=None,*,focus=None):
         """One bounded, window-owned edge. Timed holds never sleep in the combat loop."""
         attempt=InputAttempt(before_press=gate.allowed,on_time=gate.on_time) if gate else InputAttempt()
+        attempt.other_focus=focus
         r=self.rotation
         cycle=getattr(r,'cycle',None)
         opts=dict(cfg,attempt=attempt,verified_battle=True,combo_holds=self.holds,
@@ -1350,7 +1355,7 @@ class Director:
                                      if cycle else {}),**refusal(attempt))
         return True
 
-    def execute_edge(self,h,cfg,dispatch,valid,shape,stamp,gate=None):
+    def execute_edge(self,h,cfg,dispatch,valid,shape,stamp,gate=None,*,focus=None):
         """Dispatch one guarded interaction press for a confirmed prompt."""
         r=self.rotation
         axis_owned=isinstance(r,ComboAxis) and getattr(r,'uses_execute',False)
@@ -1363,13 +1368,14 @@ class Director:
             self.trace('交互键位无法确认，跳过处决','F',pressed=False,sent=False)
             return True
         vk=VIRTUAL.get('F')
-        if type(vk) is int and down(vk):
+        if type(vk) is int and down(vk) and not (focus:=focus or self._other_focus(h,cfg)):
             self.execution.consume(stamp)
             if axis_owned:
                 r.executed(stamp,False)
             self.trace('交互键被占用，跳过处决','F',pressed=False,sent=False)
             return True
         attempt=InputAttempt(before_press=gate.allowed,on_time=gate.on_time) if gate else InputAttempt()
+        attempt.other_focus=focus
         opts=dict(cfg,attempt=attempt,verified_battle=True)
         try:
             sent=dispatch(h,'F',Seen('处决提示','F',()),opts,valid,shape)
@@ -1477,7 +1483,9 @@ class Director:
         if self.background is False:
             manual+=(4,9,27,*(VIRTUAL[k] for k in ('walk','left','back','right','Space','dodge')))
             if key!='execute':manual+=(VIRTUAL['F'],)
-        if any(down(k) for k in (*manual,69) if k!=69 or not self.charge.worker):
+        focus=None
+        if (any(down(k) for k in (*manual,69) if k!=69 or not self.charge.worker)
+                and not (focus:=self._other_focus(h,cfg))):
             if delegated:
                 # Undo only a new offer. An earlier handoff keeps its deadline.
                 self.rotation.rejected()
@@ -1495,7 +1503,8 @@ class Director:
         if not release and self._preempt(key or 'tap',gate):
             return True
         if filler:
-            attempt=InputAttempt(before_press=gate.allowed,on_time=gate.on_time,during_press=during_press)
+            attempt=InputAttempt(before_press=gate.allowed,on_time=gate.on_time,during_press=during_press,
+                                 other_focus=focus)
             opts=dict(cfg,attempt=attempt,verified_battle=True,quest=True,quest_fight=True,
                       rotation_tap=True)
             sent=dispatch(h,'attack',Seen('自动循环','attack'),opts,valid,shape)
@@ -1506,12 +1515,13 @@ class Director:
                              sent=bool(sent),slot=getattr(self.rotation,'slot',None),**refusal(attempt))
             return True
         if key=='execute':
-            return self.execute_edge(h,cfg,dispatch,valid,shape,stamp,gate)
+            return self.execute_edge(h,cfg,dispatch,valid,shape,stamp,gate,focus=focus)
         if (isinstance(self.rotation,ComboAxis) and key.startswith('trial_')
                 or self.automatic and key in HOLDS):
-            return self.combo_edge(key,h,cfg,dispatch,valid,shape,None if release else gate)
+            return self.combo_edge(key,h,cfg,dispatch,valid,shape,None if release else gate,focus=focus)
         action='attack' if key=='tap' else 'trial_'+key
-        attempt=InputAttempt(before_press=None if key=='holdE' else gate.allowed,on_time=gate.on_time)
+        attempt=InputAttempt(before_press=None if key=='holdE' else gate.allowed,on_time=gate.on_time,
+                             other_focus=focus)
         if self.automatic and key in ('tap','E','Q','1','2','3','4'):
             attempt.during_press=during_press
         opts=dict(cfg,attempt=attempt,verified_battle=True)

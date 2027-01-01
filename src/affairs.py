@@ -1019,19 +1019,49 @@ def coffee_pause_exit(reader,frame):
     return None
 
 
+_END_DIALOG=(385,244,889,461)
+_END_SCALES=(2.,1.5,1.,2.5,3.)
+_END_QUESTION='是否结束当前的日常营业关卡'
+_END_UNSAFE=re.compile(r'[峰弃奖领耗扣付购费币钻不非未无勿\d]|空闲|行程')
+
+
+def _daily_end_question(text):
+    # Keep the verb and mode unambiguous. Permit one lost or confused glyph,
+    # never an insertion (a longer prompt can also ask to forfeit a reward).
+    text=text.rstrip('?？')
+    if not text.startswith('是否结束') or '日常' not in text or not text.isalpha():return False
+    if len(text)==len(_END_QUESTION):
+        return sum(a!=b for a,b in zip(text,_END_QUESTION))<=1
+    return len(text)==len(_END_QUESTION)-1 and any(
+        text==_END_QUESTION[:i]+_END_QUESTION[i+1:] for i in range(4,len(_END_QUESTION)))
+
+
+def _daily_end_button(words):
+    title,body,cancel,confirm=[],[],[],[]
+    for text,x,y in words:
+        if not text or text in ('·','•','.','。'):continue
+        if 556<=x<=724 and 262<=y<=291:title.append((x,text))
+        elif 335<=y<=369:body.append((x,text))
+        elif text=='取消' and 493<=x<=556 and 411<=y<=441:cancel.append((x,y))
+        elif text=='确认' and 725<=x<=783 and 411<=y<=441:confirm.append((x,y))
+        else:return None
+    if len(confirm)!=1 or len(cancel)!=1 or abs(confirm[0][1]-cancel[0][1])>10:return None
+    if ''.join(t for _,t in sorted(title))!='结束经营':return None
+    if _daily_end_question(''.join(t for _,t in sorted(body))):return confirm[0]
+
+
 def coffee_end_confirm(reader,frame):
-    # The body may be split into several OCR boxes. Keep both button
-    # positions and the complete daily-only question, rejecting extra text.
-    words=reader.words(color720(frame),385,244,889,461,.83,2)
-    if len(words)<4:return None
-    body=sorted((x,t) for t,x,y in words if 335<=y<=369)
-    if len(words)!=len(body)+3:return None
-    if ''.join(t for _,t in body).replace(' ','').rstrip('?？')!='是否结束当前的日常营业关卡':
-        return None
-    if not any(t=='结束经营' and 262<=y<=291 for t,x,y in words):return None
-    if not any(t=='取消' and 493<=x<=556 and 411<=y<=441 for t,x,y in words):return None
-    return next(((x,y) for t,x,y in words
-                 if t=='确认' and 725<=x<=783 and 411<=y<=441),None)
+    # Each pass must stand on its own. Never combine a title at one scale
+    # with the buttons of another, or let a clearer read hide a payment.
+    img=color720(frame)
+    candidate=None
+    for scale in _END_SCALES:
+        words=[(''.join(t.split()),x,y) for t,x,y in reader.words(img,*_END_DIALOG,.83,scale)]
+        if _END_UNSAFE.search(''.join(t for t,x,y in sorted(words,key=lambda w:w[1]))):return None
+        point=_daily_end_button(words)
+        if point and candidate and not same_nav_point(candidate,point):return None
+        if point and not candidate:candidate=point
+    return candidate
 
 
 class CoffeeOrders:
@@ -2064,19 +2094,90 @@ class Affairs:
 
     def end_service(self,score):
         from screen import CaptureUnavailable,StaleFrame
-        backoff=PauseBackoff()
-        while True:
+        if (not self.manual or self.plan.mode!='daily' or self.plan.quick_finish is not True
+                or type(score)!=int or score<=0):
+            raise core.AbortRequested('快速结算 · 制作画面已变化，未退出经营')
+        # The next bean panel can flash or temporarily hide the total after
+        # the last delivery. Never change the score confirmed by CoffeeOrders.
+        matched=False
+        for delay in (0,.08,.10,.12,.16,.22):
+            if delay:self.pause(delay)
+            self.check_window()
             try:
                 frame=self.bridge.grab()
-                break
+                g=gray720(frame)
+                self._check_quick_page(g)
+                current=selection_page(g)=='step1' and coffee_revenue(self.v,frame)==score
             except (CaptureUnavailable,StaleFrame):
-                self.rescan_after_pause(backoff,'快速结算 · 等待制作画面刷新')
-        if selection_page(gray720(frame))!='step1' or coffee_revenue(self.v,frame)!=score:
+                current=False
+            if matched and current:break
+            matched=current
+        else:
             raise core.AbortRequested('快速结算 · 制作画面已变化，未退出经营')
+        self.check_window()
         self.report(f'快速结算 · 已核实 {self.quick_order_target} 单，打开营业暂停菜单')
         self.bridge.interact('menu')
         with self.quick_click(coffee_pause_exit,'退出经营') as leaving:
             return self.quick_click(coffee_end_confirm,'结束经营 · 日常营业确认',previous=leaving)
+
+    @staticmethod
+    def _check_quick_page(g):
+        page=service_screen(g)
+        if page in ('score','failed_score','failed','receipt','claim','settling'):
+            raise _SettlementVisible
+        if page in ('daily','peak','counter'):
+            raise core.AbortRequested('快速结算 · 已返回营业入口，未继续操作')
+
+    def _press_quick(self,step,label,point,verified,retry_of=None):
+        op=UiOperation('coffee',step,'button_retry' if retry_of else 'consecutive_frames',
+                       getattr(self.bridge,'last_background',None),retry_of=retry_of)
+        with op.gesture():
+            sent=click720(self.bridge,*point,entry_check=verified,settlement=True)
+        # A partial press or missing bridge feedback never grants a retry.
+        refused=sent is False and op.refused_before_press and not op.possible_press
+        delivered=op.dispatched and op.possible_press and sent is not False
+        if not op.dispatched:op.dispatch('not_sent' if refused else 'unknown')
+        if sent is False:
+            op.finish('cancelled' if refused else 'unconfirmed')
+            if refused and step=='quick_exit':return op,'not_sent'
+            raise core.AbortRequested(f'快速结算 · 未确认「{label}」点击完成，已停止，未继续下一步')
+        self.report(f'快速结算 · 「{label}」点击后等待页面变化')
+        return op,'sent' if delivered else 'unknown'
+
+    def _recheck_pause(self,leaving,point):
+        """Repost only an acknowledged exit that left the very same pause menu open."""
+        from screen import CaptureUnavailable,StaleFrame
+        from vine_entry import same_entry
+        def unchanged():
+            self.check_window()
+            frame=self.bridge.grab()
+            g=gray720(frame)
+            self._check_quick_page(g)
+            if selection_page(g):return False
+            hit=coffee_pause_exit(self.v,frame)
+            if hit and not same_entry(hit,point):return False
+            img=color720(frame)
+            self.check_account(img)
+            # A dimmed pause menu can remain readable under an unrelated or
+            # only partially drawn dialog. Even a fragment blocks the repost.
+            if any(self.v.words(img,*_END_DIALOG,.70,scale) for scale in _END_SCALES):return False
+            return True if hit else None
+        matched=False
+        for delay in (.60,.18,.20,.24):
+            self.pause(delay)
+            try:current=unchanged()
+            except (CaptureUnavailable,StaleFrame):current=None
+            if current is False:return leaving
+            if matched and current:break
+            matched=current
+        else:return leaving
+        self.report('快速结算 · 已核实仍在同一暂停菜单，补点一次「退出经营」')
+        self.check_window()
+        repeated,status=self._press_quick('quick_exit','退出经营',point,unchanged,leaving.op_id)
+        # A late dialog may have cancelled just the repost at the input bridge.
+        if status=='not_sent':return leaving
+        leaving.finish('same_page')
+        return repeated
 
     def quick_click(self,detector,label,*,previous=None):
         """Return the sent operation. Only the next verified page confirms it."""
@@ -2089,19 +2190,14 @@ class Affairs:
         def target():
             frame=self.bridge.grab()
             if backoff.count or retry_of:self.check_account(color720(frame))
+            g=gray720(frame)
+            self._check_quick_page(g)
             point=detector(self.v,frame)
-            if point is None:
-                g=gray720(frame)
-                page=service_screen(g)
-                if page in ('score','failed_score','failed','receipt','claim'):
-                    raise _SettlementVisible
-                if page in ('daily','peak','counter'):
-                    raise core.AbortRequested('快速结算 · 已返回营业入口，未继续操作')
-                if backoff.count:
-                    if confirming and coffee_pause_exit(self.v,frame):
-                        raise core.AbortRequested('快速结算 · 仍在暂停菜单，未识别到结束经营确认框，未重复点击')
-                    if selection_page(g):
-                        raise core.AbortRequested('快速结算 · 已取消或回到制作页，未继续操作')
+            if point is None and backoff.count:
+                if confirming and coffee_pause_exit(self.v,frame):
+                    raise core.AbortRequested('快速结算 · 仍在暂停菜单，未识别到结束经营确认框，已停止')
+                if selection_page(g):
+                    raise core.AbortRequested('快速结算 · 已取消或回到制作页，未继续操作')
             return point
         deadline=time.monotonic()+5
         last=None
@@ -2122,25 +2218,22 @@ class Affairs:
                 if previous is not None:previous.finish('dialog_verified')
                 self.report(f'快速结算 · 已复核「{label}」')
                 def verified(expected=point):
-                    return same_entry(detector(self.v,self.bridge.grab()),expected)
-                op=UiOperation('coffee',step,'button_retry' if retry_of else 'consecutive_frames',
-                               getattr(self.bridge,'last_background',None),retry_of=retry_of)
-                with op.gesture():
-                    sent=click720(self.bridge,*point,entry_check=verified,settlement=True)
-                # An interrupted press can also return False. Only the
-                # bridge can prove that the mouse was never pressed.
-                refused=sent is False and op.refused_before_press and not op.possible_press
-                if not op.dispatched:op.dispatch('not_sent' if refused else 'unknown')
-                if refused and retry_of is None:
-                    op.finish('cancelled')
+                    fresh=self.bridge.grab()
+                    self._check_quick_page(gray720(fresh))
+                    return same_entry(detector(self.v,fresh),expected)
+                op,status=self._press_quick(step,label,point,verified,retry_of)
+                if status=='not_sent':
+                    if retry_of is not None:
+                        raise core.AbortRequested(f'快速结算 · 未确认「{label}」点击完成，已停止，未继续下一步')
                     self.report(f'快速结算 · 「{label}」按下前已取消，重新核对一次')
                     retry_of,retry_point=op.op_id,point
                     last=None
                     continue
-                if sent is False:
-                    op.finish('cancelled' if refused else 'unconfirmed')
-                    raise core.AbortRequested(f'快速结算 · 未确认「{label}」点击完成，已停止，未继续下一步')
-                self.report(f'快速结算 · 「{label}」点击后等待页面变化')
+                if detector is coffee_pause_exit and retry_of is None and status=='sent':
+                    try:return self._recheck_pause(op,point)
+                    except Exception:
+                        op.finish('interrupted')
+                        raise
                 return op
             last=point
 

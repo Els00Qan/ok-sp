@@ -70,6 +70,8 @@ TIMING_LABELS = {
     'patrol': '巡游',
     'inventory_scan': '背包扫描',
     'game_goals': '读取游戏目标',
+    'bounty': '自动悬赏缉录',
+    'street_hunt': '自动刷狼人（街头狩猎）',
 }
 
 
@@ -143,6 +145,8 @@ class Panel(Shell):
         self._daily_status_raw=''
         self._vine_status_raw=''
         self._hotel_status_raw=''
+        self._bounty_status_raw=''
+        self._street_hunt_status_raw=''
         self._goal_raw=''
         self._goal_prefix=''
         self.setWindowTitle(self._window_title())
@@ -151,6 +155,8 @@ class Panel(Shell):
         self.worker.hotel_config_dir=CONFIG
         self.daily=Daily()
         self.entering=False
+        self.bounty_active=False
+        self.street_hunt_active=False
         self.coffee=Coffee()
         self.brewing=False
         self.advice_only=False
@@ -173,11 +179,12 @@ class Panel(Shell):
                  close_launcher_after_start=True,
                  launch_on_open=False,auto_start_game=True,auto_resize_game=True,running_game_only=False,
                  check_updates=True,daily_launch=True,daily_estate=False,daily_rewards=True,daily_coffee=True,daily_food=True,
-                 daily_extra_rewards=False,daily_telegraph=False,daily_gift=False,daily_bounty=False,daily_street_hunt=False,
+                 daily_extra_rewards=False,daily_telegraph=False,daily_gift=False,
+                 daily_skip_review=False,daily_replace_empty=False,
                  capture_preference="WGC",show_marks=True,monthly_prompt=True,
                  daily_spend=False,manager_daily_budget=False,daily_double=True,daily_budget=DEFAULT_BUDGET,
                  daily_by_balance=True,daily_reserve=0,
-                 daily_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,
+                 daily_auto_combat=True,bounty_auto_combat=True,street_hunt_auto_combat=True,vine_auto_enter=True,vine_strategy=DEFAULT_STRATEGY,cafe_entry_restore=False,
                  cafe_first_clear=False,cafe_quick_finish=False,cafe_quick_orders=5,
                  overlay_enabled=task_overlay.DEFAULT_ENABLED,overlay_opacity=task_overlay.DEFAULT_OPACITY,
                  overlay_width=task_overlay.DEFAULT_WIDTH,overlay_text_fade=task_overlay.DEFAULT_TEXT_FADE,
@@ -337,6 +344,14 @@ class Panel(Shell):
         self._hotel_status_raw = text
         self.hotel_status.setText(i18n.translate_event(text))
 
+    def set_bounty_status(self, text):
+        self._bounty_status_raw = text
+        self.bounty_status.setText(i18n.translate_event(text))
+
+    def set_street_hunt_status(self, text):
+        self._street_hunt_status_raw = text
+        self.street_hunt_status.setText(i18n.translate_event(text))
+
     def _set_goal(self, text, prefix=''):
         self._goal_prefix = prefix
         self._goal_raw = text
@@ -442,6 +457,10 @@ class Panel(Shell):
             self.set_vine_status(self._vine_status_raw)
         if self._hotel_status_raw:
             self.set_hotel_status(self._hotel_status_raw)
+        if self._bounty_status_raw:
+            self.set_bounty_status(self._bounty_status_raw)
+        if self._street_hunt_status_raw:
+            self.set_street_hunt_status(self._street_hunt_status_raw)
         self._refresh_goal_text()
         if hasattr(self, 'combat_state'):
             paused = getattr(self, 'combat_was_paused', False)
@@ -536,7 +555,9 @@ class Panel(Shell):
         self.refresh_power(force=True)
         for raw,apply in ((self._daily_status_raw,self.set_daily_status),
                           (self._vine_status_raw,self.set_vine_status),
-                          (self._hotel_status_raw,self.set_hotel_status)):
+                          (self._hotel_status_raw,self.set_hotel_status),
+                          (self._bounty_status_raw,self.set_bounty_status),
+                          (self._street_hunt_status_raw,self.set_street_hunt_status)):
             if '{hotkey}' in raw:apply(raw)
         if hasattr(self,'combat_state') and not getattr(self,'combat_was_paused',False):
             self.combat_state.setText(i18n.t(dashboard.COMBAT_HINT))
@@ -569,7 +590,7 @@ class Panel(Shell):
         q=self.suite
         key=''
         if self.child_control.active:key=self.child_control.task
-        elif self.entering:key='daily'
+        elif self.entering:key='bounty' if self.bounty_active else 'street_hunt' if self.street_hunt_active else 'daily'
         elif self.brewing:key='vine' if self.vine_active else 'coffee'
         elif self.hotel_active:key='hotel'
         elif q.patrol.active:key='patrol'
@@ -675,6 +696,12 @@ class Panel(Shell):
         cfg['combat_background']=cfg['background']
         cfg['dodge_ms']=self.delay.value()
         cfg['hotel_click_ms']=self.hotel_delay.value()
+        cfg['hotel_loops']=self.hotel_loops.value()
+        if self.hotel_active and not (self.suite.running or self.suite.launching or self.executor
+                                      or getattr(self,'managed_task',False)):
+            cfg['hotel_manual']=True
+        else:
+            cfg.pop('hotel_manual',None)
         cfg['hotel_budget']=self.hotel_budget.value()
         cfg['hotel_drops']=self.hotel_drops.currentData() or ''
         for name,select in self.hotel_choices.items():
@@ -697,11 +724,15 @@ class Panel(Shell):
         claim_enabled=editable and cfg['hotel_start'] and cfg['hotel_route']
         for select in self.hotel_choices.values():select.setEnabled(claim_enabled)
         self.buttons['hotel_grapple'].setEnabled(claim_enabled)
+        self.buttons['hotel_free_refresh'].setEnabled(claim_enabled)
+        self.buttons['hotel_auto_shop'].setEnabled(claim_enabled)
         self.buttons['hotel_return'].setEnabled(claim_enabled)
         sprint=cfg['hotel_mode'] in ('weekly','elite')
         for key in ('hotel_runs','hotel_free'):
             self.hotel_choices[key].setEnabled(claim_enabled and sprint)
         claim_enabled=claim_enabled and not sprint
+        self.hotel_loops.setEnabled(claim_enabled and cfg['hotel_return'] and not cfg['hotel_claim'])
+        self.buttons['hotel_retry_defeat'].setEnabled(claim_enabled)
         self.buttons['hotel_claim'].setEnabled(claim_enabled)
         self.hotel_budget.setEnabled(claim_enabled and cfg['hotel_claim'])
         self.hotel_drops.setEnabled(claim_enabled and cfg['hotel_claim'])
@@ -762,12 +793,13 @@ class Panel(Shell):
                  daily_coffee=self.daily_coffee.isChecked(),daily_food=self.daily_food.isChecked(),
                  daily_extra_rewards=self.daily_extra_rewards.isChecked(),
                  daily_telegraph=self.daily_telegraph.isChecked(),
-                 daily_gift=self.daily_gift.isChecked(),
-                 daily_bounty=self.daily_bounty.isChecked(),
-                 daily_street_hunt=self.daily_street_hunt.isChecked(),
+                 daily_gift=(self.suite.plans.before_timed or {}).get('daily_gift',self.daily_gift.isChecked()),
+                 daily_skip_review=self.daily_skip_review.isChecked(),daily_replace_empty=self.daily_replace_empty.isChecked(),
                  monthly_prompt=self.monthly_prompt.isChecked(),
                  cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
                  daily_auto_combat=self.daily_auto_combat.isChecked(),
+                 bounty_auto_combat=self.bounty_auto_combat.isChecked(),
+                 street_hunt_auto_combat=self.street_hunt_auto_combat.isChecked(),
                  vine_strategy=self.vine_strategy.currentData(),
                  vine_auto_enter=self.vine_enter.isChecked(),
                  vine_speed_2x=self.vine_speed_2x.isChecked(),
@@ -787,6 +819,9 @@ class Panel(Shell):
                  overlay_y=self.overlay.y)
         cfg.pop('combat_background',None)
         cfg.pop('hotel',None)
+        cfg.pop('hotel_manual',None)
+        cfg.pop('daily_bounty',None)
+        cfg.pop('daily_street_hunt',None)
         cfg.pop('managed_task',None)
         cfg.pop('queue_resume_stay',None)
         cfg.pop('team_rotation',None)
@@ -849,7 +884,7 @@ class Panel(Shell):
             from run_details import RoomTimer
             self.worker.room_timer=RoomTimer()
             self.hotel_locked=[w for w in (self.brew,self.cafe_claim,
-                               self.daily_go,self.vine_go,self.vine_tip,
+                               self.daily_go,self.bounty_go,*self.bounty_options,self.street_hunt_go,*self.street_hunt_options,self.vine_go,self.vine_tip,
                                *(self.buttons[k] for k in self.tasks.spec if k in self.buttons))
                                if w.isEnabled()]
             for widget in self.hotel_locked:widget.setEnabled(False)
@@ -938,10 +973,16 @@ class Panel(Shell):
             goals=self.suite.run_goals
             fixed=self.fixed_daily_target()
             budget=self.suite.limit('daily',self.daily_limit())
+            free_review=self.suite.free_review()
+            if free_review:
+                budget=0
+                self.entry_note('保留待核对记录，本次只执行免费日常')
             mixed=goals.enabled and bool(budget)
             cli=self.suite.cli if self.suite.running else None
             resume_identity=None
-            if getattr(cli,'resume_no_spend',False):
+            if (getattr(cli,'resume_no_spend',False) or
+                    (self.suite.running and self.suite.recovering and self.suite.j.single_daily
+                     and self.suite.j.single_daily.get('identity'))):
                 resume_identity=self.suite.run_identity
                 if not resume_identity:raise ValueError('原队列尚未记录原游戏身份，无法核验同一原身份；请在界面核对后继续')
             dispatch=bool(cli and cli.dispatch)
@@ -949,8 +990,8 @@ class Panel(Shell):
             plan=DailyPlan(launch=self.daily_launch.isChecked(),estate=dispatch or self.daily_estate.isChecked(),
                            running_game_only=self.running_game_only.isChecked(),
                            rewards=self.daily_rewards.isChecked(),
-                           coffee=allowed('leisure',ACTIVITY_CAP) and self.daily_coffee.isChecked(),
-                           consumable=allowed('item',1) and self.daily_food.isChecked(),
+                           coffee=not free_review and allowed('leisure',ACTIVITY_CAP) and self.daily_coffee.isChecked(),
+                           consumable=not free_review and allowed('item',1) and self.daily_food.isChecked(),
                            exit_after=exit_after,monthly_prompt=self.monthly_prompt.isChecked(),
                            group=DEFAULT_GROUP if mixed else fixed[0],
                            name=DEFAULT_NAME if mixed else fixed[1],
@@ -963,9 +1004,8 @@ class Panel(Shell):
                            dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
                            extra_rewards=self.daily_extra_rewards.isChecked(),
                            telegraph=self.daily_telegraph.isChecked(),
-                           companion_gift=self.daily_gift.isChecked(),
-                           bounty=self.daily_bounty.isChecked(),
-                           street_hunt=self.daily_street_hunt.isChecked())
+                           companion_gift=self.suite.daily_gift_allowed(cli,spend=(
+                               not self.suite.running or self.suite.spending and 'daily' not in self.suite.j.extra)))
             if plan.budget and (goals.enabled or goals.needs_recheck):
                 plan=goals.apply(plan,fallback=fixed)
                 if goals.needs_recheck:
@@ -980,6 +1020,8 @@ class Panel(Shell):
         if self.brewing:return
         if self.running:self.toggle()
         self.worker.cancel_setup()
+        self.bounty_active=False
+        self.street_hunt_active=False
         self.entering=True
         self.entry_controls=[w for w in (*self.shared_controls(),self.delay,self.brew,
             self.vine_go,*self.vine_options) if w.isEnabled()]
@@ -1013,13 +1055,136 @@ class Panel(Shell):
             self.entry_done('上一轮日常正在结束，请稍后再点「运行任务」')
         self.sync_task_awake()
 
+    def start_bounty(self):
+        queued=(self.suite.running and self.suite.launching and self.suite.j.active=='bounty')
+        if not self.entering and (self.suite.unresolved('bounty') or self.suite.unresolved('daily')):return
+        if self.suite.patrol.active or (self.suite.running and not (queued or self.entering)):return
+        if self.hotel_active:return
+        if self.entering:
+            if self.bounty_active:
+                self.daily.stop.set()
+            return
+        if self.brewing:return
+        if self.running:self.toggle()
+        self.worker.cancel_setup()
+        # A queue already passed its launcher/handoff gate. A late deferred
+        # callback must not start an independent job on a replacement window.
+        identity=None
+        if queued:
+            identity=self.suite.rotation_ui.identity if self.suite.account_mode else self.suite.run_identity
+            if not identity or self.suite.ledger is None:
+                self.suite.interrupt('悬赏缉录 · 未确认原游戏窗口或本轮记录，已暂停')
+                return
+        elif game_start.defer(self,self.start_bounty):
+            self.sync_task_awake()
+            return
+        plan=DailyPlan(launch=False,estate=False,
+                       running_game_only=self.running_game_only.isChecked(),
+                       rewards=False,coffee=False,consumable=False,
+                       exit_after=not queued and self.bounty_exit.isChecked(),
+                       monthly_prompt=self.monthly_prompt.isChecked(),
+                       budget=0,
+                       auto_combat=self.bounty_auto_combat.isChecked(),
+                       assume_combat=self.rotation_enabled() or self.buttons['assume_combat'].isChecked(),
+                       background=self.buttons['background'].isChecked(),
+                       guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
+                       dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
+                       bounty=True)
+        self.bounty_active=True
+        self.street_hunt_active=False
+        self.entering=True
+        self.entry_controls=[w for w in (*self.shared_controls(),self.delay,self.brew,
+            self.vine_go,*self.vine_options) if w.isEnabled()]
+        for control in self.entry_controls:control.setEnabled(False)
+        self.bounty_go.setEnabled(True)
+        self.bounty_go.set_task_action('停止任务    {hotkey}',True)
+        self.refresh_power()
+        self.tasks.refresh()
+        self.entry_note('悬赏缉录 · 从公契栏接取悬赏委托并执行')
+        folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
+        self.goal_active=False
+        self.daily.account_locked=bool(queued and self.suite.account_mode)
+        self.suite.goals.set_editable(False)
+        self.daily.ledger=self.suite.ledger if queued else None
+        self.daily.rotation_plan=None
+        if plan.auto_combat and self.rotation_enabled():
+            self.daily.rotation_plan=self.rotation_plan(instance=True)
+        self.record_daily=False
+        if self.daily.begin(plan,self.launcher_path,folder,resume_identity=identity) is False:
+            self.entry_done('上一轮任务正在结束，请稍后再点「运行任务」')
+        self.sync_task_awake()
+
+    def start_street_hunt(self):
+        if not self.entering and self.suite.unresolved('daily'):return
+        if self.suite.patrol.active or (self.suite.running and not self.entering):return
+        if self.hotel_active:return
+        if self.entering:
+            if self.street_hunt_active:
+                self.daily.stop.set()
+            return
+        if self.brewing:return
+        if self.running:self.toggle()
+        self.worker.cancel_setup()
+        if game_start.defer(self,self.start_street_hunt):
+            self.sync_task_awake()
+            return
+        plan=DailyPlan(launch=False,estate=False,
+                       running_game_only=self.running_game_only.isChecked(),
+                       rewards=False,coffee=False,consumable=False,
+                       exit_after=self.street_hunt_exit.isChecked(),
+                       monthly_prompt=self.monthly_prompt.isChecked(),
+                       budget=0,
+                       auto_combat=self.street_hunt_auto_combat.isChecked(),
+                       assume_combat=self.rotation_enabled() or self.buttons['assume_combat'].isChecked(),
+                       background=self.buttons['background'].isChecked(),
+                       guard=self.buttons['guard'].isChecked(),dodge=self.buttons['dodge'].isChecked(),
+                       dodge_ms=self.delay.value(),cursor_sync=self.cursor_sync,mouse_guard=self.mouse_guard,
+                       street_hunt=True)
+        self.bounty_active=False
+        self.street_hunt_active=True
+        self.entering=True
+        self.entry_controls=[w for w in (*self.shared_controls(),self.delay,self.brew,
+            self.vine_go,*self.vine_options) if w.isEnabled()]
+        for control in self.entry_controls:control.setEnabled(False)
+        self.street_hunt_go.setEnabled(True)
+        self.street_hunt_go.set_task_action('停止任务    {hotkey}',True)
+        self.refresh_power()
+        self.tasks.refresh()
+        self.entry_note('街头狩猎 · 开始往返巡检并核对狼人线索')
+        folder=RUNTIME/'entry' if self.entry_record.isChecked() else None
+        self.goal_active=False
+        self.daily.account_locked=False
+        self.suite.goals.set_editable(False)
+        self.daily.ledger=None
+        self.daily.rotation_plan=None
+        if plan.auto_combat and self.rotation_enabled():
+            self.daily.rotation_plan=self.rotation_plan(instance=True)
+        self.record_daily=False
+        if self.daily.begin(plan,self.launcher_path,folder) is False:
+            self.entry_done('上一轮任务正在结束，请稍后再点「运行任务」')
+        self.sync_task_awake()
+
     def prompt_login(self):
+        title=('自动悬赏缉录' if getattr(self,'bounty_active',False) else
+               '自动刷狼人（街头狩猎）' if getattr(self,'street_hunt_active',False) else '每日任务')
         if (self.entering and not self.daily.stop.is_set() and
-                self.suite.notices.publish('manual','每日任务',AUTH)):
+                self.suite.notices.publish('manual',title,AUTH)):
             QApplication.alert(self,15000)
             QApplication.beep()
 
     def entry_note(self,text):
+        if getattr(self,'bounty_active',False):
+            print(log_stamp(),'自动悬赏缉录',text,flush=True)
+            self.set_bounty_status(text)
+            self.set_status(text)
+            self._note_prefixed('悬赏缉录 · ', text)
+            return
+        if getattr(self,'street_hunt_active',False):
+            print(log_stamp(),'自动刷狼人（街头狩猎）',text,flush=True)
+            self.set_street_hunt_status(text)
+            self.set_status(text)
+            self._note_prefixed('街头狩猎 · ', text)
+            return
         print(log_stamp(),'每日任务',text,flush=True)
         self.set_daily_status(text)
         self.set_status(text)
@@ -1047,6 +1212,9 @@ class Panel(Shell):
     def entry_done(self,text):
         self.daily.ledger=None
         was_running=self.entering
+        was_bounty=getattr(self,'bounty_active',False)
+        was_street_hunt=getattr(self,'street_hunt_active',False)
+        was_standalone=was_bounty or was_street_hunt
         self.entering=False
         if was_running and getattr(self,'record_daily',False):
             self.record_daily=False
@@ -1077,22 +1245,36 @@ class Panel(Shell):
                     text+=' · 无法启动退出流程，已保留助手'
                 self.entering=False
             self.daily.deferred_exit=None
-        if was_running:self.suite.finish('daily',text,self.daily.stop.is_set())
+        queued_bounty=was_bounty and self.suite.running and self.suite.j.active=='bounty'
+        if was_running and queued_bounty:
+            self.suite.finish('bounty',text,self.daily.stop.is_set())
+        elif was_running and not was_standalone:self.suite.finish('daily',text,self.daily.stop.is_set())
         self.sync_task_awake()
         for control in self.entry_controls:control.setEnabled(True)
         self.suite.goals.set_editable(not self.suite.running and not self.suite.busy())
-        self.daily_go.set_task_action('运行任务',False)
-        self.daily_exit.setChecked(False)
+        if was_bounty:
+            self.bounty_go.set_task_action('运行任务',False)
+            if not queued_bounty:self.bounty_exit.setChecked(False)
+        elif was_street_hunt:
+            self.street_hunt_go.set_task_action('运行任务',False)
+            self.street_hunt_exit.setChecked(False)
+        else:
+            self.daily_go.set_task_action('运行任务',False)
+            self.daily_exit.setChecked(False)
         self.sync()
         self.entry_note(text)
+        self.bounty_active=False
+        self.street_hunt_active=False
+        title=('自动悬赏缉录' if was_bounty else
+               '自动刷狼人（街头狩猎）' if was_street_hunt else '每日任务')
         if resilience.is_retry_exhausted_message(text):
             self.notify_paused(text)
         if not self.executor and self.daily.close_assistant and not self.daily.stop.is_set() and not getattr(self,'managed_task',False):
-            if was_running:self.task_stopped(False,'每日任务',text)
+            if was_running:self.task_stopped(False,title,text)
             self.close()
             return
         if was_running:
-            self.task_stopped(self.daily.stop.is_set() or text==STOP,'每日任务',text)
+            self.task_stopped(self.daily.stop.is_set() or text==STOP,title,text)
 
     def cafe_progression(self):
         return self.cafe_mode.currentData()=='daily' and self.cafe_first_clear.isChecked()
@@ -1133,7 +1315,7 @@ class Panel(Shell):
         self.vine_rounds.setEnabled(not paid and not self.brewing)
         extras=[]
         if self.vine_speed_2x.isChecked():extras.append(i18n.t('两倍速出牌'))
-        if self.vine_all_roles.isChecked():extras.append(i18n.t('6 角色 I–VIII 连续推图'))
+        if self.vine_all_roles.isChecked():extras.append(i18n.t('6 角色连续推图'))
         extra_note=('（'+' · '.join(extras)+'）') if extras else ''
         if paid:
             retry=i18n.t('失败领奖后继续原关卡。' if self.vine_retry.isChecked() else '失败领奖后停止。')
@@ -1178,8 +1360,8 @@ class Panel(Shell):
         self.toggle_coffee(vine=job)
 
     def shared_controls(self):
-        items=[self.combat_mode,self.hotel_go,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_first_clear,self.cafe_quick_finish,self.cafe_quick_orders,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
-        return [*items,self.hotel_budget,self.hotel_drops,*self.hotel_choices.values(),
+        items=[self.combat_mode,self.hotel_go,self.bounty_go,*self.bounty_options,self.street_hunt_go,*self.street_hunt_options,self.monthly_prompt,self.server_settings,self.hotel_delay,self.daily_go,*self.daily_options,self.entry_record,self.entry_browse,self.probe_button,self.cafe_claim,self.cafe_entry_restore,self.cafe_first_clear,self.cafe_quick_finish,self.cafe_quick_orders,self.cafe_reserve,self.cafe_mode,*self.buttons.values()]
+        return [*items,self.hotel_budget,self.hotel_loops,self.hotel_drops,*self.hotel_choices.values(),
                 self.launch_on_open,self.auto_start_game,self.auto_resize_game,self.running_game_only]
 
     def toggle_coffee(self,*,vine=None):
@@ -1431,6 +1613,16 @@ class Panel(Shell):
             except Exception:pass
         event.accept()
 
+def dispose_closed_panel(win):
+    """Finish the old Qt window before creating another session in this process."""
+    import gc
+    win.deleteLater()
+    # Drain only this closed window. Deferring the delete to the next
+    # session can leave PySide screen wrappers for a later partial GC.
+    QApplication.sendPostedEvents(win,QEvent.Type.DeferredDelete)
+    gc.collect()
+
+
 def check_portable(app,win):
     """Exercise the shipped UI and OCR without polling hotkeys or capturing the game."""
     from vision import Vision
@@ -1507,7 +1699,7 @@ def run_managed(app,win,request):
     if request.task=='daily':
         limit=(f'按余额刷，保留体力 {request.daily_reserve} 点' if request.budget==BY_BALANCE else f'预算 {request.budget} 点')
         command_log(f'每日任务 · 历练{limit} · {request.budget_source}')
-        if getattr(request,'resume_no_spend',False):
+        if getattr(request,'resume_no_spend',False) and not getattr(request,'automatic_resume',False):
             command_log('已显式选择 --resume-no-spend · 仅在原队列、原身份与不消费条件全部核验通过时续跑')
         if (not getattr(request,'resume_no_spend',False) and not request.budget_explicit
                 and not request.budget and not win.suite.j.pending and not win.manager_budget_problem()):
@@ -1755,14 +1947,14 @@ if __name__=='__main__':
             # Release the installation lock for the normal app inside Windows.
             if hasattr(win,'overlay'):win.overlay.shutdown()
             background_mute=win.suite.audio.silent.isChecked()
-            win.deleteLater()
+            dispose_closed_panel(win)
             show_desktop(ROOT/'runtime',lock,background_mute=background_mute)
             sys.exit(0)
         from sessions import enter
         name,identity=win.next_session
         reload_profile=getattr(win,'reload_profile',False)
         if hasattr(win,'overlay'):win.overlay.shutdown()
-        win.deleteLater()
+        dispose_closed_panel(win)
         try:CONFIG,LOGS=enter(ROOT,name,identity,PACKAGED)
         except (ValueError,OSError) as exc:
             QMessageBox.warning(None,'会话不可用',str(exc))

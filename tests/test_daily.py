@@ -1699,7 +1699,9 @@ class Budgets(unittest.TestCase):
         r=Mock(plan=plan,free=0,book=Ledger(plan))
         r.payout.return_value=False
         r.battle.side_effect=lambda:Route.battle(r)
-        with patch('daily.Guard') as guard,patch('daily.active',side_effect=[True,True,False,False]), \
+        # Each mocked grab is one new frame, even on a coarse host clock.
+        with patch('daily.clock',side_effect=lambda:100.+.05*r.frame.call_count), \
+             patch('daily.Guard') as guard,patch('daily.active',side_effect=[True,True,False,False]), \
              patch('daily.dv.prompt',return_value=True):
             Route.execute(r)
         guard.assert_not_called()
@@ -1708,6 +1710,19 @@ class Budgets(unittest.TestCase):
         r.send.assert_called_once_with('F')
         r.payout.assert_called_once()
         r.gifts.assert_called_once()
+
+    def test_manual_reward_ignores_duplicate_prompt_timestamp_until_new_frame(self):
+        route=Mock()
+        reward=RewardApproach()
+        frame=Mock()
+        with patch('daily.assist_prompt.panel',return_value=False), \
+             patch('daily.dv.prompt',return_value=True) as prompt:
+            self.assertFalse(reward.step(route,frame,.10))
+            self.assertFalse(reward.step(route,frame,.10))
+            self.assertEqual(prompt.call_count,1)
+            route.send.assert_not_called()
+            self.assertTrue(reward.step(route,frame,.15))
+        route.send.assert_called_once_with('F')
 
     def test_no_spend_default_route(self):
         r=Mock(plan=Plan(),free=0,book=Ledger(Plan()))

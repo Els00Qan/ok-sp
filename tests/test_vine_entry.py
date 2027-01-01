@@ -165,6 +165,16 @@ class Navigation(unittest.TestCase):
         g[360:392,667:703]=45
         self.assertFalse(marker(g))
 
+    def test_named_f_prompt_ocr_fallback_when_template_misses(self):
+        g=table_prompt()
+        # Wipe template pixels so template match fails while F keycap remains visible.
+        g[360:392,667:775]=45
+        reader=Mock()
+        reader.words.return_value=[('红藤秘弈',730,376)]
+        self.assertEqual(marker(g,reader),'close')
+        reader.words.return_value=[('对话',730,376)]
+        self.assertIsNone(marker(g,reader))
+
     def test_click_rechecks_moving_text_and_retries_only_unchanged_source(self):
         from screen import StaleFrame
         a,b=(300,399),(300,405)

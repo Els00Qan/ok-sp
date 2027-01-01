@@ -69,7 +69,10 @@ class LastStepTests(unittest.TestCase):
             self.assertEqual(check(31.16).action,'walk')
             cross=check(31.87)
             self.assertEqual((cross.action,r.pending),('walk','cross'))
-            self.assertGreater(31.87,r.cross_until)
+            # The close-door commitment now spans the slow frame: the crest
+            # miss must still produce the next forward pulse instead of
+            # starting over with a retreat and caption search.
+            self.assertLess(31.87,r.cross_until)
             h.record(cross,32.83)
             self.assertFalse(check(33.1).action)
             self.assertEqual(r.cross_steps,1)

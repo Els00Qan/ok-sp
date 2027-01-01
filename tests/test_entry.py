@@ -381,12 +381,45 @@ class TestEntry(unittest.TestCase):
                 if case=='ready':api.mouse_event.assert_called_once_with(entry.wc.MOUSEEVENTF_MOVE,3,0,0,0)
                 else:api.mouse_event.assert_not_called()
 
+    def test_visible_title_nudge_rechecks_location_status_and_deadline(self):
+        for case in ('ready','ordinary','busy','late_input','changed','hidden','overlay',
+                     'outside','suppressed','expired','switched','hotkey','read_only'):
+            with self.subTest(case=case), ExitStack() as stack:
+                w=stack.enter_context(patch('entry.w'))
+                api=stack.enter_context(patch('entry.win32api'))
+                stack.enter_context(patch('entry.owner',return_value=(10,10)))
+                stack.enter_context(patch('entry.is_game',return_value=True))
+                stack.enter_context(patch('entry.read_only',return_value=case=='read_only'))
+                stack.enter_context(patch('entry.pressed',return_value=False))
+                stack.enter_context(patch('entry.down',return_value=case=='hotkey'))
+                stack.enter_context(patch('entry.hotkey_vk',return_value=119))
+                stack.enter_context(patch('entry.time.monotonic',return_value=10.))
+                stop=Mock()
+                stop.is_set.return_value=stop.wait.return_value=False
+                w.GetForegroundWindow.side_effect=[10,10,99 if case=='switched' else 10]
+                w.IsIconic.return_value=False
+                w.IsWindowEnabled.return_value=True
+                w.WindowFromPoint.side_effect=[99 if case=='outside' else 10,10,99 if case=='overlay' else 10]
+                w.GetCursorInfo.side_effect=[(2 if case=='suppressed' else 1,0,(60,60)),
+                                             (0 if case=='hidden' else 1,0,(60,60)),
+                                             (1,0,(61 if case=='changed' else 60,60))]
+                api.GetLastInputInfo.side_effect=[1,2 if case=='busy' else 1,2 if case=='late_input' else 1]
+                sent=entry.wake_login_cursor((10,10),stop,allow_visible=case!='ordinary',
+                                             until=9.9 if case=='expired' else 11.)
+                self.assertEqual(bool(sent),case=='ready')
+                if sent:api.mouse_event.assert_called_once_with(entry.wc.MOUSEEVENTF_MOVE,3,0,0,0)
+                else:api.mouse_event.assert_not_called()
+
     def test_title_wake_is_bounded_and_requires_fresh_authorization(self):
         hints=[('公告',1237,181),('设置',1238,248),('登出',1238,314),('修复',1238,380),
                ('退出',1238,664),('版本号:1.0.0.36',84,682)]
         with patch('entry.wake_login_cursor',return_value=True) as wake:
-            self.assertEqual(self.replay([(10,classify(hints))]*8)[1],[])
+            events=[]
+            self.assertEqual(self.replay([(10,classify(hints))]*8,progress=events)[1],[])
             wake.assert_called_once()
+            self.assertTrue(wake.call_args.kwargs['allow_visible'])
+            self.assertIsNotNone(wake.call_args.kwargs['until'])
+            self.assertEqual(events.count(entry.TITLE_MOVE),1)
             wake.reset_mock()
             for rows in ([],hints+[('提示',640,258)],SAVED[1:]):
                 self.assertEqual(self.replay([(10,classify(rows))]*6)[1],[])

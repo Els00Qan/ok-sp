@@ -13,18 +13,18 @@ from config_store import atomic_write_text
 from panel_kit import Button, caption, label, toggle
 from queue_cycles import FIELDS, settings
 from queue_ledger import RESOURCES
-from task_plan import TASKS
+from task_plan import QUEUE_TASKS as TASKS
 from run_details import RunDetails
 from daily_vision import GROUPS, TIER
 from vine_rules import saved_strategy
 
 # Do not serialize worker.cfg. It also contains machine-specific preferences.
 SWITCHES=('daily_launch daily_estate daily_spend daily_rewards daily_double daily_auto_combat daily_by_balance '
-          'daily_coffee daily_food vine_enter vine_retry vine_claim cafe_claim cafe_quick_finish').split()
+          'daily_coffee daily_food daily_gift bounty_auto_combat vine_enter vine_retry vine_claim cafe_claim cafe_quick_finish').split()
 BUTTONS='guard dodge auto_execute assume_combat hotel_start hotel_route hotel_grapple hotel_return hotel_claim hotel_double'.split()
 NUMBERS='delay hotel_delay hotel_budget cafe_reserve vine_rounds daily_reserve'.split()
 COMBOS='combat_mode hotel_drops cafe_mode cafe_quick_orders vine_mode vine_strategy'.split()
-TEMPORARY='cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
+TEMPORARY='daily_gift cafe_claim cafe_mode cafe_reserve vine_claim vine_mode vine_rounds vine_retry'.split()
 # Save the manual coffee choice together with its reserve. A temporary
 # schedule uses its own snapshot. Scarlet Gambit claims remain session-only.
 TASK_PREFERENCES=dict(cafe_mode='daily',cafe_reserve=0,cafe_claim=False,
@@ -39,7 +39,7 @@ def migrate_coffee(values):
         if type(old)!=int or old<5 or old%5 or type(values.get('vine_claim'))!=bool:
             raise ValueError('旧版红藤设置无效')
         # Never promote a previously capped plan to spending the entire balance.
-        if values.get('vine_rounds')!=0:values['vine_claim']=False
+        values['vine_claim']=False
     # A legacy spending cap cannot be interpreted as an amount to keep.
     if isinstance(values,dict) and {'rounds','budget'}<=values.keys() and 'cafe_reserve' not in values:
         values=values.copy()
@@ -100,7 +100,7 @@ class PlanTools:
     def build(self,body,card,row):
         def btn(text,fn):
             return Button('secondary',text,None,lambda:self.run(fn))
-        box=card(body,'任务方案','每个子会话独立保存。方案包含队列、循环、四项任务设置和内置角色规则。定时与消费授权需单独设置。')
+        box=card(body,'任务方案','每个子会话独立保存。方案包含队列、循环、任务设置和内置角色规则。定时与消费授权需单独设置。')
         self.list=ComboBox()
         self.list.setMinimumWidth(190)
         self.name=QLineEdit()
@@ -111,7 +111,7 @@ class PlanTools:
         row(box,self.name,btn('另存当前方案',self.create))
         row(box,self.list,btn('应用',self.apply),btn('更新',self.update),btn('删除',self.delete))
         row(box,self.include,label('保存时附带选中路线（仅方向和时长）',13))
-        self.restore_claims=toggle(False,'应用时还原领取开关')
+        self.restore_claims=toggle(False,'应用时还原消费和赠礼开关')
         row(box,self.restore_claims,label('本次应用保留方案中的清体力、领奖和补活跃开关',13))
         row(box,btn('导入 JSON',self.read),btn('导出所选方案',self.write))
         self.message=caption('',tr=False)
@@ -259,7 +259,9 @@ class PlanTools:
         if data=={}:
             # Older timers had no snapshot. A later manual opt-in must not
             # grant an unattended task permission to claim rewards.
-            data=dict(self.temporary(),cafe_claim=False,vine_claim=False)
+            data=dict(self.temporary(),cafe_claim=False,vine_claim=False,daily_gift=False)
+        elif isinstance(data,dict) and 'daily_gift' not in data:
+            data=dict(data,daily_gift=False)
         data=migrate_coffee(data)
         if not isinstance(data,dict) or set(data)!=set(TEMPORARY):raise ValueError('计划设置不完整')
         self.set_widgets(data)
@@ -290,13 +292,16 @@ class PlanTools:
         if 'daily_source' in data and data['daily_source'] not in ('game','manual','fixed'):
             raise ValueError('历练设置不正确')
         order=data['order']
-        if (not isinstance(order,list) or not order or len(order)>4 or any(k not in TASKS for k in order)
+        if (not isinstance(order,list) or not order or len(order)>len(TASKS) or any(k not in TASKS for k in order)
                 or len(set(order))!=len(order)):raise ValueError('队列顺序无效')
         settings(data['cycles'])
         values=migrate_coffee(data['widgets'])
         if isinstance(values,dict):
             values={'combat_mode':'simple','auto_execute':False,'hotel_grapple':False,'cafe_quick_finish':False,'cafe_quick_orders':5,
-                    'hotel_mode':'full','hotel_runs':90,'hotel_free':'manual',**values}
+                    'hotel_mode':'full','hotel_runs':90,'hotel_free':'manual','daily_gift':False,**values}
+            if 'bounty' not in order and 'bounty_auto_combat' not in values:
+                # Older presets could not schedule bounties. Leave the local choice alone.
+                values['bounty_auto_combat']=self.q.p.bounty_auto_combat.isChecked()
             if 'vine_strategy' in values:
                 values['vine_strategy']=saved_strategy(values['vine_strategy'])
             if 'daily_by_balance' not in values and 'daily_reserve' not in values:
@@ -365,7 +370,7 @@ class PlanTools:
         data=self.check(decode(self.path(name)))
         text=' → '.join(i18n.t(TASKS[k]) for k in data['order'])
         restore=self.restore_claims.isChecked()
-        warning=i18n.t('会还原方案里的领取开关，单独运行任务可能消耗游戏资源。' if restore else '清体力、付费领取和补活跃开关将关闭。')
+        warning=i18n.t('会还原消费和赠礼开关，单独运行任务可能使用游戏资源或库存礼物。' if restore else '清体力、付费领取、补活跃和赠礼开关将关闭。')
         body=(f'{name} · {text} · '+i18n.t('{count} 轮',count=data["cycles"]["repeat"])+'\n'
               +i18n.t('将替换任务设置和内置角色规则。保留本机校准、手动目标和库存。')+'\n'
               +i18n.t('关闭定时、队列消费和跳过奖励。')+warning)
@@ -398,7 +403,7 @@ class PlanTools:
         q.skip_vine_loss.setChecked(False)
         values=data['widgets'].copy()
         if not restore:
-            for key in ('daily_spend','daily_coffee','daily_food','hotel_claim','vine_claim','cafe_claim'):
+            for key in ('daily_spend','daily_coffee','daily_food','daily_gift','hotel_claim','vine_claim','cafe_claim'):
                 values[key]=False
         p.daily_exit.setChecked(False)
         self.apply_task_settings(dict(data,widgets=values))

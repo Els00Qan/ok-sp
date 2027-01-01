@@ -16,6 +16,11 @@ from screen import Capture
 import update_ui as ui
 
 
+def dispose(panel):
+    panel.close()
+    app.dispose_closed_panel(panel)
+
+
 class ManagerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,12 +74,13 @@ class ManagerTests(unittest.TestCase):
                     p=app.Panel()
                     try:
                         option=p.close_launcher_after_start
-                        self.assertEqual(option.parent() is not None,managed or (package and p.packaged))
+                        self.assertTrue(p.pages['settings'].isAncestorOf(option))
+                        self.assertEqual(option.isVisibleTo(p.pages['settings']),managed or (package and p.packaged))
                         self.assertEqual(option.isChecked(),expected)
                         option.setChecked(False)
                         self.assertFalse(json.loads(p.cfgpath.read_text(encoding='utf8'))['close_launcher_after_start'])
                     finally:
-                        p.close()
+                        dispose(p)
 
     def test_native_version_controls(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
@@ -105,7 +111,7 @@ class ManagerTests(unittest.TestCase):
                             settings.return_value.exec.assert_called_once_with()
                     finally:
                         p.updates.job=None
-                        p.close()
+                        dispose(p)
                         launcher.reset_mock()
                         settings.reset_mock()
                         updater.reset_mock()
@@ -145,7 +151,7 @@ class ManagerTests(unittest.TestCase):
                 p.window_panel.interact[False].click()
                 self.assertFalse(p.worker.cfg['background'])
                 self.assertFalse(p.enable_background.isHidden())
-            finally:p.close()
+            finally:dispose(p)
 
     def test_preferences_and_tasks(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),
@@ -199,7 +205,7 @@ class ManagerTests(unittest.TestCase):
                     self.assertTrue(p.monthly_prompt.isEnabled())
                 self.assertFalse(p.running or p.entering or p.brewing)
             finally:
-                p.close()
+                dispose(p)
 
     def test_diagnostic_export_from_window_panel(self):
         logs=self.root/'logs'
@@ -225,7 +231,7 @@ class ManagerTests(unittest.TestCase):
                     manifest=json.loads(archive.read('manifest.json'))
                     self.assertGreaterEqual(manifest['replay']['records'],1)
             finally:
-                p.close()
+                dispose(p)
 
     def test_daily_targets_and_budget_opt_in(self):
         names=('实战锻炼','动机分析','资金筹集')
@@ -291,7 +297,7 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(p.daily_name.currentText(),labels[0])
                 self.assertFalse(p.daily_spend.isChecked())
             finally:
-                p.close()
+                dispose(p)
 
     def test_daily_resume_preferences_and_preview_do_not_start_a_run(self):
         with (patch('app.CONFIG',self.root),patch('app.Worker.loop'),patch('app.locate',return_value=0),
@@ -315,7 +321,7 @@ class ManagerTests(unittest.TestCase):
                             self.assertEqual(begin.call_args.args[0].background,cfg.get('background',True))
                             p.entry_done('模拟结束')
                     finally:
-                        p.close()
+                        dispose(p)
 
     def test_login_prompt(self):
         flow=daily.Daily()

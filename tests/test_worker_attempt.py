@@ -281,6 +281,10 @@ class WorkerPressed(unittest.TestCase):
                ('续订客房','',True,1.047,True),('续订客房','',True,1.922,True),
                ('续订客房','',True,2.,False),
                ('续订客房','',False,.91,False),('续订客房','',True,3.,False),
+               ('辉煌岁月层级','',True,.406,True),('辉煌岁月层级','',False,.54,False),
+               ('窃语与秘辛层级','',True,.86,True),('摩登时代层级','',True,2.,False),
+               ('选择难度 IV','',True,.64,True),('选择难度 I','',False,.76,False),
+               ('选择难度 I','chest',True,.55,False),('配置阵容','',True,.6,False),
                ('确认通关奖励','',True,.55,False),('领取','chest',True,.55,False))
         for word,stage,valid,delay,expected in cases:
             with self.subTest(word=word,valid=valid,delay=delay):
@@ -317,7 +321,8 @@ class WorkerPressed(unittest.TestCase):
                     skips=[r for r in worker.journal.snapshot() if r['kind']=='hotel_entry_skipped']
                     self.assertEqual([r['consecutive'] for r in skips],[1,2,3,4])
                     self.assertEqual(sum('连续 3 次未点击' in msg for msg in messages),1)
-                if delay>=2 or word not in ('登记入住','续订客房'):check.assert_not_called()
+                if delay>=2 or stage or word in ('确认通关奖励','配置阵容','领取'):
+                    check.assert_not_called()
 
     def test_navigation_recheck_rejects_ocr_at_two_seconds(self):
         from worker import HotelNavigation,NAV_RECHECK_MAX

@@ -14,6 +14,8 @@ import return_navigation
 import hotel_entry
 import hotel
 from screen import game_identity, locate, read_only
+from hotel_route import floor_number
+from hotel_resume import pause_page
 import vine
 
 
@@ -65,12 +67,16 @@ def exit_step(img,reader,previous,skip_coffee,*,layout=None):
         return ('home',())
 
 
-def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False,skip_vine_loss=False):
+def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False,skip_vine_loss=False,resume_transfer=False):
     sent=set()
     last_back=None
 
     def coffee_authorized():
-        return (skip_coffee is True and previous=='coffee'
+        return (skip_coffee is True and previous=='coffee' and not resume_transfer
+                and getattr(getattr(route,'job',None),'paused',False) is not True)
+
+    def vine_authorized():
+        return (skip_vine_loss is True and previous=='vine' and not resume_transfer
                 and getattr(getattr(route,'job',None),'paused',False) is not True)
 
     def current_step(img):
@@ -110,11 +116,12 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
         if name=='manual':raise RuntimeError('保留咖啡奖励，请自行处理并回到大世界后继续')
         if name=='vine_review':raise RuntimeError('未核实红藤失败页的退出按钮，已保留奖励，请手动处理')
         if name in ('vine_stats','vine_leave'):
-            if skip_vine_loss is not True or previous!='vine':
+            if not vine_authorized():
                 raise RuntimeError('已保留红藤失败奖励，请手动处理并回到大世界后继续')
             if name=='vine_stats' and 'vine_leave' in sent:
                 raise RuntimeError('红藤结算画面已变化，未重复退出')
             def verify(img,expected=(name,point)):
+                if not vine_authorized():return
                 if exit_step(img,route.reader,previous,False)==expected:return expected[1]
             sent.add(name)
             route.note('红藤 · 查看失败结算' if name=='vine_stats' else '红藤 · 放弃失败奖励，选择左侧退出')
@@ -122,6 +129,16 @@ def return_world(route,previous,skip_coffee,*,allow_login=False,allow_desk=False
             # delayed summary click to land on the centre retry button.
             if not verify(route.frame()):raise RuntimeError('红藤结算画面已变化，未继续点击')
             route.click(*point,nav_check=verify)
+            continue
+        if previous=='vine' and name=='receipt':
+            # This page has already been settled. A newly visible reward
+            # screen must never inherit the leave button's coordinates.
+            def verify_receipt(img,expected=(name,point)):
+                if current_step(img)==expected:return expected[1]
+            if not verify_receipt(route.frame()):
+                raise RuntimeError('红藤结算画面已变化，未继续点击')
+            route.click(*point,nav_check=verify_receipt)
+            sent.add(name)
             continue
         if name=='confirm_skip' and 'skip' not in sent:
             raise RuntimeError('非本次发起的跳过确认，已保留奖励')
@@ -156,7 +173,54 @@ def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_tran
     state='world'
     if initial:
         def identify(img):
-            if hotel.room(dv.gray(img)) or hotel_entry.at_desk(img,route.reader):return 'inside'
+            # A task stopped during a timed room fight can be resumed on the
+            # same battle screen. Do not require returning to the lobby first.
+            g=dv.gray(img)
+            if hotel.room(g) or hotel.timed_battle(g):
+                return 'inside'
+            if (hotel.score(g,'progress')>.70 and hotel.score(g,'level')>.68
+                    and hotel.score(g,'exit')>.75 and hotel.score(g,'start_goal')>.74):
+                return 'inside'
+            reader=route.reader
+            if reader is not None:
+                # Cheap page proofs first; every positive result is 'inside',
+                # so stop before the next OCR pass instead of evaluating all
+                # of them on every frame.
+                if pause_page(reader,img):return 'inside'
+                try:
+                    if hotel.at_checkout('',g,reader,img):return 'inside'
+                except Exception:
+                    pass
+                try:
+                    if hotel_entry.at_desk(img,reader):return 'inside'
+                except Exception:
+                    pass
+                try:
+                    fraction=floor_number(g,img,reader,with_total=True)
+                except Exception:
+                    fraction=None
+                fraction_hud=bool(fraction and 1<=fraction[0]<=fraction[1]
+                                  and fraction[1] in (8,12)
+                                  and hotel.score(g,'progress')>.70
+                                  and hotel.score(g,'level')>.68)
+                if fraction and not fraction_hud:
+                    try:
+                        words=reader.words(img,23,156,300,230,.72,2)
+                        text=''.join(t for t,_,_ in words)
+                        fraction_hud=(1<=fraction[0]<=fraction[1]
+                                      and fraction[1] in (8,12)
+                                      and any(k in text for k in
+                                              ('难度','交互','选择','本局','战斗','房间')))
+                    except Exception:
+                        fraction_hud=False
+                if fraction_hud:return 'inside'
+                # The same OCR/HUD fallbacks used during a run must also let
+                # a restarted task take over on an open doorway or when a
+                # world label covers the progress template.
+                try:
+                    if hotel.room_objective(g,reader,img):return 'inside'
+                except Exception:
+                    pass
             state=dv.navigation(img)
             if state in ('world','menu',*F2,*PASS) and not active(img):return state
             if return_navigation.available(img,state,reader=route.reader):return 'return_ui'
@@ -168,7 +232,7 @@ def navigate(route,previous,skip_coffee,hotel_target,initial=False,*,resume_tran
     else:
         if return_world(route,previous,skip_coffee is True and not resume_transfer,
                         allow_desk=bool(hotel_target and resume_transfer),
-                        skip_vine_loss=skip_vine_loss)=='desk':
+                        skip_vine_loss=skip_vine_loss,resume_transfer=resume_transfer)=='desk':
             return
     if hotel_target:
         # Combat settings cannot be verified from the hotel desk or a room.
@@ -227,7 +291,8 @@ class Handoff:
                     previous,skip,target,_=self.options
                     skip=skip is True and not self.resume_transfer and not self.account.get('resume')
                     if previous:return_world(route,previous,skip,allow_login=self.account['allow_switch'],
-                                             skip_vine_loss=self.skip_vine_loss)
+                                             skip_vine_loss=self.skip_vine_loss,
+                                             resume_transfer=bool(self.resume_transfer or self.account.get('resume')))
                     check()
                     # After a wait, require the intended account to be visible.
                     # Do not issue logout/login commands based on an old page.

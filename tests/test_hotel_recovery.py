@@ -78,6 +78,37 @@ class HotelOcclusion(unittest.TestCase):
             self.assertFalse(h.attack_blocked)
             self.assertEqual(h.count,(9,12))
 
+    def test_dark_hud_after_recent_navigation_opens_pause_menu(self):
+        from hotel_resume import PAUSE_LABEL
+        h=self.hotel
+        h.session_seen=True
+        h.nav_active_at=1.
+        h.route.confirmed_room=(1,12)
+        with patch('hotel.timed_battle',return_value=''):
+            # A readable room frame resets the stall watch.
+            with patch('hotel.room',return_value='doors'):
+                self.observe(2.)
+            self.assertEqual(h.nav_active_at,2.)
+            idle=self.observe(2.4)
+            self.assertEqual(idle.label,'希尔伯特旅馆 · 等待房间状态')
+            self.assertFalse(idle.action)
+            self.assertEqual(h.dark_since,2.4)
+            # A dark close-up inside the doorway sits idle for the first seconds.
+            self.assertEqual(self.observe(8.).label,'希尔伯特旅馆 · 等待房间状态')
+            armed=self.observe(10.6)
+            self.assertEqual(armed.label,'希尔伯特旅馆 · 画面长时间无法识别，准备打开暂停菜单')
+            self.assertFalse(armed.action)
+            # The second dark frame opens the pause menu through the recovery.
+            opened=self.observe(11.)
+            self.assertEqual((opened.label,opened.action),(PAUSE_LABEL,'menu'))
+            h.record(opened,11.05)
+            self.assertEqual(h.recovery.phase,'pause')
+            self.assertEqual(h.recovery.floor,1)
+            # A dark doorway stall now prefers the repeatable native reset
+            # instead of falling back to save/renew or stopping on a count.
+            self.assertTrue(h.recovery.unstuck_allowed)
+            self.assertIn('等待恢复页面更新',self.observe(11.3).label)
+
     def test_capture_gap_rechecks_only_same_unfinished_wave(self):
         h=self.hotel
         battle=('战斗中',(),'')

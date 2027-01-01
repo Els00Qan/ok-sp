@@ -1,6 +1,6 @@
 """Replay localized Warrant and Phase Plan controls without game input."""
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import daily
 import daily_vision as dv
@@ -82,7 +82,7 @@ class EnglishWarrant(unittest.TestCase):
                 self.assertEqual(dv.pass_reward(img,'pass_tasks',ocr),want)
 
     def test_dispatch_rechecks_red_dot_and_caption_again(self):
-        route=Mock(reader=reader())
+        route=Mock(reader=reader(), stamp=0.)
         route.pass_page.return_value=(937,659)
         daily.Route.claim_pass_tab(route,'pass_tasks')
         check=route.click.call_args.kwargs['page_check']
@@ -91,6 +91,16 @@ class EnglishWarrant(unittest.TestCase):
         self.assertIsNone(check(hud('home','en_warrant','en_journal','track_tab')))
         img[8:29,605:626]=0
         self.assertIsNone(check(img))
+
+    def test_only_stale_pass_frame_is_recaptured_before_the_click(self):
+        for stamp,n in ((0.,0),(9.4,1),(9.5,0),(9.9,0)):
+            with self.subTest(stamp=stamp), patch.object(daily,'clock',return_value=10.):
+                route=Mock(reader=reader(),stamp=stamp)
+                route.pass_page.return_value=(937,659)
+                daily.Route.claim_pass_tab(route,'pass_tasks')
+                self.assertEqual(route.frame.call_count,n)
+                route.click.assert_called_once()
+                self.assertIsNone(route.click.call_args.kwargs['page_check'](hud('home')))
 
     def test_phase_plan_and_city_events_are_not_reward_tasks(self):
         img=hud('home','en_plan','en_completed')

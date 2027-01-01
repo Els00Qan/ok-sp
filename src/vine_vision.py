@@ -246,61 +246,91 @@ def _corner_proof(face,top,*,covered=(False,False)):
     corner the neighbouring card can cover the same (left) half. An unreadable
     half alone provides no evidence. Return False for a contradiction so even
     a cached hand cannot authorise the press.
+
+    Both corners can carry the same left-occlusion lookalike (for example an
+    8 whose two lifted neighbours hide both loops, so both corners read 3).
+    Never trust equal full reads on covered corners without the exposed halves
+    and clean hidden strips. Try both corner orientations instead of assuming
+    the lower full-rank score is the obscured one.
     """
     g=cv2.cvtColor(face,cv2.COLOR_BGR2GRAY)
     a,b=g[:30,:29],g[-30:,-29:][::-1,::-1]
     bottom=read_rank(b)
-    full=[v for v in (top,bottom) if v[1]>=.76 and v[2]>=.05]
-    if len(full)==2 and top[0]!=bottom[0]:
-        # A neighbour can hide the left side of a 10 or a 9. Its surviving
-        # strokes can then match a whole 9 or J. Both exposed corners must
-        # identify the clear rank and the obscured strip must be free of ink.
-        weak=1 if bottom[1]<top[1] else 0
-        clear,obscured=full[1-weak],full[weak]
-        if not covered[weak]:return False
-        pair=clear[0],obscured[0]
-        if pair==('T','9'):
-            if clear[1]<.90 or clear[2]<.15 or obscured[1]>.80 or obscured[2]>=.08:return False
-            cut,threshold,lead=8,.90,.05
-        elif pair==('9','J'):
-            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.87 or obscured[2]>=.09:return False
-            cut,threshold,lead=12,.95,.08
-        elif pair==('8','3'):
-            # Right neighbour hides the left loop of an 8; its exposed right
-            # half can match a whole 3 while the exposed half still proves 8.
-            if clear[1]<.92 or clear[2]<.15 or obscured[1]>.85 or obscured[2]>=.09:return False
-            cut,threshold,lead=11,.90,.06
-        elif pair==('Q','3'):
-            if clear[1]<.92 or clear[2]<.15 or obscured[1]>.82 or obscured[2]>=.09:return False
-            cut,threshold,lead=8,.90,.10
-        elif pair in (('3','J'),('4','J')):
-            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.90 or obscured[2]>=.09:return False
-            cut,threshold,lead=13,.95,.08
-        elif pair==('5','J'):
-            if clear[1]<.94 or clear[2]<.16 or obscured[1]>.85 or obscured[2]>=.09:return False
-            cut,threshold,lead=12,.91,.08
-        else:return False
-        for part in (a,b):
-            name,score,margin=_rank_pixels(part.shape,part.tobytes(),cut)
-            if name!=clear[0] or score<threshold or margin<lead:return False
-        # Align the occluded strip to the remaining strokes. With five cards
-        # raised the slot estimate can be a pixel off in either direction.
-        part=(a,b)[weak]
+    # (cut, exposed-half score, exposed-half margin,
+    #  clear full score, clear full margin,
+    #  lookalike full score limit, lookalike full margin limit)
+    occluded_pairs={
+        ('T','9'):(8,.90,.05,.90,.15,.80,.08),
+        ('9','J'):(12,.95,.08,.94,.16,.87,.09),
+        ('8','3'):(11,.90,.06,.92,.15,.85,.09),
+        ('Q','3'):(8,.90,.10,.92,.15,.82,.09),
+        ('3','J'):(13,.95,.08,.94,.16,.90,.09),
+        ('4','J'):(13,.95,.08,.94,.16,.90,.09),
+        ('5','J'):(12,.91,.08,.94,.16,.85,.09),
+    }
+    def _strip_clean(part,rank_name,cut):
         _,(x,y)=max(cv2.minMaxLoc(cv2.matchTemplate(
             part[:,cut:],t[:,cut:],cv2.TM_CCOEFF_NORMED))[1::2]
-            for name,t in RANK_TEMPLATES if name==clear[0])
-        if part[y:y+21,x:x+cut].min()<165:return False
-        return clear
-    if len(full)==2:return top
-    # The glyph bank uses 22-pixel-wide printed corners. Match only the
-    # exposed half, still allowing the normal registration tolerance.
-    halves=[_rank_pixels(part.shape,part.tobytes(),11) for part in (a,b)]
+            for name,t in RANK_TEMPLATES if name==rank_name)
+        return part[y:y+21,x:x+cut].min()>=165
+    def exposed(cut):
+        return [_rank_pixels(part.shape,part.tobytes(),cut) for part in (a,b)]
+
+    def confirm(result):
+        # An extremely narrow sliver of the printed corner can imitate J, 3
+        # or 9 twice. A conflicting fragment can veto, never prove, a card.
+        if (all(covered) and result[0] in ('J','3','9')
+                and all(part[:,:12].min()>=165 for part in (a,b))):
+            for offset in (12,13):
+                left,right=exposed(offset)
+                if (left[0]==right[0]!=result[0] and min(left[1],right[1])>=.94):
+                    return False
+        return result
+
+    whole=(top,bottom)
+    full=[i for i,v in enumerate(whole) if v[1]>=.76 and v[2]>=.05]
+    if len(full)==2 and top[0]!=bottom[0]:
+        # The clearer corner can score lower. Identify the covered side
+        # geometrically, then require independent evidence at both ends.
+        for i in (0,1):
+            clear,masked=whole[1-i],whole[i]
+            pair=clear[0],masked[0]
+            if not covered[i] or pair not in occluded_pairs:continue
+            cut,score,lead,cscore,clead,mscore,mlead=occluded_pairs[pair]
+            if pair==('8','3') and all(covered):
+                cscore,clead,mscore,mlead=.84,.10,.88,.11
+            if clear[1]<cscore or clear[2]<clead or masked[1]>mscore or masked[2]>=mlead:
+                continue
+            pieces=exposed(cut)
+            if (all(k==clear[0] and p>=score and m>=lead for k,p,m in pieces)
+                    and _strip_clean((a,b)[i],clear[0],cut)):
+                return confirm(min(pieces,key=lambda v:v[1]))
+        return False
+
+    if full:
+        # One or both apparently confident reads may be an occlusion alias.
+        # Recover only a unique supported rank, without ink in any strip.
+        rank=whole[full[0]][0]
+        recovered=[]
+        conflict=False
+        for (clear,masked),(cut,score,lead,*_) in occluded_pairs.items():
+            if masked!=rank:continue
+            pieces=exposed(cut)
+            if not all(v[0]==clear for v in pieces):continue
+            conflict=True
+            if (all(p>=score and m>=lead for _,p,m in pieces)
+                    and all(covered[i] and _strip_clean((a,b)[i],clear,cut) for i in full)):
+                recovered.append(min(pieces,key=lambda v:v[1]))
+        if len(recovered)==1:return confirm(recovered[0])
+        if conflict:return False
+        if len(full)==2:return confirm(top)
+    halves=exposed(11)
     reliable=[v for v in halves if v[1]>=.90 and v[2]>=.08]
-    if len({v[0] for v in full+reliable})>1:return False
-    if len(reliable)==2:return min(reliable,key=lambda v:v[1])
+    if len({whole[i][0] for i in full}|{v[0] for v in reliable})>1:return False
+    if len(reliable)==2:return confirm(min(reliable,key=lambda v:v[1]))
     if top[0]==bottom[0] and top[1]>=.76 and bottom[1]>=.90 and bottom[2]>=.08:
-        return bottom
-    return top
+        return confirm(bottom)
+    return confirm(top)
 
 
 def has_quill(patch):
@@ -565,18 +595,29 @@ def _read_faces(img,g,raised,n=None,known=None,*,layout=None,skip_raised=False):
             face=enlarged_face(img,x,j in raised)
             rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
             suit=face_suit(face)
-            if n==8 and j in raised and (j-1 in raised or j+1 in raised):
-                proof=_corner_proof(face,(rank,strength,margin),
-                                    covered=(j-1 in raised,j+1 in raised))
+            covered=(j-1 in raised,j+1 in raised)
+            prove=(n==8 and j in raised and any(covered))
+            proven=None
+            if prove:
+                proof=_corner_proof(face,(rank,strength,margin),covered=covered)
                 if proof is False:return ()
                 rank,strength,margin=proof
+                if strength>=.76 and margin>=.05:proven=rank
             # A pressed card can briefly grow past the normal raised size.
             # Check its extended top and left edges before using the larger crop.
             if (j in raised and (strength<.76 or margin<.05 or not suit)
                     and g[490:492,x+24:x+51].mean()>175 and g[495:508,x-12:x-8].mean()>180):
                 face=cv2.resize(img[489:652,x-15:x+93],(76,115),interpolation=cv2.INTER_AREA)
-                rank,strength,margin=read_rank(cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
-                suit=face_suit(face)
+                new_rank,new_strength,new_margin=read_rank(
+                    cv2.cvtColor(face[:30,:29],cv2.COLOR_BGR2GRAY))
+                new_suit=face_suit(face)
+                if prove:
+                    proof=_corner_proof(face,(new_rank,new_strength,new_margin),
+                                        covered=covered)
+                    if proof is False:return ()
+                    if proven is not None and proof[0]!=proven:return ()
+                    new_rank,new_strength,new_margin=proof
+                rank,strength,margin,suit=new_rank,new_strength,new_margin,new_suit
         else:
             if g[539:562,x+3:x+25].mean()<155:return ()
             rank,strength,margin=rank_at(g,x)
@@ -708,7 +749,7 @@ def counters(v,img):
 
 def preview(v,img):
     text=''.join(w[0] for w in v.words(img,557,57,724,89,.72,3))
-    return text.split(' ')[0].rstrip('级0123456789 lI|丨.')
+    return text.split(' ')[0].rstrip('级段0123456789 lI|丨.')
 
 def stamps(g):
     found={}

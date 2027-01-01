@@ -1,11 +1,11 @@
-"""Local starter rotations and reviewed sharing. No downloads or game input."""
+"""Local and online rotation previews. No game input or automatic installs."""
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QListWidget, QPlainTextEdit, QWidget
-from qfluentwidgets import ComboBox, isDarkTheme
+from qfluentwidgets import CheckBox, ComboBox, isDarkTheme
 
-from axis_import import native_preview, share_json
+from axis_import import LongSkillRequired, native_preview, share_json
 from combat_resources import DETECTIVES
 import i18n
 from panel_kit import DARK, LIGHT, Button, caption, dialog_body, label, layout
@@ -138,6 +138,11 @@ class AxisWorkshopDialog(QDialog):
             pick.currentIndexChanged.connect(self._preview)
             row.addWidget(pick,1)
         box.addWidget(self.editor)
+        self.include_long_skill=CheckBox()
+        i18n.bind_attr(self.include_long_skill,'setText','估算长按 E（最长 1.8 秒）')
+        self.include_long_skill.toggled.connect(self._preview)
+        self.include_long_skill.hide()
+        box.addWidget(self.include_long_skill)
         self.summary=caption()
         box.addWidget(self.summary)
         self.details=QPlainTextEdit()
@@ -202,14 +207,30 @@ class AxisWorkshopDialog(QDialog):
         except RuntimeError as exc:
             self.status.setText(str(exc))
             return
-        added=0
-        for entry in entries:
-            if entry.id in self.online_entries:
-                continue
-            self._add(entry.title,list(entry.roles),None,online_entry=entry)
-            added+=1
-        self._filter(self.search.text())
-        self.status.setText(note+(i18n.t(' · 新增 {added} 套',added=added) if added else ''))
+        # Local items precede the online suffix. Keep an edited local template
+        # intact. Re-validate a selected online item even if its row is unchanged.
+        row=self.list.currentRow()
+        selected=self.current_online
+        added=len({e.id for e in entries}-self.online_entries.keys())
+        with QSignalBlocker(self.list):
+            while self.items and self.items[-1][3] is not None:
+                self.items.pop()
+                self.list.takeItem(len(self.items))
+            self.online_entries.clear()
+            for entry in entries:
+                self._add(entry.title,list(entry.roles),None,online_entry=entry)
+            if selected:
+                row=next((i for i,item in enumerate(self.items)
+                          if item[3] and item[3].id==selected.id),-1)
+            self.list.setCurrentRow(row)
+            self._filter(self.search.text())
+            if selected and (row<0 or self.list.item(row).isHidden()):
+                # Delisting does not imply consent to install a different axis.
+                self.list.setCurrentRow(-1)
+        if selected or self.list.currentRow()!=row:
+            self._select(self.list.currentRow())
+        if not self.status.text() or self.preview is not None:
+            self.status.setText(i18n.translate_event(note)+(i18n.t(' · 新增 {added} 套',added=added) if added else ''))
 
     def _filter(self,text):
         terms=text.casefold().split()
@@ -225,6 +246,11 @@ class AxisWorkshopDialog(QDialog):
         self.saved_name=None
         self.current_online=None
         self.editor.setVisible(False)
+        # Opt-in is local to this version of this rotation. Never transfer
+        # consent to a different row or a newly downloaded revision.
+        with QSignalBlocker(self.include_long_skill):
+            self.include_long_skill.setChecked(False)
+        self.include_long_skill.hide()
         if index<0:
             self.heading.setText(i18n.t('没有匹配的轴'))
             self.summary.clear()
@@ -269,7 +295,8 @@ class AxisWorkshopDialog(QDialog):
         try:
             if self.current_online is not None:
                 from workshop_client import WorkshopClient
-                self.preview=WorkshopClient().resolve_preview(self.current_online)
+                self.preview=WorkshopClient().resolve_preview(
+                    self.current_online,include_long_skill=self.include_long_skill.isChecked())
             elif self.saved_name:
                 data=self.policies.saved_axis(self.saved_name)
                 self.preview=native_preview(data)
@@ -281,10 +308,20 @@ class AxisWorkshopDialog(QDialog):
                     self.name.setText(data['name'])
                 self._suggested=data['name']
                 self.preview=native_preview(data)
+        except LongSkillRequired as exc:
+            self.include_long_skill.show()
+            self.status.setText(str(exc))
+            return
+        except (OSError,RecursionError):
+            self.status.setText(i18n.t('在线排轴暂时无法读取，请稍后重试'))
+            return
         except ValueError as exc:
             self.status.setText(i18n.translate_event(str(exc)))
             return
-        self.details.setPlainText('\n'.join(self.preview.lines))
+        lines=self.preview.lines
+        if self.current_online and self.include_long_skill.isChecked():
+            lines=(*self.preview.notes,*lines)
+        self.details.setPlainText('\n'.join(lines))
         self._validate()
 
     def _validate(self):

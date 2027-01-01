@@ -14,7 +14,7 @@ from qfluentwidgets import CheckBox, ComboBox, FlowLayout, FluentIcon as Icon, i
 from panel_kit import DARK, LIGHT, Button, caption, dialog_body, label, layout, rule, scroll, split_row, surface
 from role_policy import (DEFAULT_AXIS, EXAMPLES, OPENERS,
                          clean_axis_name, clean_script)
-from axis_import import preview_axis, read_source, timeline_label
+from axis_import import LongSkillRequired, preview_axis, read_source, timeline_label
 from combo_axis import ROLE_ALIASES
 from resource_slots import slot_names
 
@@ -84,7 +84,10 @@ class AxisImportDialog(QDialog):
         self.resize(min(width,available.width()-32),min(625,available.height()-64))
         self.preview=None
         shell=layout(self,margins=(16,10,16,10) if compact else (20,18,20,18),gap=6 if compact else 10)
-        outer=dialog_body(self,shell,400 if record else 360)
+        # On narrow displays the two import options wrap and leave less
+        # vertical room for the preview. Keep both footer buttons pinned.
+        needs_height=400 if record else (440 if available.width()<760 else 360)
+        outer=dialog_body(self,shell,needs_height)
         outer.addWidget(label(title,20,True))
         if record:
             outer.addWidget(caption('点击开始后，30 秒内切回游戏并进入战斗。确认四人编队后只记录前台游戏的 E、Q、左键和切人，最长 120 秒。按 {hotkey} 或切出游戏即停。'))
@@ -110,7 +113,12 @@ class AxisImportDialog(QDialog):
             self.include_execution=CheckBox()
             i18n.bind_attr(self.include_execution,'setText','将 B 站处决标记转为 execute（测试）')
             self.include_execution.toggled.connect(self.invalidate)
-            outer.addWidget(self.include_execution)
+            self.include_long_skill=CheckBox()
+            i18n.bind_attr(self.include_long_skill,'setText','估算长按 E（最长 1.8 秒）')
+            self.include_long_skill.toggled.connect(self.invalidate)
+            execution,hold=split_row(outer,6)
+            execution.addWidget(self.include_execution)
+            hold.addWidget(self.include_long_skill)
             tools,naming=split_row(outer,6)
             tools.addWidget(Button('secondary','选择文件',None,self.choose_file,32))
             tools.addWidget(Button('secondary','解析预览',None,self.decode,32))
@@ -177,7 +185,21 @@ class AxisImportDialog(QDialog):
     def decode(self, *, source=None):
         self.invalidate()
         text=self.source.toPlainText() if source is None else source
-        try:preview=preview_axis(text,include_execution=self.include_execution.isChecked())
+        execution=self.include_execution.isChecked()
+        try:
+            preview=preview_axis(text,include_execution=execution,
+                                 include_long_skill=self.include_long_skill.isChecked())
+        except LongSkillRequired as exc:
+            # A clipboard import must open the same opt-in, but never display
+            # unrelated clipboard contents or enable an unconfirmed estimate.
+            if source is not None:
+                try:preview_axis(text,include_execution=execution,include_long_skill=True)
+                except ValueError as invalid:
+                    self.status.setText(i18n.translate_event(str(invalid)))
+                    return
+                self.source.setPlainText(text)
+            self.status.setText(str(exc))
+            return
         except ValueError as exc:
             self.status.setText(i18n.translate_event(str(exc)))
             return
@@ -533,7 +555,7 @@ class AxisPage(QWidget):
                     i18n.bind_attr(self.axis_status,'setText','剪贴板中没有文本，请先在 B 站排轴页点击「复制分享链接」')
                     return
                 dialog.decode(source=text)
-                if dialog.preview is None:
+                if dialog.preview is None and not dialog.source.toPlainText():
                     i18n.bind_attr(self.axis_status,'setText',dialog.status.text())
                     return
             if dialog.exec()!=QDialog.Accepted or not dialog.preview:return

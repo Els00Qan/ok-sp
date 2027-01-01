@@ -25,6 +25,8 @@ class Navigation(unittest.TestCase):
         p.timer.stop()
         p.window_monitor.stop()
         p.setAttribute(app.Qt.WA_DontShowOnScreen)
+        # Cleanup is LIFO. Drain this panel's deferred deletion after closing.
+        self.addCleanup(app.dispose_closed_panel,p)
         self.addCleanup(p.close)
         p.show()
         self.qt.processEvents()

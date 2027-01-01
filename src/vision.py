@@ -292,16 +292,28 @@ class Vision:
 
     def words(self, img, x, y, r, b, threshold=.83, scale=1.):
         roi = img[y:b,x:r]
+        if roi.size==0:
+            return []
         if roi.ndim==2:
             roi = cv2.cvtColor(roi,cv2.COLOR_GRAY2BGR)
-        if scale != 1:
-            roi = cv2.resize(roi,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
-        rows = self.ocr.ocr(np.ascontiguousarray(roi),cls=False)[0] or []
+        scaled = cv2.resize(roi,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA) if scale != 1 else roi
+        rows = self.ocr.ocr(np.ascontiguousarray(scaled),cls=False)[0] or []
         out=[]
         for box,(t,p) in rows:
             if p>=threshold:
                 dx,dy=np.mean(box,axis=0)/scale
                 out.append((re.sub(r"\s+","",t),x+round(dx),y+round(dy)))
+        if not out:
+            from hdr_compat import analyze_frame_tone, normalize_hdr_bgr
+            if analyze_frame_tone(roi).needs_hdr_fix:
+                fixed = normalize_hdr_bgr(roi)
+                if scale != 1:
+                    fixed = cv2.resize(fixed,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+                rows = self.ocr.ocr(np.ascontiguousarray(fixed),cls=False)[0] or []
+                for box,(t,p) in rows:
+                    if p>=threshold:
+                        dx,dy=np.mean(box,axis=0)/scale
+                        out.append((re.sub(r"\s+","",t),x+round(dx),y+round(dy)))
         return out
 
     def scan(self, frame, cfg, pending=False):

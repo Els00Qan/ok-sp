@@ -143,6 +143,32 @@ class Flow(unittest.TestCase):
         self.daily.assert_not_called()
         self.assertEqual(q.j.active,'daily')
 
+    def test_zero_spend_failed_daily_can_restart_without_manual_clear(self):
+        q,p=self.q,self.p
+        q.j.order=['daily']
+        q.j.begin()
+        q.j.dispatch()
+        q.j.accounts.open('daily',{'energy':60})
+        q.j.accounts.current=None
+        self.assertTrue(q.j.can_restart_failed_daily)
+        with patch('automation_ui.game_start.missing_client',return_value=False), \
+             patch('automation_ui.game_start.before_queue',return_value=False), \
+             patch.object(q,'launch') as launch, patch.object(q.j,'begin') as begin:
+            self.assertTrue(q.start())
+        launch.assert_called_once_with(resume=True)
+        begin.assert_not_called()
+        self.assertTrue(q.running)
+        self.assertFalse(q.spending)
+        self.assertEqual(q.j.pending,['daily'])
+        self.assertEqual(q.j.accounts.rows['daily']['caps'],{'energy':60})
+        # If spending occurred, auto-restart must still refuse.
+        q.running=False
+        q.j.accounts.open('daily',{'energy':60})
+        q.j.accounts.rows['daily']['spent']['energy']=30
+        q.j.accounts.current=None
+        self.assertFalse(q.j.can_restart_failed_daily)
+        self.assertFalse(q.start())
+
     def test_manual_vine_stays_on_task_until_queue_reviewed(self):
         q,p=self.q,self.p
         q.j.order=['vine']
@@ -958,8 +984,13 @@ class ExitPages(unittest.TestCase):
         self.route.home.assert_not_called()
 
     def test_vine_back_to_world(self):
-        events=[('receipt',(467,659)),('selection',()),('hero',()),('world',())]
+        receipt=('receipt',(467,659))
+        events=[receipt,receipt,('selection',()),('hero',()),('world',())]
         with patch.object(handoff,'exit_step',side_effect=events):
             handoff.navigate(self.route,'vine',False,'')
-        self.route.click.assert_called_once_with(467,659)
+        self.route.click.assert_called_once()
+        self.assertEqual(self.route.click.call_args.args,(467,659))
+        verify=self.route.click.call_args.kwargs['nav_check']
+        with patch.object(handoff,'exit_step',return_value=('vine_leave',(418,659))):
+            self.assertIsNone(verify(None))
         self.assertEqual(self.route.send.call_args_list,[call('menu'),call('menu')])

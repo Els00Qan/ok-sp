@@ -5,13 +5,14 @@ for automatic mode. Explicit choices only prepare one verified package for
 the existing PyAppify applier, without changing the user's saved source.
 """
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from http.client import HTTPResponse
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import threading
 from time import monotonic
 from urllib.error import HTTPError
@@ -20,6 +21,7 @@ import zipfile
 
 import pyappify
 import update_proxy
+import portable_update
 from pyappify import package_update as pu, package_apply
 
 _download_lock = threading.Lock()
@@ -323,7 +325,13 @@ def stage_full(folder,package,version,notes,url,digest,timeout,cancel):
     if cancel.is_set():
         raise InterruptedError
     try:
-        pu._download(url,str(target),digest,timeout,cancel,pu.get_logger())
+        # After a late sharing violation the applier retains the original
+        # download. Only reuse a full package verified against fresh metadata.
+        if not (target.is_file() and not target.is_symlink() and digest
+                and package_apply.sha256_file(target) == digest.lower()):
+            if cancel.is_set():
+                raise InterruptedError
+            pu._download(url,str(target),digest,timeout,cancel,pu.get_logger())
         with zipfile.ZipFile(target) as archive:
             *_, incremental = package_apply.plan_changes(archive,package,version)
             if incremental:
@@ -334,10 +342,131 @@ def stage_full(folder,package,version,notes,url,digest,timeout,cancel):
         spec = dict(app_dir=str(folder), version=version, previous_version=package["version"],
                     package_path=str(target), kind="full", update_note=notes, pid=os.getpid(),
                     exit_timeout=pu.APP_EXIT_TIMEOUT_SECONDS, relaunch=pu._relaunch_info(),
-                    cleanup=[str(target)], full_fallback=None, repair=False)
+                    cleanup=[str(target),str(directory / 'incremental.zip')], full_fallback=None, repair=False)
         job.write_text(json.dumps(spec),encoding="utf8")
         return {"job_path":str(job)}
     except Exception:
         for path in (target,target.with_suffix(".zip.part"),job):
             path.unlink(missing_ok=True)
         raise
+
+
+def _check_launcher_lock(folder, job):
+    # A loaded image may be renamed even though replace() would fail. Probe
+    # sharing for DELETE access only, without modifying the running program.
+    if os.name != 'nt':
+        return
+    import win32con
+    import win32file
+    old = pu.read_package(str(folder))
+    target = package_apply.launcher_path(str(folder), old)
+    if not target or not os.path.isfile(target) or os.path.islink(target):
+        return
+    probe = None
+    try:
+        handle = win32file.CreateFile(target, win32con.DELETE,
+            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE | win32con.FILE_SHARE_DELETE,
+            None, win32con.OPEN_EXISTING, 0x00200000, None)  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle.Close()
+        return
+    except (win32file.error, OSError) as exc:
+        probe = exc
+    # Only block a job that actually needs to replace our own launcher.
+    name = package_apply.PORTABLE_LAUNCHER
+    previous = package_apply.manifest_files(old).get(name, {}).get('sha256')
+    if not previous:
+        return
+    location = Path(job.get('package_path', '')).parent if job.get('package_path') else Path(folder) / pu.UPDATE_DIR
+    plan = getattr(package_apply, 'plan_changes', None)
+    if not callable(plan):
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前安装的旧版更新器无法处理此更新', location))
+    try:
+        with zipfile.ZipFile(job['package_path']) as archive:
+            *_, new, _ = plan(archive, old, job['version'])
+    except (zipfile.BadZipFile, package_apply.ApplyError, AttributeError, KeyError,
+            TypeError, ValueError, RecursionError, FileNotFoundError) as exc:
+        raise ValueError('更新包无效，请重新下载。') from exc
+    if package_apply.manifest_files(new).get(name, {}).get('sha256') == previous:
+        return
+    try:
+        current = package_apply.sha256_file(target)
+    except OSError as exc:
+        code = portable_update.winerror(exc) or portable_update.winerror(probe)
+        if code in (32, 33):
+            raise portable_update.LauncherBusy(portable_update.blocked_message(
+                'ok-sp.exe 正被占用，暂时无法核对，请关闭启动器或其他占用程序后重试', location)) from exc
+        raise portable_update.UpdateBlocked(portable_update.blocked_message(
+            '无法核对或替换 ok-sp.exe（没有写入权限或文件被其他程序占用）', location)) from exc
+    if current != previous:
+        return
+    code = portable_update.winerror(probe)
+    if code in (32, 33):
+        raise portable_update.LauncherBusy(portable_update.blocked_message(
+            'ok-sp.exe 正被占用，请关闭启动器或其他占用程序后重试', location))
+    if code == 5 or code == 19:
+        raise portable_update.UpdateBlocked(portable_update.blocked_message(
+            '无法替换 ok-sp.exe：安装目录没有写入权限，或文件被其他程序占用', location))
+    raise portable_update.UpdateBlocked(portable_update.blocked_message(
+        '无法替换 ok-sp.exe：文件无法访问、没有写入权限或正被其他程序占用', location))
+
+
+def prepare_applier(job_path):
+    """Stage the local guard alongside PyAppify for both automatic and manual sources."""
+    job_path = Path(job_path).resolve()
+    folder = Path(pu.find_app_dir()).resolve()
+    directory = folder / pu.UPDATE_DIR
+    if job_path != directory / pu.JOB_FILE:
+        raise ValueError('更新任务与当前安装目录不匹配。')
+    try:
+        job = package_apply.read_json(job_path)
+    except (AttributeError, NotImplementedError) as exc:
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前安装的旧版更新器无法读取更新任务', directory)) from exc
+    if isinstance(job, dict) and any(key not in job for key in ('pid', 'version', 'app_dir', 'package_path')):
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前更新任务由旧版更新器生成，旧版更新器自身无法处理此格式', directory))
+    if (not isinstance(job, dict) or job.get('pid') != os.getpid()
+            or not isinstance(job.get('version'), str)
+            or not isinstance(job.get('app_dir'), str) or Path(job['app_dir']).resolve() != folder
+            or not isinstance(job.get('package_path'), str)
+            or Path(job['package_path']).resolve() not in (directory / 'full.zip', directory / 'incremental.zip')):
+        raise ValueError('更新任务与当前安装目录不匹配。')
+    if not callable(getattr(package_apply, 'sync_launcher', None)):
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前安装的旧版更新器无法处理此更新', directory))
+    try:
+        _check_launcher_lock(folder, job)
+    except (AttributeError, NotImplementedError) as exc:
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前安装的旧版更新器无法处理此更新', directory)) from exc
+    # Both scripts are from this installation, never from an unverified archive.
+    try:
+        sources = (Path(package_apply.__file__), Path(portable_update.__file__))
+    except (AttributeError, TypeError) as exc:
+        raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+            '当前安装的旧版更新器文件路径不可用', directory)) from exc
+    for source in sources:
+        target = directory / source.name
+        try:
+            payload = source.read_bytes()
+        except OSError as exc:
+            raise portable_update.UpdaterUnsupported(portable_update.blocked_message(
+                '当前安装的旧版更新器文件不可读取', directory)) from exc
+        try:
+            fd, staged = tempfile.mkstemp(dir=directory)
+        except OSError as exc:
+            raise portable_update.UpdateBlocked(portable_update.blocked_message(
+                '无法写入更新目录（没有写入权限或磁盘空间不足）', directory)) from exc
+        try:
+            try:
+                with os.fdopen(fd, 'wb') as handle:
+                    handle.write(payload)
+                os.replace(staged, target)
+            except OSError as exc:
+                raise portable_update.UpdateBlocked(portable_update.blocked_message(
+                    '无法写入或替换更新文件（没有写入权限，或文件被其他程序占用）', directory)) from exc
+        finally:
+            with suppress(OSError):
+                Path(staged).unlink(missing_ok=True)
+    return str(directory / 'portable_update.py')

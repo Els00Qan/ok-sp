@@ -24,6 +24,8 @@ TASKS = {
     'talk': Task('跳过剧情', '游戏光标出现后，自动点击跳过按钮、右上角快进或剧情梗概中的跳过剧情', Icon.CHAT, 'trigger'),
     'quest': Task('跟随追踪任务', '根据任务目标和紫色标记移动', Icon.MOVE, 'trigger', 'explore'),
     'hotel': Task('希尔伯特旅馆', '推荐编队、自动过门与房间战斗', Icon.HOME, 'manual', 'battle'),
+    'bounty': Task('自动悬赏缉录', '从公契栏接取悬赏委托、执行前置与线索观察、完成大悬赏并领奖返回', Icon.FLAG, 'manual', 'battle'),
+    'street_hunt': Task('自动刷狼人（街头狩猎）', '直线往返巡检并逐条核对线索，自动排除普通路人、揭穿狼人目标后进入战斗', Icon.SEARCH, 'manual', 'battle'),
 }
 FILTERS = {
     'all': ('全部', Icon.TILES, 'manual'),

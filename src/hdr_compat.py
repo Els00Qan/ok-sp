@@ -24,13 +24,18 @@ class FrameToneMetrics:
 
 
 def analyze_frame_tone(img: np.ndarray) -> FrameToneMetrics:
-    """Measure brightness/clipping/contrast to detect HDR washout, filters, or bright ground."""
+    """Measure brightness/clipping/contrast to detect AutoHDR washout (WGC) or dimness (WGC HDR)."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    if gray.size == 0:
+        return FrameToneMetrics(0.0, 0.0, 0.0, 0.0, False)
     mean_luma = float(gray.mean())
     p95_luma = float(np.percentile(gray, 95))
     std_luma = float(gray.std())
     clipped = float((gray >= 245).mean())
-    needs = (mean_luma >= 165.0) or (p95_luma >= 240.0 and clipped >= 0.08) or (std_luma < 36.0 and mean_luma > 120.0)
+    washed_out = (mean_luma >= 165.0) or (p95_luma >= 240.0 and clipped >= 0.08) or (std_luma < 36.0 and mean_luma > 120.0)
+    # WGC HDR quarter-exposure (0.25x) can render AutoHDR/SDR scenes overly dim without being pitch black.
+    dim_hdr = (8.0 <= mean_luma <= 52.0) and (p95_luma <= 135.0) and (std_luma >= 4.0)
+    needs = washed_out or dim_hdr
     return FrameToneMetrics(
         mean_luma=round(mean_luma, 2),
         p95_luma=round(p95_luma, 2),
@@ -109,7 +114,9 @@ def bright_ground_hud_active(gray: np.ndarray, hud_scores_fn) -> bool:
     hud_strip = gray[350:710, 960:1275]
     strip_mean = float(hud_strip.mean())
     strip_p95 = float(np.percentile(hud_strip, 95))
-    if strip_mean < 150.0 and not (strip_mean >= 120.0 and strip_p95 >= 235.0):
+    strip_std = float(hud_strip.std())
+    dim_strip = (8.0 <= strip_mean <= 52.0) and (strip_p95 <= 135.0) and (strip_std >= 4.0)
+    if not dim_strip and strip_mean < 150.0 and not (strip_mean >= 120.0 and strip_p95 >= 235.0):
         return False
     norm = normalize_hdr_gray(gray)
     guard, dash, e, q, hp, task = hud_scores_fn(norm)
@@ -117,3 +124,17 @@ def bright_ground_hud_active(gray: np.ndarray, hud_scores_fn) -> bool:
     if legends and sum([e > .52, q > .50, hp > .66, task > .58]) >= 2:
         return True
     return False
+
+
+def match_template_hdr(roi: np.ndarray, template: np.ndarray, *, min_std_ratio: float = 0.55) -> tuple[float, tuple[int, int]]:
+    """Retry TM_CCOEFF_NORMED on tone-normalized grayscale ROI when AutoHDR washes out or dims it."""
+    if roi.size == 0 or roi.shape[0] < template.shape[0] or roi.shape[1] < template.shape[1]:
+        return 0.0, (0, 0)
+    if not analyze_frame_tone(roi).needs_hdr_fix:
+        return 0.0, (0, 0)
+    norm = normalize_hdr_gray(roi)
+    h, w = template.shape[:2]
+    _, q, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(norm, template, cv2.TM_CCOEFF_NORMED))
+    if q > 0.5 and norm[v:v + h, u:u + w].std() < min_std_ratio * template.std():
+        return 0.0, (0, 0)
+    return float(q), (int(u), int(v))

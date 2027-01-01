@@ -11,14 +11,17 @@ from vision import Seen,interaction_badge,interaction_label
 from silver_match import CENTRES,HotelBuild,card_choice
 from hotel_motion import DoorMotion,door_lane
 from hotel_sweep import SweepTracker
-from hotel_gate import GateEvidence
+from hotel_gate import GateEvidence,open_leaf_centre
 from hotel_spatial import RoomSpace
 from ui_guard import emit_motion,trace_ui
+from hotel_protocol import PREFIX
+from hotel_vendor import SHOP_ROOMS,SHOP_NAME,Marker,VendorSearch
+import hotel_event_guard as event_guard
+import hotel_events as events
 
 with np.load(ASSETS / 'hotel_route.npz',allow_pickle=False) as archive:
     T=dict(archive)
 
-PREFIX='希尔伯特旅馆 · '
 DOORS={'normal':'普通战斗','hard':'困难战斗','final':'首领战斗','supply':'补给商店','event':'随机事件'}
 CAPTIONS={name:kind for kind,name in DOORS.items()}
 MOTION_STEPS={'walk':'door_walk','back':'door_back','turn_left':'door_turn_left',
@@ -34,6 +37,26 @@ TARGET_RECOVERY_LIMIT=4
 TARGET_RECOVERY_SLOP=480
 # Slow navigation OCR may trigger a fresh check, never an old input.
 NAV_RECHECK_MAX=2.0
+# Slow OCR can put a full capture interval between two fresh observations.
+# Keep the same-door continuation valid for that interval instead of making
+# every other step wait for a duplicate frame. The next point still comes
+# from fresh pixels, and a blocked or ambiguous step cancels the token.
+WALK_CONTINUE_WINDOW=2.8
+# A measured door-alignment turn may be followed by the next turn on the
+# first fresh observation, with a new angle computed from those fresh pixels.
+# A short settle floor keeps the previous yaw from still being in flight.
+TURN_CONTINUE_WINDOW=2.8
+TURN_CONTINUE_SETTLE=.14
+# The battle crest scrolls above the frame at point-blank range. Once a
+# verified close approach has started crossing, follow the opening itself
+# (and the measured forward motion) instead of backing out for the crest.
+CROSS_CONTINUE_LIMIT=6
+# Each delivered forward pulse renews walk_at. Keep the commitment across a
+# slow OCR frame or two so holding W through the threshold stays continuous.
+CROSS_CONTINUE_WINDOW=4.0
+# A delivered background right sidestep around the healing table remains
+# relevant to the same normal/hard shop door for a short, bounded window.
+TABLE_STEP_WINDOW=3.5
 
 # Count confirmed attempts across consecutive selection and upgrade pages.
 # Hotel.observe revalidates the page before every click and confirmation.
@@ -62,6 +85,10 @@ def match_at(g,key,dx=0,dy=0,*,pad_y=4):
     _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(roi,needle,cv2.TM_CCOEFF_NORMED))
     if q>.78 and roi[v:v+h,u:u+w].std()>.6*needle.std():
         return int(x0+u),int(y0+v),w,h
+    from hdr_compat import match_template_hdr
+    hq,(hu,hv)=match_template_hdr(roi,needle,min_std_ratio=.6)
+    if hq>.78:
+        return int(x0+hu),int(y0+hv),w,h
     return None
 
 
@@ -168,8 +195,11 @@ def floor_number(g,img=None,reader=None,*,with_total=False):
 
 def markers():
     result=[]
-    for k,sizes in (('normal',(26,30,33)),('normal_small',(19,21,23)),
-                    ('hard',(22,25)),('supply',(16,18,20,22,24,27)),('final',(14,15,16,17,19,21,24,27,31)),('event',(19,22,26))):
+    # Close doors can draw the crest larger than the original 26-33 px set.
+    # Without these extra scales it drops out of the search before the camera
+    # reaches the threshold, forcing a retreat just to see it again.
+    for k,sizes in (('normal',(26,30,33,36,40,44,48,52,56)),('normal_small',(19,21,23)),
+                    ('hard',(22,25,27,30,33,37,40,44)),('supply',(16,18,20,22,24,27)),('final',(14,15,16,17,19,21,24,27,31)),('event',(19,22,26))):
         for size in sizes:
             result.append((k.split('_')[0],cv2.resize(T[k],(size,size))))
     return result
@@ -201,6 +231,28 @@ def battle_caption(g,x,y,size):
         else:continue
         if not best or q>best[0]:best=q,kind
     if best:return best[1]
+
+
+def caption_icon(g,x,y):
+    """Verify a distant battle crest directly above a readable caption."""
+    x0,y0=max(0,x-34),max(0,y-54)
+    x1,y1=min(g.shape[1],x+35),max(0,y-4)
+    patch=g[y0:y1,x0:x1]
+    if patch.size<24 or patch.std()<8:return 0.
+    best=0.
+    for _,t in BATTLE_MARKERS:
+        h,w=t.shape
+        if h>patch.shape[0] or w>patch.shape[1]:continue
+        q=cv2.minMaxLoc(cv2.matchTemplate(patch,t,cv2.TM_CCOEFF_NORMED))[1]
+        if q>best:best=q
+    if best<.60:
+        enhanced=cv2.createCLAHE(clipLimit=2.,tileGridSize=(4,4)).apply(patch)
+        for _,t in BATTLE_MARKERS:
+            h,w=t.shape
+            if h>enhanced.shape[0] or w>enhanced.shape[1]:continue
+            q=cv2.minMaxLoc(cv2.matchTemplate(enhanced,t,cv2.TM_CCOEFF_NORMED))[1]
+            if q>best:best=q
+    return best
 
 
 def covered_battle_label(g,event_y):
@@ -246,6 +298,15 @@ def _marker_hits(roi,templates):
             scores[max(0,v-radius):v+radius+1,max(0,u-radius):u+radius+1]=-1
 
 
+def resolve_crown_collision(options):
+    """Keep separate swords ranked normally; discard only a co-located false sword."""
+    crowns=[o for o in options if o[-1]=='final' and o[1]<=-.84]
+    if not crowns:return options
+    return [o for o in options if o[-1]!='hard' or not any(
+        abs(o[2]-c[2])<=9 and abs(o[3]-c[3])<=9 and o[1]-c[1]>=.10
+        for c in crowns)]
+
+
 def ranked_door(candidates,alternatives):
     # Multiple scales can produce peaks on the same crest. Never retry one
     # rejected door as another type. Limit additional OCR to two physical doors.
@@ -280,7 +341,7 @@ def door_handle(img):
     hsv=cv2.cvtColor(img[:395],cv2.COLOR_BGR2HSV)
     brass=cv2.inRange(hsv[255:390],(10,93,171),(24,210,255))
     brass=cv2.morphologyEx(brass,cv2.MORPH_CLOSE,np.ones((14,3),np.uint8))
-    for x,y,w,h,area in cv2.connectedComponentsWithStats(brass)[2][1:]:
+    for x,_,w,h,area in cv2.connectedComponentsWithStats(brass)[2][1:]:
         if not (4<=w<=32 and 42<=h<=96 and h>=2*w and area>145):continue
         centre=int(x+w//2)
         if not 20<centre<1130:continue
@@ -317,12 +378,88 @@ def supply_opening(img):
     if len(hits)==1:return hits[0]
 
 
+def _shop_lintel(hsv,l,r):
+    # The last approach can push all but 7 px of the lintel offscreen.
+    # Require a continuous brown strip and the clear grey transition.
+    strip=hsv[:40,l+8:r-8]
+    wood=cv2.inRange(strip,(2,54,8),(25,255,173))
+    if np.mean(wood[:30]>0)>=.68:return True
+    grey=cv2.inRange(strip[18:37],(0,0,17),(179,50,255))
+    return np.mean(wood[2:7]>0)>.67 and np.mean(grey>0)>.90
+
+
+def silver_shop_edge(img):
+    """Right jamb of a close silver shop exit clipped by the left screen edge."""
+    if img is None or img.shape[:2]!=(720,1280):return
+    hsv=cv2.cvtColor(img[:652,:580],cv2.COLOR_BGR2HSV)
+    # Avoid the party portraits and the door objective above the mist.
+    strip=hsv[235:460]
+    grey=cv2.inRange(strip,(0,0,18),(179,50,255))
+    wood=cv2.inRange(strip,(2,58,9),(25,255,167))
+    cols=np.flatnonzero(np.count_nonzero(wood,axis=0)>176)
+    if not len(cols) or not 145<=cols[0]<=515:return
+    edge=int(cols[0])
+    if (np.mean(grey[:,:edge-9]>0)<.89 or np.mean(wood[:,edge:edge+38]>0)<.68 or
+            not _shop_lintel(hsv,0,edge)):return
+    mist=cv2.inRange(hsv[485:646,:edge],(0,0,168),(179,55,255))
+    lit=np.flatnonzero(np.count_nonzero(mist,axis=0)>=17)
+    if (len(lit)>.58*edge and lit[0]<=12 and lit[-1]>=edge-55
+            and np.count_nonzero(np.count_nonzero(mist,axis=1)>.47*edge)>=21):
+        return edge
+
+
+def silver_shop_centre(img):
+    """Verify the entire arch after clearing the clipped shop door."""
+    if img is None or img.shape[:2]!=(720,1280):return
+    hsv=cv2.cvtColor(img[:640,185:806],cv2.COLOR_BGR2HSV)
+    mask=cv2.inRange(hsv[64:196],(0,0,17),(179,50,255))
+    cols=np.flatnonzero(np.count_nonzero(mask,axis=0)>110)
+    for band in np.split(cols,np.flatnonzero(np.diff(cols)>5)+1):
+        if len(band)<200:continue
+        l,r=int(band[0]),int(band[-1])+1
+        centre=185+(l+r)//2
+        if not (l>=40 and r+40<=621 and 220<=r-l<=320 and 390<=centre<=545):continue
+        if not _shop_lintel(hsv,l,r):continue
+        if any(np.mean(cv2.inRange(area,(2,54,9),(25,255,173))>0)<.73
+               for area in (hsv[96:452,l-39:l-4],hsv[96:452,r+4:r+39])):continue
+        mist=cv2.inRange(hsv[490:636,l:r],(0,0,165),(179,55,255))
+        lit=np.flatnonzero(np.count_nonzero(mist,axis=0)>20)
+        if (len(lit)>.45*(r-l) and (lit[0]<=16 or lit[-1]>=r-l-17)
+                and np.count_nonzero(np.count_nonzero(mist,axis=1)>.4*(r-l))>=19):
+            return centre
+
+
+def silver_opening(img):
+    """Modern Age doors have a white threshold instead of a gold one."""
+    hsv=cv2.cvtColor(img[40:641,210:890],cv2.COLOR_BGR2HSV)
+    # Find a close grey opening between two upright wooden doors. Keep
+    # the whole passage in the sprint lane. A bright floor alone is unsafe.
+    mask=cv2.inRange(hsv[104:186],(0,0,20),(179,80,255))
+    cols=np.flatnonzero(np.count_nonzero(mask,axis=0)>56)
+    for band in np.split(cols,np.flatnonzero(np.diff(cols)>6)+1):
+        if len(band)<270:continue
+        l,r=int(band[0]),int(band[-1])+1
+        centre=210+(l+r)//2
+        if not (l>=38 and r+38<=680 and 320<=r-l<=460 and 444<=centre<=600):continue
+        if (hsv[106:346,l:r,1]<83).mean()<.76:continue
+        if any((cv2.inRange(area,(2,91,10),(25,255,172))>0).mean()<.66
+               for area in (hsv[103:322,l-38:l-5],hsv[103:322,r+5:r+38],
+                            hsv[:81,l+15:r-15])):continue
+        mist=cv2.inRange(hsv[450:,l:r],(0,0,165),(179,46,255))
+        # Feet can split the sill. Require a broad, level white band and
+        # real light within the jamb at one end, not a character portrait.
+        lit=np.flatnonzero(np.count_nonzero(mist,axis=0)>=20)
+        if (len(lit)>.46*(r-l) and (lit[0]<=14 or lit[-1]>=r-l-15)
+                and np.count_nonzero(np.count_nonzero(mist,axis=1)>.4*(r-l))>=20):
+            return centre
+
+
 def front_opening(img):
     """Close open door seen straight on, with the avatar hiding the sill."""
     hsv=cv2.cvtColor(img[:399,:860],cv2.COLOR_BGR2HSV)
     brass=cv2.inRange(hsv[255:390,60:335],(10,93,171),(24,210,255))
     brass=cv2.morphologyEx(brass,cv2.MORPH_CLOSE,np.ones((14,3),np.uint8))
-    for x,y,w,h,area in cv2.connectedComponentsWithStats(brass)[2][1:]:
+    for x,_,w,h,area in cv2.connectedComponentsWithStats(brass)[2][1:]:
         if not (8<=w<=26 and 54<=h<=106 and h>=3*w and area>300):continue
         latch=int(60+x+w//2)
         # Require the open leaf to the right of its latch, upper lintel,
@@ -533,18 +670,22 @@ def threshold_center(img):
         # Oblique views of the supply door have a narrow, dimmer light band.
         gold=cv2.inRange(hsv[407:670,130:1170],(15,65,164),(25,174,255))
         narrow=np.flatnonzero(np.count_nonzero(gold,axis=0)>10)+130
-        if not 75<=len(narrow)<=290 or np.count_nonzero(ground[:,narrow-110])<420:return None
+        # At point-blank range the open leaf covers part of the mist and the
+        # remaining gold band is only ~50 px wide at 720p. Keep the narrower
+        # band as long as one connected run owns it and the trim above it
+        # still confirms a real doorway.
+        if not 45<=len(narrow)<=290 or np.count_nonzero(ground[:,narrow-110])<420:return None
         a,b=np.percentile(narrow,[5,95])
         if b-a>=1.65*len(narrow):
             # A small detached reflection on the tiles can pull the mist's
             # midpoint far outside the door. Reject competing large bands.
             bands=np.split(narrow,np.flatnonzero(np.diff(narrow)>8)+1)
             main=max(bands,key=len)
-            if len(main)<75 or len(narrow)-len(main)>20:return None
+            if len(main)<45 or len(narrow)-len(main)>20:return None
             if np.count_nonzero(ground[:,main-110])<420:return None
             narrow=main
             a,b=np.percentile(narrow,[5,95])
-        if not 65<b-a<1.65*len(narrow):return None
+        if not 40<b-a<1.65*len(narrow):return None
         upper=cv2.inRange(hsv[:205],(11,70,78),(22,187,207))[:,narrow]
         if np.count_nonzero(upper,axis=1).max()<len(narrow)*.40:return None
         if np.count_nonzero(upper)/len(narrow)<10:return None
@@ -594,10 +735,31 @@ def supply_door(g,roi,x0=15,y0=0):
             return 'supply',x,y
 
 
+def nearby_vendor(g):
+    """Large near-NPC scales, distinct from the smaller shop entrance."""
+    # Search the room, then require a size-matched caption directly below
+    # the glyph. The healing prompt next to the same table is not a shop.
+    for size in (35,31,38,28):
+        crest=cv2.resize(T['supply'],(size,size))
+        _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(
+            g[35:310],crest,cv2.TM_CCOEFF_NORMED))
+        if q<.65:continue
+        x,y=u+size//2,35+v+size//2
+        if not 65<=x<=1215:continue
+        area=g[y+size//2:y+size*2,x-65:x+65]
+        for width in (round(2.34*size),round(2.26*size)):
+            text=cv2.resize(T['supply_text'],(width,round(width*15/42)))
+            _,score,_,(a,b)=cv2.minMaxLoc(cv2.matchTemplate(
+                area,text,cv2.TM_CCOEFF_NORMED))
+            if (score>=.63 and abs(a+width//2-65)<=8
+                    and abs(b+text.shape[0]//2-size//2)<=9):
+                return 'supply',x,y
+
+
 def healing_prompt(img,reader):
     return reader is not None and any(
-        text=='恢复生命值' and 690<=cx<=810 and abs(cy-376)<=18
-        for text,cx,cy in reader.words(img,640,340,862,411,.73,1.6))
+        '恢复生命值' in text and 680<=cx<=820 and 335<=cy<=405
+        for text,cx,cy in reader.words(img,640,330,870,415,.70,1.6))
 
 
 def grapple_prompt(img,g,target,reader=None):
@@ -645,6 +807,48 @@ def doorway(img,g,reader=None,*,hint=None,focus='',alternatives=None):
         radius=150 if event_hint else 78
         x0,y0=max(0,hx-15-radius),max(0,hy-78)
         view=roi[y0:hy+78,x0:hx-15+radius]
+    def accept(kind,t,q,u,v,relaxed=False):
+        u+=x0
+        v+=y0
+        if v+len(t)>370 and kind not in ('normal','hard'):return
+        if kind=='supply' and q>=.68 and supply_caption(g,u+15+len(t)//2,v+len(t)//2,len(t),q):
+            options.append((list(DOORS).index(kind),-q,u+15+len(t)//2,v+len(t)//2,kind))
+            return
+        if q<(.70 if relaxed else .73):
+            if kind not in ('normal','hard') or q<(.54 if relaxed else .60):return
+            text=g[v+len(t):v+len(t)+24,u:u+len(t)+30]
+            if cv2.minMaxLoc(cv2.matchTemplate(text,T['battle_text'],cv2.TM_CCOEFF_NORMED))[1]<(.62 if relaxed else .72):return
+        size=len(t)
+        x,y=u+15+size//2,v+size//2
+        icon=img[v:v+size,u+15:u+15+size]
+        light=roi[v:v+size,u:u+size]>130
+        if light.sum()<size*size*.15:return
+        b,_,r=icon[light].mean(axis=0)
+        if kind=='final' and (q<.80 or not 4<r-b<40):return
+        # Across the ballroom the crown is only 14–19 pixels wide. Lamps
+        # can resemble it, so also require 战斗 below the distant crest.
+        if kind=='final' and size<21 and battle_caption(g,x,y,size)!='hard':return
+        if kind in ('supply','event') and b-r<4:return
+        if kind in ('normal','hard'):
+            caption=battle_caption(g,x,y,size)
+            if v+size>370 and not caption:return
+            # From an angle a blue shop crest can outscore the sword.
+            # Veto only the colour fallback at this caption. An independent
+            # shop hit is still required and other swords keep their rank.
+            if not caption and supply_caption(g,x,y,size):return
+            kind=caption or ('hard' if b-r>6 else 'normal')
+        if kind=='event' and reader is not None:
+            # The optional lodging chest has a bright crest and label that can
+            # resemble an event door. Its label is explicit evidence; never
+            # treat that patch as a door.
+            near=reader.words(img,max(0,x-65),max(0,y),min(1280,x+65),
+                              min(720,y+size*2+12),.74,1.65)
+            if any(t=='住宿激励' and abs(wx-x)<=30 for t,wx,_ in near):
+                return
+        # Amber wall lamps have a similar silhouette, but no white caption.
+        letters=img[y+size//2:y+size*2,x-15:x+16]
+        if np.count_nonzero(letters.min(axis=2)>145)<12:return
+        options.append((list(DOORS).index(kind),-q,x,y,kind))
     def candidates():
         if event_hint:
             yield from marker_hits(view,((k,t) for k,t in OTHER_MARKERS if k=='event'))
@@ -653,54 +857,27 @@ def doorway(img,g,reader=None,*,hint=None,focus='',alternatives=None):
         # Both sword families can resolve to normal, all other doors rank lower.
         if not hint and (focus=='event' or not any(o[-1]=='normal' for o in options)):
             yield from marker_hits(view,OTHER_MARKERS)
+    raw=0
     for kind,t,q,u,v in candidates():
-        u+=x0
-        v+=y0
-        if v+len(t)>370 and kind not in ('normal','hard'):continue
-        if kind=='supply' and q>=.68 and supply_caption(g,u+15+len(t)//2,v+len(t)//2,len(t),q):
-            options.append((list(DOORS).index(kind),-q,u+15+len(t)//2,v+len(t)//2,kind))
-            continue
-        if q<.73:
-            if kind not in ('normal','hard') or q<.60:continue
-            text=g[v+len(t):v+len(t)+24,u:u+len(t)+30]
-            if cv2.minMaxLoc(cv2.matchTemplate(text,T['battle_text'],cv2.TM_CCOEFF_NORMED))[1]<.72:continue
-        size=len(t)
-        x,y=u+15+size//2,v+size//2
-        icon=img[v:v+size,u+15:u+15+size]
-        light=roi[v:v+size,u:u+size]>130
-        if light.sum()<size*size*.15:continue
-        b,_,r=icon[light].mean(axis=0)
-        if kind=='final' and (q<.80 or not 4<r-b<40):continue
-        # Across the ballroom the crown is only 14–19 pixels wide. Lamps
-        # can resemble it, so also require 战斗 below the distant crest.
-        if kind=='final' and size<21 and battle_caption(g,x,y,size)!='hard':continue
-        if kind in ('supply','event') and b-r<4:continue
-        if kind in ('normal','hard'):
-            caption=battle_caption(g,x,y,size)
-            if v+size>370 and not caption:continue
-            # From an angle a blue shop crest can outscore the sword.
-            # Veto only the colour fallback at this caption. An independent
-            # shop hit is still required and other swords keep their rank.
-            if not caption and supply_caption(g,x,y,size):continue
-            kind=caption or ('hard' if b-r>6 else 'normal')
-        if kind=='event' and reader is not None:
-            # The optional lodging chest has a bright crest and label that can
-            # resemble an event door. Its label is explicit evidence; never
-            # treat that patch as a door.
-            near=reader.words(img,max(0,x-65),max(0,y),min(1280,x+65),
-                              min(720,y+size*2+12),.74,1.65)
-            if any(t=='住宿激励' and abs(wx-x)<=30 for t,wx,wy in near):
-                continue
-        # Amber wall lamps have a similar silhouette, but no white caption.
-        letters=img[y+size//2:y+size*2,x-15:x+16]
-        if np.count_nonzero(letters.min(axis=2)>145)<12:continue
-        options.append((list(DOORS).index(kind),-q,x,y,kind))
+        raw+=1
+        accept(kind,t,q,u,v)
+    # Dark wallpaper or a warm lamp can wash out the crest's grayscale
+    # contrast. Retry the battle crests once on a locally equalised view when
+    # the normal pass found nothing, before declaring the door missing.
+    if not options and not raw and not hint and not event_hint:
+        enhanced=cv2.createCLAHE(clipLimit=2.0,tileGridSize=(8,8)).apply(view)
+        for kind,t,q,u,v in marker_hits(enhanced,BATTLE_MARKERS):
+            if q>=.58:accept(kind,t,q,u,v,relaxed=True)
     if hint:
         if options:
             _,_,x,y,kind=min(options)
             if kind==hint[0] and abs(x-hx)<=(130 if event_hint else 40) and abs(y-hy)<=(60 if event_hint else 42):
                 return kind,x,y
         return doorway(img,g,reader,focus=focus,alternatives=alternatives)
+    # The crown's 战斗 suffix can also admit a weak sword at the
+    # very same position. Resolve that collision *before* ranking physical
+    # doors. combat_target still requires the live 7/8 or 11/12 HUD.
+    options=resolve_crown_collision(options)
     # At a distance the blue event crest also matches a weaker hard sword.
     # Keep a verified event door through a strafe when a second door comes
     # out from behind the avatar. Never navigate on the old position alone.
@@ -719,12 +896,16 @@ def doorway(img,g,reader=None,*,hint=None,focus='',alternatives=None):
         if supply:return supply
         if not options and reader is not None:
             # A distant door may be smaller than the smallest crest template.
-            # Require an exact caption and a luminous glyph directly above it.
+            # Require an exact caption, then verify the crest directly above
+            # it with a small local template match (not only bright pixels).
             for text,x,y in reader.words(img,28,0,1252,370,.82,1.25):
                 if text not in CAPTIONS or y<26 or x<40 or x>1240:continue
-                if np.count_nonzero(g[max(0,y-38):y-8,x-15:x+15]>155)<24:continue
+                bright=np.count_nonzero(g[max(0,y-38):y-8,x-15:x+15]>155)
+                icon=caption_icon(g,x,y)
+                if bright<24 and icon<.58:continue
+                if icon<.48 and bright<40:continue
                 kind=CAPTIONS[text]
-                options.append((list(DOORS).index(kind),0,x,y-22,kind))
+                options.append((list(DOORS).index(kind),-icon,x,y-22,kind))
         if not options:return None
     return ranked_door(((k,x,y) for _,_,x,y,k in sorted(options)),alternatives)
 
@@ -782,16 +963,15 @@ def combat_target(target,img,g,reader,floor):
 class PhoneEvent:
     """Approach the marked phone, then verify the separate dialogue UI."""
     EXITS={'挂断电话','结束通话','挂断','免费离开','离开（免费）','离开(免费)'}
-    MEALS=('食肉者狂欢','减脂沙拉')
-    LUGGAGE=('华贵行李箱','破旧行李箱')
-    GUEST=('无能为力','建议住下')
-    FRIEND=('低风险的债券','中风险的指数','高风险的期货')
-    FRIEND_LINE='很显然，你并不认识这位“老朋友”，他的投资建议，自然也要慎重看待。'
-    GUEST_LINE='求求你帮帮我，带我出去吧，我要出去！快！'
-    QUIZ_INTRO='只要您能连续答对题目，丰厚的奖励将不断送到您的房间！'
-    QUIZ=('参与竞答','反向竞答')
-    MENU_LINE=('第一种是肉香四溢，能让您的灵魂都颤抖的“食肉者狂欢”套餐！'
-               '第二种是清爽利落，能让头脑保持清醒的“减脂沙拉”套餐。您的选择是？')
+    MEALS=event_guard.MEALS
+    LUGGAGE=event_guard.LUGGAGE
+    GUEST=event_guard.GUEST
+    FRIEND=event_guard.FRIEND
+    FRIEND_LINE=event_guard.FRIEND_LINE
+    GUEST_LINE=event_guard.GUEST_LINE
+    QUIZ_INTRO=event_guard.QUIZ_INTRO
+    QUIZ=event_guard.QUIZ
+    MENU_LINE=event_guard.MENU_LINE
     BLOCKED=('消耗','确认','购买','兑换','支付','奖励','领取','花费','扣除','放弃',
              '交易','代价','选择','挂断','离开','结束通话')
 
@@ -808,6 +988,10 @@ class PhoneEvent:
         self.target=None
         self.steps=self.presses=self.back_steps=0
         self.chosen=False
+        self.chosen_group=()
+        self.choice_rows=()
+        self.last_dialogue=None
+        self.denominator=None
 
     def enter(self,floor):
         if self.floor==floor:return
@@ -815,6 +999,10 @@ class PhoneEvent:
         self.sent.clear()
         self.retry=self.pending=self.target=None
         self.exited=self.chosen=False
+        self.chosen_group=()
+        self.choice_rows=()
+        self.last_dialogue=None
+        self.denominator=None
         self.steps=self.presses=self.back_steps=0
 
     @staticmethod
@@ -905,6 +1093,59 @@ class PhoneEvent:
         return t=='随机事件' and abs(x-546)<30 and abs(y-256)<16
 
     @staticmethod
+    def _menu_label(text):
+        # The second choice of 210 sometimes uses the traditional glyph.
+        return '别的女王更伟大' if text == '別的女王更伟大' else text
+
+    @staticmethod
+    def _left_phone_title(img,reader,crest):
+        # In the short hotel the caption starts before the dialogue crop.
+        # Match the full caption, or verify its unoccluded part twice
+        # only at the observed short-route crest position. The large OCR
+        # crop starts at x=330 and cannot supply the first character.
+        if not crest or not (325<=crest[0]<=360 and 176<=crest[1]<=288):return False
+        x,y=crest
+        if (abs(x-359)<=3 and abs(y-268)<=4 and isinstance(img,np.ndarray)
+                and img.shape==(720,1280,3)):
+            for scale in (1.5,2.5):
+                rows=reader.words(img,x-61,y-18,x+23,y+19,.88,scale)
+                if not (len(rows)==1 and rows[0][0]=='随机事'
+                        and abs(rows[0][1]-(x-13))<=3 and abs(rows[0][2]-y)<=3):break
+            else:return True
+        for scale,l,t,r,b in ((3.,94,24,93,24),(2.5,85,19,85,22),(2.,85,19,85,22),(2.,98,28,98,28)):
+            rows=reader.words(img,x-l,y-t,x+r,y+b,.78,scale)
+            if (len(rows)==1 and rows[0][0]=='随机事件' and abs(rows[0][1]-x)<13
+                    and abs(rows[0][2]-y)<8):
+                return True
+        return False
+
+    @staticmethod
+    def _gold_scroll(img):
+        # The illuminated end of the speaker rule can read as a solitary
+        # '2'. Check the underline and both scroll arms in the fixed strip,
+        # outside both the dialogue body and the entire choice column.
+        if not isinstance(img,np.ndarray) or img.shape!=(720,1280,3):return False
+        hsv=cv2.cvtColor(img[565:582,898:920],cv2.COLOR_BGR2HSV)
+        mark=cv2.inRange(hsv,(9,58,154),(38,211,255))>0
+        return (35<=mark.sum()<=65 and mark[14:16,:11].sum()>=8
+                and mark[6:13,7:12].sum()>=8 and mark[4:14,13:17].sum()>=6
+                and not mark[:12,:6].any() and not mark[:,18:].any())
+
+    @staticmethod
+    def _continue_glyph(img):
+        # A finished sentence can be waiting for a neutral advance before
+        # any options appear. The little gold fork bobs several pixels.
+        if not isinstance(img,np.ndarray) or img.shape!=(720,1280,3):return False
+        hsv=cv2.cvtColor(img[656:686,628:653],cv2.COLOR_BGR2HSV)
+        glyph=cv2.inRange(hsv,(11,36,143),(35,179,255))
+        x,y,w,h=cv2.boundingRect(glyph)
+        if not (7<=x<=9 and 7<=y<=14 and 7<=w<=9 and 7<=h<=9):return False
+        mark=glyph[y:y+h,x:x+w]>0
+        return (17<=mark.sum()<=32 and mark[:3,:3].sum()>=3 and mark[:3,-3:].sum()>=3
+                and not mark[:2,3:5].any() and mark[-3:,3:5].sum()>=3
+                and not mark[-2:,:2].any() and not mark[-2:,-2:].any())
+
+    @staticmethod
     def guest_dialogue(img,reader):
         if reader is None or not isinstance(img,np.ndarray):return False
         # The in-person guest has no phone crest. Require a small gold
@@ -920,6 +1161,25 @@ class PhoneEvent:
             return name
         return False
 
+    @classmethod
+    def takeover_room(cls,img,g,reader):
+        # A conversation hides the usual room header. Probe in isolation:
+        # never seed a click, mark settings checked or prime the two-frame gate.
+        if reader is None:return None
+        probe=cls()
+        try:
+            hud=reader.words(img,19,87,106,128,.78,2.5)
+            if len(hud)!=1 or abs(hud[0][2]-103)>4:return None
+            hit=re.fullmatch(r'([1-9]|1[0-2])/(8|12)',hud[0][0])
+            if not hit or int(hit[1])>=int(hit[2]):return None
+            identity=(int(hit[1]),int(hit[2]))
+            seen=probe.observe(img,g,reader,1.)
+        except (ValueError,TypeError,IndexError,cv2.error):
+            return None
+        if (seen and not seen.action and probe.visible and probe.pending
+                and (probe.floor,probe.denominator)==identity):
+            return identity
+
     def observe(self,img,g,reader,now):
         if reader is None:
             self.pending=None
@@ -931,6 +1191,7 @@ class PhoneEvent:
         self.next_check=now+.25
         self.pending=None
         crest=None
+        left_title=False
         guest=False
         guest_options=()
         if not old:
@@ -939,7 +1200,9 @@ class PhoneEvent:
             if not self.visible and isinstance(img,np.ndarray):
                 if g is None:g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
                 crest=self.phone_crest(img,g)
-                if crest and 360<crest[0]<670 and 160<crest[1]<300:self.visible=True
+                left_title=self._left_phone_title(img,reader,crest)
+                if left_title or (crest and 360<crest[0]<670 and 160<crest[1]<300):
+                    self.visible=True
             if not self.visible:
                 guest=self.guest_dialogue(img,reader)
                 self.visible=guest
@@ -953,28 +1216,37 @@ class PhoneEvent:
             return
         if not value or int(value[1])>int(value[2]):
             return Seen(PREFIX+'随机事件 · 等待房间进度')
-        floor=int(value[1])
+        floor,total=map(int,value.groups())
         if floor!=self.floor:
             self.enter(floor)
             old=None
+        elif self.denominator is not None and total!=self.denominator:
+            return Seen(PREFIX+'随机事件 · 房间总数变化，请核对')
+        self.denominator=total
+        self.choice_rows=()
         rows=reader.words(img,330,155,1260,686,.70,1.)
         manual=Seen(PREFIX+'随机事件有选项、费用或未能核实，请手动处理')
         if not any(self.title(*row) for row in rows):
             if old and isinstance(img,np.ndarray) and len(hud)==1 and abs(hud[0][2]-103)<=4:
                 if g is None:g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY)
                 crest=self.phone_crest(img,g)
-            if not crest or not (360<crest[0]<670 and 160<crest[1]<300):
+                left_title=self._left_phone_title(img,reader,crest)
+            if not left_title and (not crest or not (360<crest[0]<670 and 160<crest[1]<300)):
                 if old:guest=self.guest_dialogue(img,reader)
                 if not guest or len(hud)!=1 or abs(hud[0][2]-103)>4:
                     self.visible=False
                     return
-                guest_options=tuple(t for t,_,_ in reader.words(img,775,265,1260,547,.7,1.5))
-                if guest_options and guest_options not in (self.GUEST,self.QUIZ):return manual
+                guest_options=tuple(self._menu_label(t) for t,_,_ in reader.words(img,775,265,1260,547,.7,1.5))
+                if (guest_options and guest_options not in (self.GUEST,self.QUIZ)
+                        and guest_options not in events.BY_MENU):return manual
                 if not any(t==guest and 552<y<582 for t,x,y in rows):return manual
             # Accept only a clipped suffix directly below the crest. Keep
             # the same checks on speaker, dialogue, prices and choices.
             if not guest:
                 x,y=crest
+                if left_title:
+                    rows=[row for row in rows if not (
+                        re.fullmatch('机事[件作售信价保停]?',row[0]) and abs(row[1]-x)<15 and abs(row[2]-y)<9)]
                 rows=[row for row in rows if not (row[0] in ('随机事件','机事件','事件','件')
                       and abs(row[1]-x)<52 and abs(row[2]-y)<18)]
         elif sum(self.title(*row) for row in rows)!=1:return manual
@@ -983,13 +1255,24 @@ class PhoneEvent:
         line=''
         for t,x,y in rows:
             if self.title(t,x,y):continue
-            if t in self.MEALS+self.LUGGAGE+self.GUEST+self.QUIZ+self.FRIEND and 866<x<965 and 319<y<423:
+            if (crest and not guest and t=='2' and abs(x-909)<=2 and abs(y-573)<=2
+                    and self._gold_scroll(img)):continue
+            # At 720p OCR can report the tiny gold guest marker itself as
+            # a dash. Only discard this mark over the verified glyph.
+            if guest and t=='-' and 634<=x<=647 and 665<=y<=675:continue
+            if 866<x<965 and 319<y<423:t=self._menu_label(t)
+            # Two otherwise ordinary hang-up labels also occur inside real
+            # menus. Keep them in the menu until every row has been proved.
+            if ((t in events.LABELS or t in event_guard.ALL_FREE_CHOICES)
+                    and 866<x<965 and 319<y<423):
                 menu.append((t,x,y))
                 continue
             if 805<x<1220 and 280<y<535 and t in self.EXITS and exit_row is None:
                 exit_row=t,x,y
                 continue
-            if 388<x<935 and 582<=y<636:
+            # A leading character may be segmented just outside the text
+            # column. Never extend this tolerance to free-form dialogue.
+            if (388<x<935 or (menu and 362<=x<=388 and len(t)<=3)) and 582<=y<636:
                 line+=t
                 if t.isdigit():return manual
                 continue
@@ -997,42 +1280,58 @@ class PhoneEvent:
             if 380<x<515 and 552<y<582 and speaker is None:speaker=t
             else:return manual  # includes prices, extra choices and unknown overlays
         if guest and (exit_row or speaker!=guest or bool(guest_options)!=bool(menu)):return manual
-        if not speaker or len(line)<(2 if guest else 5):
+        # A narrative can quote a control or a fee. It may only advance
+        # at the neutral dialogue point, with the full option column empty.
+        narrative=(events.dialogue(speaker,line,self.chosen_group,self.last_dialogue)
+                   if not menu and not exit_row else None)
+        if narrative and narrative.preferred is None:
+            return Seen(PREFIX+'随机事件 · '+narrative.caption+' · '+narrative.reason+'，请手动处理')
+        if event_guard.is_rejected_speaker(speaker) and not menu:return manual
+        if not speaker or (not narrative and len(line)<(2 if guest else 5)):
             return Seen(PREFIX+'随机事件 · 等待完整对白')
         quiz_intro=guest=='主持人' and line==self.QUIZ_INTRO and not exit_row
-        if not menu and not quiz_intro and any(s in line for s in self.BLOCKED):return manual
+        question=events.question(speaker,line)
+        before_menu=bool(question and not self.chosen and not quiz_intro and not menu)
+        if before_menu:
+            # The question can finish *before* the actual controls exist.
+            # Require a real dismiss marker and reprove the empty controls
+            # below. This only permits the neutral point, never a choice.
+            if (exit_row or question.preferred is None or not self._continue_glyph(img)
+                    or len(hud)!=1 or abs(hud[0][2]-103)>4):
+                return Seen(PREFIX+'随机事件 · '+question.caption+' · 等待完整选项')
+        elif not menu and not quiz_intro and not narrative and (
+                any(s in line for s in self.BLOCKED) or event_guard.has_risk_text(line)):
+            return manual
         if menu:
             if self.chosen or exit_row:return manual
             choices=tuple(row[0] for row in menu)
-            index=0
-            if quiz_intro and choices==self.QUIZ:
-                index=1
-                choice_label='竞答方式'
-            elif guest:
-                if choices!=self.GUEST or speaker!='迷路的客人' or line!=self.GUEST_LINE:return manual
-                index=1
-                choice_label='客人去向'
-            elif choices==self.FRIEND and speaker=='希尔伯特旅馆' and line==self.FRIEND_LINE:
-                choice_label='老朋友的建议'
-            elif choices==self.MEALS and speaker=='地狱厨神' and line==self.MENU_LINE:
-                choice_label='免费套餐'
-            elif (choices==self.LUGGAGE and speaker=='行李寄存处'
-                  and re.fullmatch(r'[一-]?件是镶嵌着家徽浮雕的华贵行李箱，[一-]?件是用厚重牛皮包裹的破旧行李箱。请问您丢的是哪一件[？?]',line)):
-                # OCR can split either initial 一 off a line or read it as a dash.
-                line='华贵行李箱和破旧行李箱'
-                choice_label='行李箱'
-            else:return manual
+            matched=event_guard.match_verified_free_choice(speaker,line,choices,guest=bool(guest))
+            if matched is not None:
+                index,choice_label,line=matched.index,matched.choice_label,matched.normalized_line
+            else:
+                # A known phone menu cannot be reinterpreted as a guest, or
+                # vice versa. Only new menus use the pinned data policy.
+                if choices in event_guard.FREE_CHOICE_GROUPS:return manual
+                report=event_guard.classify_event_safety(speaker,line,choices)
+                if report.decision!='allow_indexed' or report.choice_index is None:
+                    if events.identify(speaker,line,choices) and report.decision=='manual_risk':
+                        return Seen(PREFIX+'随机事件 · '+report.label+' · '+report.reasons[0]+'，请手动处理')
+                    return manual
+                index,choice_label=report.choice_index,report.label
+            if len(menu) not in (2,3):return manual
             verify=reader.words(img,775,265,1260,547,.86,1.5)
             if len(verify)!=len(menu):return manual
-            centres=(325,371,416) if choices==self.FRIEND else (347,393)
+            centres=(325,371,416) if len(menu)==3 else (347,393)
             for (t,x,y),(word,u,v),cy in zip(menu,verify,centres):
-                if t!=word or abs(x-u)>6 or abs(y-v)>6 or abs(y-cy)>10:return manual
+                if t!=self._menu_label(word) or abs(x-u)>6 or abs(y-v)>6 or abs(y-cy)>10:return manual
+            self.choice_rows=choices
             exit_row=menu[index]
             self.point=(2*exit_row[1],2*exit_row[2])
             action='选择'+choice_label+' · '+exit_row[0]
         elif exit_row:
             if self.exited:return Seen(PREFIX+'事件出口未变化，请手动检查')
             t,x,y=exit_row
+            if t in events.LABELS and (question or 312<=y<=357):return manual
             # Recheck the entire choice column at a different scale. Never use
             # a fixed button position or infer an exit from a narrative line.
             verify=reader.words(img,775,265,1260,547,.86,2.5)
@@ -1041,8 +1340,15 @@ class PhoneEvent:
             self.point=(2*x,2*y)
             action='结束事件通话'
         else:
+            # Independently verify the right-hand choice column before advancing phone dialogue.
+            # Only allow the exact same already-chosen free option group to linger during clean closing lines.
+            if not guest:
+                right_col=reader.words(img,775,265,1260,547,.7,1.5)
+                if right_col and not (not narrative and self.chosen and self.chosen_group
+                                      and tuple(t for t,_,_ in right_col)==self.chosen_group):
+                    return manual
             self.point=(1282,1338)
-            action='继续事件对白'
+            action='展开事件选项' if before_menu else '继续事件对白'
         self.pending=(speaker,line,exit_row[0] if exit_row else '')
         repeat=self.pending in self.sent
         if (repeat and self.pending!=self.retry) or (len(self.sent)>=(20 if guest else 10) and not exit_row):
@@ -1059,16 +1365,26 @@ class PhoneEvent:
         # Reparse independently without advancing this event's retry state.
         if not self.pending or not self.point:return False
         check=PhoneEvent()
+        check.floor=self.floor
+        check.denominator=self.denominator
+        check.chosen=self.chosen
+        check.chosen_group=self.chosen_group
+        check.last_dialogue=self.last_dialogue
         check.observe(img,None,reader,1.)
-        return bool(check.floor==self.floor and check.pending==self.pending and check.point
+        return bool(check.floor==self.floor and check.denominator==self.denominator
+                    and check.choice_rows==self.choice_rows and check.pending==self.pending and check.point
                     and max(abs(a-b) for a,b in zip(check.point,self.point))<=12)
 
     def record(self,now):
         if not self.pending:return
         self.retry=None if self.pending in self.sent or self.pending[2] else self.pending
-        if self.pending[2] in self.MEALS+self.LUGGAGE+self.GUEST+self.QUIZ+self.FRIEND:self.chosen=True
+        group=self.choice_rows
+        if group:
+            self.chosen=True
+            self.chosen_group=group
         elif self.pending[2]:self.exited=True
         self.sent.add(self.pending)
+        self.last_dialogue=self.pending
         self.pending=None
         self.until=now+1.05
 
@@ -1158,7 +1474,7 @@ def left_event_gap(img,x,y):
     if cv2.countNonZero(purple)<90:return
     _,_,stats,centres=cv2.connectedComponentsWithStats(cv2.dilate(purple,None))
     rings=[]
-    for (u,v,w,h,count),(a,b) in zip(stats[1:],centres[1:]):
+    for (u,_,w,h,count),(a,b) in zip(stats[1:],centres[1:]):
         if (13<=w<=33 and 13<=h<=33 and 145<=count<=710 and .70<=w/h<=1.45
                 and abs(b-23)<=15 and u>0 and u+w<purple.shape[1]):
             rings.append(x-left-round(a))
@@ -1261,6 +1577,11 @@ class Route:
         self.background=False
         self.grapple_enabled=False
         self.grapple_floors=set()
+        self.card_policy='balanced'
+        self.free_refresh_enabled=False
+        self.vendor_search_enabled=False
+        self.vendor_search=VendorSearch()
+        self.refreshed_offers=None
         self.vendor=False
         self.card=self.card_stage=''
         self.now=0.
@@ -1284,26 +1605,60 @@ class Route:
         self.reset_door()
         self.interrupt()
 
-    def renewed(self):
-        """A verified renewal changes the camera, not the room or tried sides."""
+    def renewed(self,reset=False):
+        """A verified renewal changes the camera, not the room or tried sides.
+
+        Renewal keeps the same-room door identities, tried sides and failure
+        budget; view-local hints and bearings are still discarded. A native
+        position reset (reset=True) drops all of that memory and returns the
+        character to the room start.
+        """
         route=Route(self.build)
         route.background=self.background
         route.grapple_floors=self.grapple_floors
+        route.card_policy=self.card_policy
+        route.free_refresh_enabled=self.free_refresh_enabled
+        route.vendor_search_enabled=self.vendor_search_enabled
+        route.refreshed_offers=self.refreshed_offers
         route.client_size=self.client_size
         route.window=self.window
-        # Reset all geometry on re-entry. The same client's recent lack
-        # of camera response may still guide a *visible* door adjustment.
+        # The short-lived "yaw ignored" window records this client's camera
+        # not responding. Renewal does not change that client/window, so keep
+        # the existing bounded feature instead of discarding it early.
         route.strafe_window=self.strafe_window
-        route.confirmed_room=self.confirmed_room
-        if self.confirmed_room and self.marker_room==self.confirmed_room:
+        # Only a confirmed same-room transition may keep room context. A stale
+        # confirmation from the previous room must not carry shop/vendor state.
+        same_room=bool(self.confirmed_room and self.confirmed_room==(self.floor,self.total)
+                       and (self.marker_room is None or self.marker_room==self.confirmed_room))
+        route.confirmed_room=self.confirmed_room if not reset and same_room else None
+        if not reset:
+            # A renewal changes the camera, not the room. Keep the live room
+            # fraction and, only for the same confirmed room, the shop/vendor
+            # memory so the merchant crest is not mistaken for the shop exit.
+            route.floor=self.floor
+            route.total=self.total
+            if same_room:
+                route.inside_shop=self.inside_shop
+                route.vendor=self.vendor
+        if not reset and same_room:
+            route.vendor_search=self.vendor_search.clone()
+        else:
+            # Native reset keeps the same room, so retain the once-per-room guard.
+            route.vendor_search=self.vendor_search.carry_memory()
+        if not reset and same_room and self.marker_room==self.confirmed_room:
+            # Door identity, tried sides and failure budgets are room-local,
+            # not view-local. Keep them across a camera renewal in the same
+            # confirmed room so a same-kind double door stays distinguishable.
             route.marker_room=self.marker_room
             route.markers=self.markers.copy()
             route.door_id=self.door_id
             if self.door_id in self.markers:
-                route.motion.restore_failures((*self.marker_room,self.door_id),self.motion.failures())
+                route.motion.restore_failures((*self.marker_room,self.door_id),
+                                              self.motion.failures())
             if (self.target_memory and self.target_memory.room==self.confirmed_room
                     and self.target_memory.door_id in (0,self.door_id)):
                 route.target_memory=replace(self.target_memory)
+        # View-local hints, bearings and approach points are never copied.
         return route
 
     def battle_seen(self,now):
@@ -1328,6 +1683,7 @@ class Route:
         self.motion.reset(keep_failures=True)
         self.gate.reset()
         self.space.reset()
+        self.leaf_hint=None
         self.gate_hint=None
         self.motion_log=None
         self.room_probe=self.preview=None
@@ -1353,6 +1709,10 @@ class Route:
         self.static_views=0
         self.pending=None
         self.waiting=''
+        self.silver_until=0.
+        self.silver_blocked=False
+        self.silver_centre=None
+        self.table_step=None
         self.cross_until=0.
         # Reacquire the marker in this view, retaining room and retry limits.
         self.clear_approach_evidence()
@@ -1366,6 +1726,12 @@ class Route:
         self.walk_at=self.approach_x=None
         self.walk_still=False
         self.reached_sill=self.door_progress=False
+        self.walk_continue=None
+        self.walk_measured=False
+        self.turn_continue=None
+        self.turn_measured=False
+        self.cross_near=False
+        self.heading_progress=False
 
     def reset_door(self):
         self.clear_stall()
@@ -1382,6 +1748,7 @@ class Route:
         self.motion.reset(keep_failures=True)
         self.gate.reset()
         self.space.reset()
+        self.leaf_hint=None
         self.gate_hint=None
         self.motion_log=None
         self.room_probe=self.preview=None
@@ -1410,12 +1777,18 @@ class Route:
         self.cross_until=0.
         self.walks=0
         self.threshold_turns=0
+        self.threshold_pushes=[]
+        self.threshold_backoffs=0
         self.sidesteps=0
         self.backed_from_table=False
         self.uncover_steps=0
         self.uncover_anchor=None
         self.stale_turns=self.align_steps=0
         self.leaf_steps=0
+        self.silver_until=0.
+        self.silver_blocked=False
+        self.silver_centre=None
+        self.table_step=None
         self.cross_steps=0
         self.recover_at=0.
         self.back_steps=self.recoveries=0
@@ -1454,28 +1827,125 @@ class Route:
             return Seen(PREFIX+label+' · 已停滞，请手动处理')
         return Seen(PREFIX+label)
 
-    def propose(self,name,label,point,move='click',*,continued_scan=False):
+    def continue_walk(self,name,move,point):
+        """Allow the next pulse after a delivered door walk without a settle
+        frame. Only the same door, same lane and a closer or level crest
+        qualify; a blocked walk, another door or an old token still needs the
+        normal two-frame confirmation."""
+        token=self.walk_continue
+        if (not token or move!='walk' or name not in DOORS
+                or self.walk_still or not self.walk_measured
+                or token[0]!=name or token[1]!=self.door_id
+                or token[2] is None or not 0<=self.now-token[3]<=WALK_CONTINUE_WINDOW):
+            return False
+        x,y=token[2]
+        dx,dy=point[0]-x,point[1]-y
+        return abs(dx)<=110 and -170<=dy<=8
+
+    def continue_turn(self,name,move,point):
+        """Allow the next alignment turn on the first fresh observation after
+        a measured turn. The point was computed from the current pixels; this
+        only removes the extra settle frame, never a verification step."""
+        token=self.turn_continue
+        if (not token or move not in ('turn_left','turn_right')
+                or self.background or name not in (*DOORS,'threshold') or not self.turn_measured
+                or token[0]!=name or token[1]!=self.door_id
+                or token[2] is None
+                or not TURN_CONTINUE_SETTLE<=self.now-token[4]<=TURN_CONTINUE_WINDOW):
+            return False
+        old,new=token[2][0],point[0]
+        if abs(new-640)>260:return False
+        # A small overshoot may be corrected immediately. A large one on the
+        # other side is a new decision and keeps the normal two-frame check.
+        if (old-640)*(new-640)<0 and abs(new-640)>max(32,abs(old-640)*.5):
+            return False
+        return True
+
+    def crossing_ready(self,now):
+        """A verified close door walk may keep going straight through it.
+
+        The battle crest scrolls above the frame before the character actually
+        reaches the threshold.  In that state more visual checks cannot produce
+        the missing label, so follow the already-chosen lane for a bounded
+        number of forward pulses.  A collision, room change, competing door or
+        the retry limit still ends the commitment.
+        """
+        return bool(self.cross_near and self.cross_steps<CROSS_CONTINUE_LIMIT
+                    and self.focus_kind in ('normal','hard','final')
+                    and not self.inside_shop and not self.vendor
+                    and not self.walk_still and not self.alternatives
+                    and self.confirmed_room==self._room()
+                    and self.walk_at is not None
+                    and 0<=now-self.walk_at<=CROSS_CONTINUE_WINDOW)
+
+    def near_opening_center(self,img):
+        """Locate a close opening even when the floor mist is hidden.
+
+        At point-blank range the character can cover the gold band below the
+        doorway.  The carved lintel remains visible in that frame and still
+        gives the same opening centre.  Only use it after an already verified
+        close approach so a lit window or a distant arch cannot choose a door.
+        """
+        centre=threshold_center(img) if img is not None else None
+        if centre is not None:
+            return centre
+        if img is None:
+            return None
+        lintel=portal_lintel(img,with_width=True)
+        if not lintel:
+            return None
+        centre,width=lintel
+        if not 160<centre<890 or width<110:
+            return None
+        if (self.approach_x is not None
+                and abs(centre-self.approach_x)>220):
+            return None
+        return int(centre)
+
+    def propose(self,name,label,point,move='click',*,continued_scan=False,
+                confirmed=False):
         old=self.last
         self.waiting=''
         self.last=(name,move,point)
+        if (name in DOORS and point[1]<210
+                and move in ('turn_left','turn_right','left','right')):
+            # The last close walk is no longer a straight-through authority:
+            # this fresh crest is outside the lane and needs a correction.
+            # If the crest scrolls away before that correction is delivered,
+            # do not turn the next missing frame into a blind forward step.
+            self.cross_near=False
+            self.cross_steps=0
+            self.cross_until=0.
         # Match raw observations. Only the dispatched yaw is calibrated.
         command=self.motion.turn_point(point) if name in DOORS and move.startswith('turn_') else point
         pt=(command[0]*2,command[1]*2)
         matched=(old and old[:2]==(name,move) and abs(point[0]-old[2][0])<=40
                  and abs(point[1]-old[2][1])<=42)
+        continued=not matched and self.continue_walk(name,move,point)
+        turned=not matched and self.continue_turn(name,move,point)
+        if continued or turned:
+            matched=True
+        # Only the close-threshold walk may use this. Its state comes from a
+        # previously delivered forward pulse, not from this frame's caption.
+        if confirmed and name=='cross' and self.crossing_ready(self.now):
+            matched=True
         if not matched and not (name=='search' and continued_scan):
             return Seen(PREFIX+'核对'+label,point=pt)
+        if continued:
+            self.walk_continue=None
+        if turned:
+            self.turn_continue=None
         self.pending=name
         self.dispatched_point=command
         # A reflection on the floor can resemble the sill for one frame.
         # Unlike a labelled door, require two matching geometric observations.
-        if name in ('leaf_walk','leaf_diagonal','leaf_clear','cross','threshold'):
+        if name in ('leaf_walk','leaf_diagonal','leaf_clear','cross','threshold','silver_align'):
             self.observed_marker=True
         # Two agreeing frames, only after a delivered forward step. A/D
         # oscillation and reacquiring the same crest are not progress.
         advanced=not self.walk_still and self.walk_at is not None and 0<=self.now-self.walk_at<=4
         if name in DOORS:
-            y=max(point[1],old[2][1])
+            y=max(point[1],old[2][1]) if old else point[1]
             # A different sword can be much higher on screen. It did not
             # move closer in response to a walk towards the original one.
             key=name,self.door_id
@@ -1635,8 +2105,37 @@ class Route:
             self.supply_view=now,g[:370].copy()
         return target
 
+    def sole_event_door(self,mark,img,g,reader):
+        # 6/8 can have just one exit, a phone event. Do not generalise
+        # this exception to mixed rooms, vendor crests or chest labels.
+        if (reader is None or not mark or mark[0]!='event' or self.alternatives
+                or self.vendor or self.inside_shop or self.focus_kind not in ('','event')
+                or self.confirmed_room!=(6,8) or self._room()!=(6,8)
+                or floor_number(g,img,reader,with_total=True)!=(6,8)):
+            return False
+        _,x,y=mark
+        if not (48<=x<=1232 and 18<=y<=355):return False
+        if x>650 and 190<y<350 and covered_battle_label(g,y):return False
+        area=g[max(0,y-38):y+38,x-42:x+42]
+        # Validate the icon where the label was read. Bright text and a
+        # gold opening alone also occur near lodging chests.
+        for size in (17,19,22,26,30,34,38,43,48,54,60):
+            if size>area.shape[0]:return False
+            _,q,_,(u,v)=cv2.minMaxLoc(cv2.matchTemplate(
+                area,cv2.resize(T['event'],(size,size)),cv2.TM_CCOEFF_NORMED))
+            if (q>=.75 and abs(u+size//2-42)<=8
+                    and abs(v+size//2-min(y,38))<=10):
+                break
+        else:return False
+        rows=reader.words(img,max(0,x-114),max(0,y-8),min(1280,x+114),y+96,.76,2.5)
+        labels=[(u,v) for t,u,v in rows if t=='随机事件' and abs(u-x)<14 and 10<v-y<80]
+        return len(labels)==1 and not any(any(w in t for w in
+            ('住宿','宝箱','无限','无尽','战斗','补给商店','首领')) for t,_,_ in rows)
+
     def verified_door(self,raw,img,g,reader,floor):
         target=combat_target(raw,img,g,reader,floor)
+        if not target and floor==6 and self.sole_event_door(raw,img,g,reader):
+            return raw
         if target or not raw or raw[0] not in ('normal','hard','final'):return target
         # A higher scoring endless or blocked sword must not hide a valid one.
         # Keep every per-door veto and never cross to another kind mid-approach.
@@ -1645,28 +2144,181 @@ class Route:
             target=combat_target(option,img,g,reader,floor)
             if target:return target
 
+    def table_step_evidence(self,kind,x,y,floor,now):
+        """Validate the recorded right table sidestep for this door and room."""
+        if (self.table_step is None or not self.background or self.vendor
+                or self.recover_at or floor not in (4,10)
+                or self.confirmed_room!=(floor,12)
+                or self._room()!=self.confirmed_room
+                or kind not in ('normal','hard') or not self.door_id
+                or not (185<=y<=230 and 465<=x<=510)):
+            return False
+        room,door,name,(u,v),stamp=self.table_step
+        return (room==self.confirmed_room and door==self.door_id
+                and name=='sidestep_table_'+kind
+                and 0<now-stamp<=TABLE_STEP_WINDOW
+                and 80<=u-x<=150 and abs(v-y)<=8)
+
+    def cancel_vendor_search(self):
+        """Cancel a live clerk search without moving (menu/battle/shop)."""
+        self.vendor_search.cancel_for_stage()
+
+    def _find_vendor_marker(self,g):
+        # Reuse the existing blue-scales + 补给商店 caption proof.  The
+        # state machine independently requires two fresh stable sightings.
+        if g is None or getattr(g,'shape',None)!=(720,1280):return None
+        target=nearby_vendor(g) or supply_door(g,g[:370],0,0)
+        if not target or target[0]!='supply':return None
+        _,x,y=target
+        if not (0<x<1280 and 0<y<720):return None
+        return Marker(int(x),int(y),SHOP_NAME)
+
+    def _vendor_ready(self,img,g,reader):
+        # Reuse the existing shop prompt/badge proof only as a stop signal.
+        # This module never presses F and never authorizes a shop click.
+        if reader is None or img is None or g is None:return False
+        from hotel_shop import vendor_prompt
+        if not vendor_prompt(g,reader,img):return False
+        from hotel import score
+        return bool((interaction_label()=='F' and score(g,'key')>.82)
+                    or interaction_badge(img,reader))
+
+    def _vendor_lookup(self,img,g,now,reader,floor):
+        vendor=self.vendor_search
+        if not self.vendor_search_enabled and not vendor.active:return None
+        room=self.confirmed_room
+        if room==vendor.attempted_room and not vendor.active:return None
+        live=(floor,self.total)
+        eligible=bool(self.background and self.vendor_search_enabled
+                      and room in SHOP_ROOMS and room==live and not self.vendor)
+        marker=None
+        ready=False
+        if eligible and g is not None:
+            marker=self._find_vendor_marker(g)
+            ready=self._vendor_ready(img,g,reader)
+        battle=False
+        if g is not None and (eligible or vendor.active):
+            from hotel import timed_battle
+            battle=bool(timed_battle(g))
+        decision=vendor.update(now,background=bool(self.background),
+                               enabled=bool(self.vendor_search_enabled),
+                               room=live,confirmed_room=room,live_room=live,
+                               stage_doors=not self.vendor,vendor=bool(self.vendor),
+                               marker=marker,vendor_prompt=ready,battle=battle,
+                               menu=bool(self.in_menu))
+        if decision.kind=='idle':return None
+        if decision.kind=='wait':return self.wait(decision.label)
+        if decision.kind in ('side','retreat'):
+            if decision.move not in ('left','right') or decision.point is None:return None
+            return self.propose(decision.name,decision.label,decision.point,decision.move)
+        if decision.kind=='handoff' or (decision.kind=='done' and decision.reason=='vendor_prompt'):
+            return self.wait(decision.label)
+        return None
+
     def confirm_walk(self,img,g,reader):
         """Re-read a labelled door when idle scenery spoils a slow walk check."""
         mark=self.door_hint
         if (reader is None or not self.confirmed_room or self._room()!=self.confirmed_room
-                or self.pending not in ('normal','hard','final','supply')
-                or not mark or self.pending!=mark[0] or self.vendor or self.inside_shop
-                or self.last!=(self.pending,'walk',mark[1:]) or self.recover_at
-                or self.confirmed_room!=floor_number(g,img,reader,with_total=True)):
+                or self.pending not in DOORS
+                or not mark or self.pending!=mark[0] or self.vendor
+                or self.last!=(self.pending,'walk',mark[1:]) or self.recover_at):
             return False
         kind,x,y=mark
+        # Inside the shop only the same recorded right table sidestep may
+        # continue the walk; outside it the ordinary checks below still accept
+        # the same door at the same position without that exception.
+        table_ok=self.table_step_evidence(kind,x,y,self.floor,self.now)
+        if self.inside_shop and not table_ok:return False
+        if self.confirmed_room!=floor_number(g,img,reader,with_total=True):
+            return False
         # Re-run the actual marker and caption checks, including the blocked
         # battle and vendor vetoes. Do not update motion, budgets or memory.
         fresh=doorway(img,g,reader,hint=mark,focus=kind)
         if not fresh or fresh[0]!=kind:return False
         _,u,v=fresh
-        if abs(x-u)>8 or abs(y-v)>8 or any((y<cut)!=(v<cut) for cut in (60,100,135,168,185)):
+        # A new forward target has to be the same crest, caption, floor
+        # and approach band. A settling camera changes height more than
+        # bearing. Do not reuse the wider vertical tolerance for steering.
+        dx,dy=(16,32) if kind in ('normal','hard','supply') else (8,8)
+        if abs(x-u)>dx or abs(y-v)>dy or any((y<cut)!=(v<cut) for cut in (60,100,135,168,185)):
             return False
-        aim=self.door_aim(kind,y)
-        if abs(u-aim)>max(32,abs(x-aim)):return False
+        if table_ok:
+            from hotel import timed_battle
+            if (abs(x-u)>8 or abs(y-v)>6
+                    or not self.table_step_evidence(kind,u,v,self.floor,self.now)
+                    or timed_battle(g)):
+                return False
+        aim=self.door_aim(kind,v)
+        tolerance=max(32,abs(x-aim))
+        if table_ok:tolerance=max(tolerance,104)
+        if abs(u-aim)>tolerance:return False
         if kind=='supply' and any(t in ('恢复生命值','购买') for t,_,_ in
                                   reader.words(img,25,75,1255,411,.73,1.4)):return False
+        if kind=='event':return self.sole_event_door(fresh,img,g,reader)
         return combat_target(fresh,img,g,reader,self.floor)==fresh
+
+    def event_shift(self,x,y,now):
+        return (self.background and self.focus_kind=='event' and self.walks>=2
+                and self.confirmed_room==self._room()==(6,8) and 136<=y<=202
+                and 624<=x<=710 and self.align_steps<5 and not self.vendor and not self.inside_shop
+                and not (self.corrections and self.corrections[-1][1]=='left'
+                         and 0<=now-self.corrections[-1][0]<=2.5))
+
+    def confirm_event_shift(self,img,g,reader):
+        mark=self.door_hint
+        if (self.pending!='event' or not self.last or self.last[:2]!=('event','right')
+                or not mark or mark[0]!='event' or not self.event_shift(*mark[1:],self.now)
+                or self.recover_at or not reader):return False
+        other=[]
+        fresh=doorway(img,g,reader,alternatives=other)
+        return bool(fresh and fresh[0]=='event' and not other
+                    and abs(fresh[1]-mark[1])<=16 and abs(fresh[2]-mark[2])<=8
+                    and self.event_shift(*fresh[1:],self.now)
+                    and self.sole_event_door(fresh,img,g,reader))
+
+    def confirm_final_shift(self,img,g,reader):
+        """A flickering lamp behind 7/8 must not prevent a verified short sidestep."""
+        mark=self.door_hint
+        if (not self.background or not reader or self.confirmed_room not in ((7,8),(11,12))
+                or self.confirmed_room!=self._room() or self.pending!='final'
+                or not mark or mark[0]!='final' or self.vendor or self.inside_shop or self.recover_at
+                or not self.last or self.last[0]!='final' or self.last[1] not in ('left','right')
+                or self.confirmed_room!=floor_number(g,img,reader,with_total=True)):
+            return False
+        fresh=doorway(img,g,reader,focus='final')
+        if not fresh or fresh[0]!='final':return False
+        _,x,y=fresh
+        if abs(x-mark[1])>8 or abs(y-mark[2])>8 or not 55<x<1225:return False
+        err=x-self.door_aim('final',y)
+        if abs(err)<=36 or (err<0)!=(self.last[1]=='left'):return False
+        if combat_target(fresh,img,g,reader,self.floor)!=fresh:return False
+        rows=reader.words(img,x-55,y+6,x+55,y+48,.80,2.5)
+        return bool(len(rows)==1 and rows[0][0]=='首领战斗'
+                    and abs(rows[0][1]-x)<=8 and 12<=rows[0][2]-y<=42)
+
+    def confirm_turn(self,img,g,reader):
+        """Confirm a queued door-alignment turn on a fresh frame when the
+        camera is still settling. Only a small marker drift that keeps the
+        same turn direction is accepted; a large move needs a new angle."""
+        mark=self.door_hint
+        if (reader is None or not self.confirmed_room or self._room()!=self.confirmed_room
+                or self.pending not in DOORS
+                or not mark or self.pending!=mark[0] or self.vendor or self.inside_shop
+                or not self.last or self.last[0]!=self.pending
+                or self.last[1] not in ('turn_left','turn_right') or self.recover_at
+                or self.confirmed_room!=floor_number(g,img,reader,with_total=True)):
+            return False
+        kind,x,y=mark
+        fresh=doorway(img,g,reader,hint=mark,focus=kind)
+        if not fresh or fresh[0]!=kind:return False
+        _,u,v=fresh
+        if abs(x-u)>48 or abs(y-v)>48:return False
+        if kind=='event':
+            if not self.sole_event_door(fresh,img,g,reader):return False
+        elif combat_target(fresh,img,g,reader,self.floor)!=fresh:return False
+        error=u-self.door_aim(kind,v)
+        if abs(error)<=24:return False
+        return (error<0) if self.last[1]=='turn_left' else (error>0)
 
     def door_aim(self,kind,y):
         # Adapt to the over-the-shoulder camera. At close range leave
@@ -1746,6 +2398,13 @@ class Route:
         self.space.observe(g,now,context,fb,self.motion.fov_deg)
         sent,self.sent_step=self.sent_step,None
         self.note_camera(now,fb,sent)
+        if sent and sent[0].startswith('vendor_'):
+            self.vendor_search.note_feedback(still=bool(fb.still),
+                                             stale_side=bool(fb.stale_side),
+                                             invalidated=bool(fb.invalidated))
+        if sent and sent[0]=='silver_align' and not fb.invalidated:
+            self.silver_blocked=(now<self.silver_until
+                                 and bool(fb.stale_side or (fb.still and fb.move=='left')))
         if target or fb.invalidated:
             self.back_unchanged=False
         elif sent and sent[0]=='reframe_back':
@@ -1794,6 +2453,20 @@ class Route:
             self.table_blocks=self.table_blocks+1 if blocked else 0
         self.gate_hint=self.gate.observe(g,now,room=key,background=self.background,
                                          size=self.client_size,target=target,expected=self.approach_x)
+        # Only a normal, measured forward step may skip the settle frame.
+        # A huge affine jump or a blocked walk still needs fresh confirmation.
+        if sent and sent[0]=='walk':
+            self.walk_measured=bool(fb.progress and not fb.still
+                                    and 8<=fb.spread<=160)
+            self.turn_measured=False
+        elif sent and sent[0] in ('turn_left','turn_right'):
+            self.turn_measured=bool(fb.move in ('turn_left','turn_right')
+                                    and not fb.still and not fb.stale_turn
+                                    and not fb.invalidated)
+            self.walk_measured=False
+        elif sent:
+            self.walk_measured=False
+            self.turn_measured=False
         # The motion estimator consumes a delivered command once. Do not log
         # pending proposals, missing evidence, coordinates or door captions.
         step=(BYPASS_STEPS if fb.bypass else MOTION_STEPS).get(fb.move)
@@ -1825,6 +2498,8 @@ class Route:
 
     def finishing_crossing(self,now):
         """Only a recent near-door walk can still be awaiting its crossing or transition."""
+        if self.crossing_ready(now):
+            return True
         if self.walk_still or not (self.approaching and self.near_door and self.recent_approach(now)):
             return False
         if self.focus_kind=='supply':
@@ -1845,6 +2520,8 @@ class Route:
         self.gate_hint=None
         self.cross_until=0.
         self.walk_at=self.after=self.lost_mark=None
+        self.walk_continue=self.turn_continue=None
+        self.walk_measured=self.turn_measured=False
         self.side_attempt=False
         return self.wait(label)
 
@@ -1911,7 +2588,6 @@ class Route:
                     preview.background=self.background
                     preview.client_size=self.client_size
                     preview.window=self.window
-                    preview.vendor=self.vendor
                     preview.grapple_enabled=self.grapple_enabled
                     preview.grapple_floors=self.grapple_floors.copy()
                     preview._navigate_room(img,g,now,reader,floor,candidates)
@@ -1992,6 +2668,10 @@ class Route:
         self.recover_at=0.
         self.back_steps=0
         self.approach_x=None
+        self.cross_near=False
+        self.walk_continue=None
+        self.turn_continue=None
+        self.turn_measured=False
         self.recoveries+=1
         self.align_steps=0
         self.cross_steps=0
@@ -2073,6 +2753,18 @@ class Route:
         aim=525 if self.background else 640
         point=None
         if memory.near and memory.backs<1 and memory.last_recovery!='back':
+            # At point-blank range the verified crest can scroll above the
+            # frame. The opening itself, or a just-measured unobstructed
+            # forward step, is better evidence than turning around to look
+            # for the crest again.
+            centre=self.near_opening_center(img) if img is not None else None
+            if (memory.kind in ('normal','hard','final') and not self.inside_shop
+                    and centre is not None and 160<centre<890):
+                return self.align_threshold(centre)
+            if (memory.kind in ('normal','hard','final') and not self.inside_shop
+                    and self.crossing_ready(now)):
+                return self.propose('cross','继续穿过房门',(640,80),'walk',
+                                    confirmed=True)
             move='back'
             label='后退恢复近处'+label_kind+'门标'
             point=(640,360)
@@ -2146,12 +2838,104 @@ class Route:
         self.sweep_complete=False
 
     def _choose_door(self,img,g,now,reader,floor,candidates=None):
+        result=self._door_enter_room(g,now,floor)
+        if result is not None:
+            return result
+        vendor=self._vendor_lookup(img,g,now,reader,floor)
+        if vendor is not None:
+            return vendor
+        # A golden threshold is shared by all doors. It can only complete
+        # a verified approach, never decide which room to enter.
+        geometry=self.inside_shop or (self.approaching and self.focus_kind in ('normal','hard','final','supply'))
+        if now>=self.silver_until:
+            self.silver_until=0.
+            self.silver_blocked=False
+            self.silver_centre=None
+        # After passing a table the only exit can be clipped at the left
+        # edge. Reacquire its jamb across two observations, even on takeover.
+        # A clipped opening only authorises a short side step, never a walk.
+        silver_room=(self.background and floor in (4,10) and self.total==12
+                     and self.confirmed_room==(floor,self.total) and not self.vendor
+                     and self.focus_kind in ('','normal','hard','final')
+                     and now>=self.recover_at)
+        if not silver_room:
+            self.silver_centre=None
+        if silver_room:
+            edge=silver_shop_edge(img)
+            recent=now<self.silver_until
+            if recent:
+                # A delivered side step is not proof of an open passage.
+                # Require two fresh complete-arch centres within 24 px before
+                # the background probe can authorise crossing. This stays
+                # independent of the shared leaf budget.
+                centre=silver_shop_centre(img)
+                if centre is not None:
+                    previous,self.silver_centre=self.silver_centre,(now,centre)
+                    stable=(previous is not None
+                            and 0<now-previous[0]<=NAV_RECHECK_MAX
+                            and abs(centre-previous[1])<=24)
+                    if not stable:
+                        self.last=None
+                    return self.unmarked_step(g,'cross','穿过已对准的房门',(640,80),'walk')
+                self.silver_centre=None
+                if self.silver_blocked:
+                    return self.wait('银色门框侧移未生效')
+                if edge is not None:
+                    if self.leaf_steps<3:
+                        return self.propose('silver_align','侧移对准银色门框',
+                                            (640-min(215,665-edge),360),'left')
+                    return self.wait('银色门框侧移已达上限')
+                return self.wait('核对是否过门')
+            self.silver_centre=None
+            if edge is not None and self.leaf_steps<3:
+                return self.propose('silver_align','侧移对准银色门框',
+                                    (640-min(215,665-edge),360),'left')
+        self.leaf_hint=None
+        if (self.background and self.crossing_ready(now) and not candidates
+                and self.confirmed_room==(floor,self.total)):
+            # When almost touching the wall, neither lintel nor crest fits.
+            # A sideways correction needs a second matching observation and
+            # the same opening again immediately before the key is sent.
+            centre=open_leaf_centre(img)
+            if (centre is not None and abs(centre-525)>95 and 155<centre<1080
+                    and not self.find_door(img,g,now,None) and not self.alternatives):
+                self.leaf_hint=centre
+                return self.align_threshold(centre,close_leaf=True)
+        result=self._door_leaf(img,g,now,floor,geometry)
+        if result is not None:
+            return result
+        result=self._door_recover(img,g,now,reader,floor)
+        if result is not None:
+            return result
+        found,raw,target,previous_target,feedback=(
+            self._door_find_target(img,g,now,reader,floor,candidates,geometry))
+        if found is not None:
+            return found
+        result=self._door_missing_target(img,g,now,reader,target,raw,previous_target,feedback)
+        if result is not None:
+            return result
+        return self._door_approach(img,g,now,reader,floor,target,previous_target,feedback)
+
+    def _door_enter_room(self,g,now,floor):
         self.observed_floor=floor
         if floor!=self.floor:
             entered_shop=(self.focus_kind=='supply' and self.approaching
                           and self.floor is not None and floor==self.floor+1)
+            previous_floor=self.floor
             preview=self.preview
             self.reset_door()
+            # A floor change is a different room: old marker identities,
+            # tried sides, failure budgets and shop/vendor state must not leak.
+            self.markers={}
+            self.marker_room=None
+            self.door_id=0
+            self.target_memory=None
+            self.motion.reset()
+            self.vendor=False
+            if previous_floor is not None:
+                # A real room change gets a fresh once-per-room guard; a
+                # native reset starts with floor=None and keeps its carry.
+                self.vendor_search=VendorSearch()
             self.last=None
             if preview and preview.floor==floor:
                 self.last=preview.last
@@ -2166,9 +2950,9 @@ class Route:
         # reset the approach budget when we reacquire the same room.
         if self.steps-self.searches-min(10,self.reposition_steps)>=46:
             return self.stalled('过门步数已达上限','选门无进展，请手动过门')
-        # A golden threshold is shared by all doors. It can only complete
-        # a verified approach, never decide which room to enter.
-        geometry=self.inside_shop or (self.approaching and self.focus_kind in ('normal','hard','final','supply'))
+        return None
+
+    def _door_leaf(self,img,g,now,floor,geometry):
         # In the foreground the sign can scroll above the frame on the last
         # step. Only finish straight ahead, following a verified close shop
         # approach in the current room. Lamps alone must not select a door.
@@ -2212,6 +2996,12 @@ class Route:
             if centre is not None:
                 if abs(centre-460)>tolerance:return self.align_threshold(centre,460,tolerance)
                 return self.propose('leaf_walk','穿过近处门槛',(centre,80),'walk')
+            if (self.focus_kind in ('normal','hard','final') and self.walks
+                    and not self.vendor and not self.inside_shop and not self.walk_still
+                    and self.confirmed_room==(floor,self.total) and self.recent_approach(now)):
+                centre=silver_opening(img)
+                if centre is not None:
+                    return self.propose('leaf_walk','穿过正面敞开的房门',(centre,80),'walk')
             centre=front_opening(img)
             if centre is not None:
                 return self.propose('leaf_walk','穿过正面敞开的房门',(centre,80),'walk')
@@ -2239,8 +3029,25 @@ class Route:
                     return self.propose('leaf_clear','侧移对准门扇右侧',(705,360),'right')
                 if 375<edge<560 and not (self.door_hint and self.door_hint[2]>150):
                     return self.propose('leaf_walk','通过门扇和金色门槛',(edge,80),'walk')
+        return None
+
+    def _door_recover(self,img,g,now,reader,floor):
         if self.recover_at:
-            if now<self.recover_at:return self.wait('核对是否过门')
+            if now<self.recover_at:
+                # A close verified walk already established the lane. Do not
+                # idle for another frame merely because the crest scrolled
+                # off-screen; keep the same W pulse going through the door.
+                # A visible crest, including a rejected/competing one, keeps
+                # the normal verification path. Only a genuinely missing mark
+                # is allowed to continue blind.
+                crest=self.find_door(img,g,now,None) if self.crossing_ready(now) else None
+                if self.crossing_ready(now) and not crest and not self.alternatives:
+                    centre=self.near_opening_center(img)
+                    if centre is not None and 160<centre<890:
+                        return self.align_threshold(centre,confirmed=True)
+                    return self.propose('cross','继续穿过房门',(640,80),'walk',
+                                        confirmed=True)
+                return self.wait('核对是否过门')
             # A side approach can reach the aisle before the actual doorway.
             # Reacquire a visible crest before backing away from it.
             if self.background and self.leaf_steps and not self.back_steps and not self.cross_steps:
@@ -2251,13 +3058,29 @@ class Route:
                     self.recover_at=0.
                     self.after=None
             if not self.recover_at:return self.wait('已重新定位门标')
-            centre=threshold_center(img)
-            if self.cross_steps==1 and centre is not None and abs(centre-525)<=82:
-                return self.propose('cross','继续穿过金色门框',(640,80),'walk')
+            centre=self.near_opening_center(img)
+            # At point-blank range the crest scrolls above the frame. A
+            # verified close approach already has the right lane: keep
+            # following the opening (or a forward step that actually moved)
+            # through the threshold, and only back out when neither is
+            # available. This replaces the single extra crossing attempt that
+            # used to fall back to "retreat and reacquire the crest".
+            crest=self.find_door(img,g,now,None) if self.crossing_ready(now) else None
+            crossing=self.crossing_ready(now) and not crest and not self.alternatives
+            if crossing and centre is not None and 160<centre<890:
+                return self.align_threshold(centre,confirmed=True)
+            if crossing:
+                # This is the first commitment after a close labelled walk:
+                # cross_steps can still be zero when the crest disappears.
+                return self.propose('cross','继续穿过房门',(640,80),'walk',
+                                    confirmed=True)
             if self.recoveries>=2:return self.stalled('两次绕门后仍未通过','选门无进展，请手动过门')
             if self.back_steps<=3:
                 recovered=self.recheck_retreat(img,g,now,reader,floor)
                 if recovered:return recovered
+            # A returned crest or a competing second sword keeps priority.
+            # Only a confirmed missing mark may fall through to the blind
+            # continuation of an already-started crossing.
             # With a side approach the open door leaf can hide the threshold.
             # Reverse far enough to clear the leaf, then change the line of
             # approach. Reacquire the door instead of reusing the old bearing.
@@ -2275,16 +3098,43 @@ class Route:
                 return self.detour('bypass','侧移绕开门扇',(640,360),self.approach_x,
                                    preferred=side,near=True,repeat=self.back_steps>3)
             self.finish_detour()
+        return None
+
+    def _focused_battle(self,raw,floor,now):
+        # The avatar can hide the preferred regular door during the initial
+        # vote. When it reappears, keep the paired sword we actually chose.
+        # Only promote a unique, freshly detected crest. Never infer a door
+        # from memory, or recycle another peak at the rejected location.
+        memory=self.target_memory
+        if (not raw or not self.alternatives or raw[0] not in ('normal','hard')
+                or self.focus_kind not in ('normal','hard') or raw[0]==self.focus_kind
+                or not self._memory_ready() or memory.kind!=self.focus_kind
+                or self.confirmed_room!=(floor,self.total) or self._room()!=self.confirmed_room
+                or (memory.door_id and memory.door_id!=self.door_id)):
+            return raw
+        paired=[d for d in self.alternatives if d[0]==self.focus_kind]
+        if len(paired)!=1:return raw
+        candidate,=paired
+        _,x,y=candidate
+        if (abs(x-raw[1])<42 or abs(x-memory.x)>TARGET_RECOVERY_SLOP
+                or abs(y-memory.y)>180 or not self._memory_target_allowed(candidate,now)):
+            return raw
+        self.alternatives=[raw]+[d for d in self.alternatives if d!=candidate]
+        return candidate
+
+    def _door_find_target(self,img,g,now,reader,floor,candidates,geometry):
+        raw=target=previous_target=feedback=None
         # Geometry is useful only after choosing the door on this floor.
         # Avoid the full-room OCR pass while a verified close door scrolls
         # above the frame. Both the floor and sill are re-read on each step.
         if geometry and self.background and ((self.approaching and self.near_door and self.focus_kind)
                                 or self.threshold_turns or self.last and self.last[0]=='threshold'):
-            centre=threshold_center(img)
+            centre=self.near_opening_center(img)
             if centre is not None and 160<centre<890:
-                return self.align_threshold(centre)
+                return (self.align_threshold(centre,confirmed=self.crossing_ready(now)),raw,target,previous_target,feedback)
         if candidates is None:raw=self.find_door(img,g,now,reader)
         else:raw,self.alternatives=candidates
+        raw=self._focused_battle(raw,floor,now)
         rejected=raw is not None and not self._memory_target_allowed(raw,now)
         if rejected:
             # Seeing another door invalidates a committed crossing. Keep
@@ -2320,8 +3170,8 @@ class Route:
             self.cross_until=0.
             self.door_hint=None
             if self.uncover_steps>=UNCOVER_LIMIT:
-                return self.stalled('侧移后战斗门仍被遮挡','战斗门仍被遮挡，等待门标露出')
-            return self.propose('uncover','侧移复核遮挡的战斗门',raw[1:],'left')
+                return (self.stalled('侧移后战斗门仍被遮挡','战斗门仍被遮挡，等待门标露出'),raw,target,previous_target,feedback)
+            return (self.propose('uncover','侧移复核遮挡的战斗门',raw[1:],'left'),raw,target,previous_target,feedback)
         if raw and not target:
             self.cross_until=0.
             geometry=False
@@ -2340,15 +3190,15 @@ class Route:
         if target:self._remember_target(target,now)
         if self.edge_scan:
             edge=self.uncover_edge(img,g,now,raw,target,feedback)
-            if edge:return edge
+            if edge:return (edge,raw,target,previous_target,feedback)
         correction=self.clear_pillar(g,now,raw,target,previous_target,feedback)
-        if correction:return correction
+        if correction:return (correction,raw,target,previous_target,feedback)
         # The avatar can cover the gold band on the left. A fresh shop
         # crest just above the opening still fixes the direction of travel.
         if (self.background and target and target[0]=='supply' and self.focus_kind in ('','supply')
                 and not self.inside_shop and not self.vendor and not self.recover_at and self.leaf_steps<3
                 and 85<=target[2]<=118 and 360<=target[1]<445):
-            return self.propose('leaf_diagonal','向左斜穿补给商店门槛',(target[1],460),'walk')
+            return (self.propose('leaf_diagonal','向左斜穿补给商店门槛',(target[1],460),'walk'),raw,target,previous_target,feedback)
         # At point blank range a partially clipped crest can still match.
         # Prefer a verified, aligned threshold directly under that same crest.
         if target and target[2]<105 and (not self.focus_kind or self.focus_kind==target[0]):
@@ -2358,17 +3208,18 @@ class Route:
                     not self.recover_at and self.leaf_steps<3):
                 sill=right_open_sill(img,target[1])
                 if sill is not None:
-                    return self.propose('leaf_walk','向右斜穿金色门槛',(sill,80),'walk')
-            centre=threshold_center(img)
+                    return (self.propose('leaf_walk','向右斜穿金色门槛',(sill,80),'walk'),raw,target,previous_target,feedback)
+            centre=self.near_opening_center(img)
             if centre is not None and abs(centre-target[1])<95 and abs(centre-525)<=82 and (
                     not self.background or 472<=target[1]<=575):
-                return self.propose('cross','穿过金色门框',(640,80),'walk')
+                return (self.propose('cross','穿过金色门框',(640,80),'walk'),raw,target,previous_target,feedback)
         if geometry and not target and (self.approaching or not self.searches or self.threshold_turns):
-            centre=threshold_center(img)
+            centre=self.near_opening_center(img)
             if centre is not None:
                 # Never interact near a door. Rotate towards its opening, then
                 # walk once and check for a room transition before moving again.
-                return self.align_threshold(centre)
+                if not (self.crossing_ready(now) and (raw or self.alternatives)):
+                    return (self.align_threshold(centre,confirmed=self.crossing_ready(now)),raw,target,previous_target,feedback)
             # A 4K capture can outlast the short crest-loss window. Verify
             # the white portal on two new frames before one last forward step.
             if (not raw and self.focus_kind=='normal' and self.near_door and self.approaching
@@ -2376,7 +3227,7 @@ class Route:
                     and self.walk_at is not None and 0<=now-self.walk_at<=3):
                 jamb=white_sill(img,g,self.approach_x)
                 if jamb is not None:
-                    return self.propose('cross','穿过白雾门槛',(jamb,550),'walk')
+                    return (self.propose('cross','穿过白雾门槛',(jamb,550),'walk'),raw,target,previous_target,feedback)
             # Mist can refine a recent approach sideways. It never chooses
             # a door, authorizes a forward step or overrides a static sill.
             gate=self.gate_hint
@@ -2385,7 +3236,10 @@ class Route:
                     self.approaching and self.approach_x is not None and not self.cross_steps and
                     self.walk_at is not None and 0<=now-self.walk_at<=3 and
                     abs(gate.x-self.approach_x)<=48 and 160<gate.x<890 and abs(gate.x-525)>95):
-                return self.align_threshold(gate.x)
+                return (self.align_threshold(gate.x),raw,target,previous_target,feedback)
+        return (None,raw,target,previous_target,feedback)
+
+    def _door_missing_target(self,img,g,now,reader,target,raw,previous_target,feedback):
         if not target or self.focus_kind and target[0]!=self.focus_kind:
             self.corrections=[]
             if (self.target_memory and self.target_memory.room==self._room()):
@@ -2405,6 +3259,13 @@ class Route:
                                         (440 if side=='left' else 840,200),side)
                 return self.propose('grapple_turn','钩索落地，寻找'+DOORS[self.focus_kind]+'门',
                                     (440 if side=='left' else 840,200),'turn_'+side)
+            # The verified close approach is stronger evidence than a missing
+            # OCR caption.  Continue straight immediately; do not spend 1.4 s
+            # rechecking, then back away from the threshold to look again.
+            if (not target and raw is None and self.crossing_ready(now)
+                    and not self.alternatives):
+                return self.propose('cross','继续穿过房门',(640,80),'walk',
+                                    confirmed=True)
             if not target and now<self.cross_until:
                 return self.unmarked_step(g,'cross','穿过已对准的房门',(640,80),'walk')
             if self.focus_kind:
@@ -2455,7 +3316,8 @@ class Route:
                     if self.sweep.repeated_views:
                         self.searching=False
                         self.last=None
-                        return Seen(PREFIX+'镜头重复扫过相同景物，停止转向并复核门标')
+                        return self.stalled('镜头重复扫过相同景物',
+                                            '镜头重复扫过相同景物，停止转向并复核门标')
                 continued=False
                 if self.searching:
                     # Compare the scenery on both sides, away from the avatar
@@ -2530,10 +3392,13 @@ class Route:
                             and self.searches>=3 and self.sweep_result and self.sweep_result.unturned
                             and self.sweep_result.still_steps>=3 and view.std()>9):
                         return self.stalled('连续转向后上方景物未移动','等待清晰的房门标记')
-                return self.propose('search','尝试转动视角寻找门标',(930,200),'turn_right',
+                return self.propose('search','尝试转动视角寻找门标',(1005,200),'turn_right',
                                     continued_scan=continued)
             if self.searches>=60:return self.stalled('多次转向后仍未找到房门','等待清晰的房门标记')
             return self.wait('等待清晰的房门标记')
+        return None
+
+    def _door_approach(self,img,g,now,reader,floor,target,previous_target,feedback):
         self.lost_at=None
         kind,x,y=target
         if self.lost_mark:
@@ -2586,15 +3451,42 @@ class Route:
             old,action=self.after
             self.after=None
             turning=action.startswith('turn')
+            marker_turn=False
+            shift=(x-aim)-(old[0]-640)
+            walk_marker=(not self.background and action=='walk' and not feedback.invalidated
+                         and old[1]-y>=5 and abs(x-old[0])<=120)
+            if walk_marker:
+                # The crest is larger/closer on this fresh frame even when
+                # the small optical-flow window misses a slow step. It is
+                # still the same verified door, so keep the next W pulse
+                # moving instead of waiting for a duplicate frame.
+                self.walk_measured=True
+                self.walk_still=False
             if turning:
                 unchanged=abs(x-aim-(old[0]-640))<6 and abs(y-old[1])<6
                 self.stale_turns=self.stale_turns+1 if unchanged or feedback.stale_turn else 0
+                marker_turn=(not self.background and not feedback.invalidated and abs(shift)<=120
+                             and ((action=='turn_left' and shift>=5)
+                                  or (action=='turn_right' and shift<=-5)))
+                if marker_turn:
+                    # Optical flow can still read "quiet" during the first
+                    # frame of a small foreground yaw even though the fresh
+                    # door crest has already moved towards the aim. That is
+                    # enough to continue on the next fresh angle; otherwise
+                    # every small turn waited for a duplicate frame.
+                    self.turn_measured=True
+                    self.stale_turns=0
             if turning or action in ('left','right'):
-                better=(not feedback.still and error<abs(old[0]-640)-max(5,abs(old[0]-640)*.08))
+                better=((not feedback.still or marker_turn) and abs(shift)<=120
+                        and error<abs(old[0]-640)-max(5,abs(old[0]-640)*.08))
+                # Camera correction is progress too. The recovery watchdog
+                # may extend its deadline while the same verified door is
+                # actually moving towards the desired bearing.
+                self.heading_progress=bool(better)
             else:
                 # A walking target rises as we approach. Four pixels of idle
                 # bob, or a marker drifting down and away, cannot clear a stall.
-                better=not self.walk_still and (feedback.progress or (
+                better=not self.walk_still and (feedback.progress or walk_marker or (
                     not feedback.still and old[1]-y>=8 and abs(x-old[0])<90))
             self.stalls=0 if better else self.stalls+1
             if better:self.resights=0
@@ -2609,7 +3501,8 @@ class Route:
         # table blocks the straight path even with a centred sword marker.
         # Match its interaction text, never activate it. Recheck both the
         # table and the same exit before each bounded step to its right.
-        if (self.background and self.approaching and self.walks>=2 and (self.stalls>=2 or self.table_blocks)
+        if (self.background and self.approaching and self.walks>=2
+                and (self.stalls>=2 or self.table_blocks)
                 and (self.sidesteps<3 or self.table_blocks) and kind in ('normal','hard','final')
                 and 135<=y and 0<=x-aim<=(95 if y>=185 else 85) and healing_prompt(img,reader)):
             if self.table_blocks>=2 or self.sidesteps>=3:
@@ -2639,11 +3532,54 @@ class Route:
         # shifts towards the shoulder. Defer small corrections until closer.
         if self.background and y>=135:
             tolerance=max(tolerance,95 if y>=185 else 85)
+            # At the healing table a right step can move the crest just
+            # outside the lane. Reversing 2 px of error walks back into
+            # the counter. Only widen for the same measured sidestep.
+            if self.inside_shop and self.table_step_evidence(kind,x,y,floor,now):
+                tolerance=max(tolerance,104)
+        # In the foreground the door marker shifts sideways between close
+        # walking steps. A 36px tolerance turned ordinary OCR jitter into a
+        # chain of tiny turns; within the final approach the opening accepts
+        # a wider lane while the same verified door stays in front.
+        if not self.background and y<210 and self.walks:
+            tolerance=max(tolerance,60)
         no_yaw=self.stale_turns>=2 or self.prefer_strafe(now)
+        # A left-hand battle door can slide out of the sprint lane as it
+        # enlarges. Nudge toward the visible crest before the last long W,
+        # still requiring two sightings and the normal strafe limit.
+        if (self.background and kind in ('normal','hard')
+                and (self.walks or (self.align_steps and self.focus_kind==kind and self.corrections))
+                and self.confirmed_room and self.confirmed_room==self._room()
+                and 100<=y<(165 if self.sidesteps else 195)):
+            # A 40 ms step can jump the crest from 463 to 719. Two
+            # opposite corrections brought it back to 478 in room six,
+            # where walking forward hit the right jamb. Regain distance
+            # before another alignment instead of walking into the wall.
+            if (y<135 and 455<=x<530 and self.focus_kind==kind
+                    and self.align_steps>=2 and len(self.corrections)>=2
+                    and self.corrections[-2][1]=='left' and self.corrections[-1][1]=='right'
+                    and 0<now-self.corrections[-2][0]<=5 and 0<now-self.corrections[-1][0]<=2.5):
+                if self.realignments>=2:
+                    return self.stalled('重新对准后反复偏离门标','反复偏离门标，请手动对准房门')
+                return self.propose('realign','后退重新对准'+label,(x,y),'back')
+            if 400<=x<530 and self.align_steps<14:
+                return self.propose(kind,'侧移对准'+label,(640+x-max(aim,568),y),'left')
+            # A minimum left pulse moves a nearby crest by up to 200 px.
+            # Do not immediately undo it while this same door is still
+            # passable. Require the normal pair and fresh-frame validation.
+            if (self.corrections and self.corrections[-1][1]=='left'
+                    and self.focus_kind==kind and self.align_steps
+                    and 0<now-self.corrections[-1][0]<=2.5 and 530<=x<=(680 if y<135 else 665)):
+                return self.propose(kind,'走向'+label,(x,y),'walk')
         if self.background and no_yaw:
             # A minimum strafe can move the marker by over 100px. Advance
             # when it is already within the opening instead of oscillating.
             tolerance=max(tolerance,72 if y<135 else 58)
+        # On the short route the sole event doorway is narrower than a
+        # sword lane. After two measured walks, re-centre before the long
+        # approach; never reverse a recent correction or enter on memory.
+        if kind=='event' and floor==6 and self.event_shift(x,y,now):
+            return self.propose(kind,'侧移对准'+label,(640+x-aim,y),'right')
         # At point blank a minimum strafe can overshoot the opening.
         if self.background and y<100:
             # The avatar hides the sill at a wide, head-on shop entrance.
@@ -2673,15 +3609,26 @@ class Route:
             trace_ui('hotel','door_detour_'+plan.side,'spatial_path',score=plan.score)
         return seen
 
-    def align_threshold(self,centre,aim=525,tolerance=82):
+    def align_threshold(self,centre,aim=525,tolerance=82,confirmed=False,*,close_leaf=False):
         self.lost_at=None
         if self.background and aim==525:tolerance=95
         if abs(centre-aim)<=tolerance:
-            return self.propose('cross','穿过金色门框',(640,80),'walk')
+            return self.propose('cross','穿过金色门框',(640,80),'walk',
+                                confirmed=confirmed)
         if self.threshold_turns>=9:return self.stalled('多次侧移仍未对准门框','门框未对准，请手动过门')
-        if self.background and 160<centre<890:
-            return self.propose('threshold','侧移对准金色门框',(640+centre-aim,80),
-                                'left' if centre<aim else 'right')
+        if self.background and (160<centre<890 or close_leaf):
+            side='left' if centre<aim else 'right'
+            error=centre-aim
+            # Furniture at the door can block movement parallel to the
+            # wall. Count delivered strafes, not sightings or refused sends.
+            if (self.confirmed_room and self.confirmed_room==self._room()
+                    and self.threshold_backoffs<2 and len(self.threshold_pushes)==2
+                    and abs(error)>=120
+                    and all(direction==side and abs(offset-error)<=38
+                            and 0<self.now-stamp<=4.5
+                            for direction,offset,stamp in self.threshold_pushes)):
+                return self.propose('threshold_back','后退避开门侧障碍',(640+error,80),'back')
+            return self.propose('threshold','侧移对准金色门框',(640+error,80),side)
         return self.propose('threshold','对准金色门框',(640+centre-aim,80),
                             'turn_left' if centre<aim else 'turn_right')
 
@@ -2707,6 +3654,18 @@ class Route:
         self.recast_view,self.recast_point=view,point
         return self.propose('recast','确认当前催化剂重塑',point)
 
+    def refresh_still_valid(self,previous,current,reader,seen):
+        """A previously free button can become paid during cursor alignment."""
+        from hotel_shop import find_free_refresh
+        if (not self.free_refresh_enabled or self.pending!='card_refresh'
+                or self.refreshed_offers is not None or self.card_stage not in CENTRES
+                or previous is None or current is None or not self.build.offers
+                or seen.action!='click' or not seen.point
+                or not same_card_view(previous,current,self.card_stage,False)):
+            return False
+        point=find_free_refresh(reader,current)
+        return bool(point and all(abs(v*2-u)<=12 for v,u in zip(point,seen.point)))
+
     def observe(self,img,g,stage,now,reader=None):
         self.now=now
         self.recovery_reason=''
@@ -2720,12 +3679,20 @@ class Route:
         if stage in ('approach','start','doors','lobby','shop_exit'):
             self.build.observe_party(img,now)
         self.door_progress=False
+        self.heading_progress=False
         self.observed_floor=None
         self.observed_marker=False
         self.vendor=stage=='shop_exit'
         if self.vendor:stage='doors'
+        if self.vendor or stage not in ('doors',''):
+            self.vendor_search.cancel_for_stage()
         self.pending=None
         self.in_menu=stage in ('cards','recast','gift','souvenir')
+        # A changed offer row is the expected result of a refresh. It is not
+        # another free allowance. Nor is a blank frame during the animation.
+        if stage in ('doors','start','approach','result','card_notice') or (
+                stage in CENTRES and self.card_stage in CENTRES and stage!=self.card_stage):
+            self.refreshed_offers=None
         # Invalidate the retry even if the changed frame occurs while the
         # first confirmation is still settling. Never replay the old press.
         point=recast_confirm_point(g,reader,img) if stage=='recast' else None
@@ -2757,15 +3724,23 @@ class Route:
         if self.in_menu or stage in ('approach','start','buy','shop','result'):
             self.reset_door()
         if stage!='doors':
+            # A transient blank/lobby HUD while the character stands in a
+            # verified doorway must not erase the just-measured close walk.
+            # Keep that crossing authority for the normal short OCR window;
+            # a real transition or a longer loss still clears it.
+            keep_near=(stage in ('','lobby') and self.cross_near
+                       and self.walk_at is not None
+                       and 0<=now-self.walk_at<=CROSS_CONTINUE_WINDOW)
             self.clear_stall()
             self.space.reset()
             self.room_probe=self.preview=None
             self.grapple_side=''
             self.searching=False
             self.uncover_anchor=None
-            self.cross_until=self.recover_at=0.
-            self.walk_at=self.approach_x=None
-            self.back_steps=0
+            if not keep_near:
+                self.cross_until=self.recover_at=0.
+                self.walk_at=self.approach_x=None
+                self.back_steps=0
         if not stage:
             self.in_menu=False
         if now<self.until:return self.wait('等待界面更新')
@@ -2796,7 +3771,7 @@ class Route:
                 from actions import VIRTUAL,card_key
                 default=VIRTUAL['hotel_card']==ord('2')
                 if default:
-                    choice=card_choice(stage,reader,img,self.build)
+                    choice=card_choice(stage,reader,img,self.build,policy=self.card_policy)
                     if choice:
                         x,title=choice
                         point=(x,CARD_POINT[1])
@@ -2808,6 +3783,17 @@ class Route:
                 if self.build.offers!=previous:
                     self.last=None
                     self.card_action=''
+                if (default and self.free_refresh_enabled and self.build.offers and self.choice
+                        and self.refreshed_offers is None and not self.card_action):
+                    _,best_score=self.build.evaluate(self.build.offers,policy=self.card_policy)
+                    if best_score<36:
+                        from hotel_shop import find_free_refresh
+                        refresh_pt=find_free_refresh(reader,img)
+                        if refresh_pt:
+                            if self.last and self.last[0]=='card_refresh' and any(
+                                    abs(u-v)>6 for u,v in zip(refresh_pt,self.last[2])):
+                                self.last=None
+                            return self.propose('card_refresh','点击免费刷新',refresh_pt)
                 if self.card_action=='confirm' and default:
                     label='快捷键未选中，复核后'+label
                 else:
@@ -2826,7 +3812,7 @@ class Route:
             explicit=name in ('cross','leaf_walk','leaf_diagonal')
             marker=self.markers.get(self.door_id,(None,()))[0]
             if explicit or marker and name in DOORS and name==marker[0]:
-                self.passage=Passage(self.confirmed_room,now,marker,self.scene,explicit or marker[2]<168)
+                self.passage=Passage(self.confirmed_room,now,marker,self.scene,explicit or marker[2]<210)
         elif move in ('back','left','right','turn_left','turn_right') or name=='grapple':
             self.passage=None
 
@@ -2834,10 +3820,20 @@ class Route:
         name=self.pending
         duration,self.move_ms=self.move_ms,0.
         if not name:return False
+        self.walk_continue=None
+        self.walk_measured=False
+        self.turn_continue=None
+        self.turn_measured=False
         # A one-frame crest or an input rejected by the fresh-frame check
         # cannot erase a completed search. Reset only on a delivered step.
         if name!='search':self._reset_sweep()
         self.retreat_probe=self.returned_crest=None
+        self.silver_until=now+3.5 if name=='silver_align' and move=='left' else 0.
+        self.table_step=None
+        if (self.background and name.startswith('sidestep_table_') and move=='right'
+                and self.door_id and self.confirmed_room and self.confirmed_room==self._room()
+                and self.last and self.last[:2]==(name,move)):
+            self.table_step=(self.confirmed_room,self.door_id,name,self.last[2],now)
         self.motion.record(move,now,point=self.dispatched_point,name=name,duration_ms=duration)
         self.sent_step=name,self.door_id
         self.walked_door=self.sent_step if move=='walk' and name in DOORS else None
@@ -2847,7 +3843,8 @@ class Route:
             self.reframe_at=now
             self.space.reset()
         else:
-            related=not name.startswith('sidestep_table_') and name not in ('uncover','uncover_edge','grapple_shift')
+            related=(not name.startswith('sidestep_table_') and not name.startswith('vendor_')
+                     and name not in ('uncover','uncover_edge','grapple_shift'))
             self.space.record(move,now,self.door_id if related else 0)
         if self.door_id in self.markers:
             self.markers[self.door_id]=(self.markers[self.door_id][0],self.motion.failures())
@@ -2860,17 +3857,46 @@ class Route:
                     sides=(sides+(move,))[-4:]
                 self.target_memory.sides=sides
         self.track_passage(move,now)
+        if name=='threshold' and move in ('left','right') and self.last:
+            push=move,self.last[2][0]-640,now
+            self.threshold_pushes=(self.threshold_pushes+[push])[-2:]
+        else:
+            self.threshold_pushes=[]
         self.dispatched_point=None
-        self.probe_view=None
+        self.probe_view=self.silver_centre=None
         self.edge_scan=((*self.edge_seed,now,None) if self.edge_seed and
                         name in ('reframe','uncover_edge') and move=='left' else None)
         self.edge_seed=None
         self.back_unchanged=False
         if name!='pillar_clear':self.pillar=None
+        if name.startswith('vendor_'):
+            if name.startswith('vendor_side_'):
+                point=self.last[2] if self.last else None
+                self.vendor_search.recorded_side(move,now,point=point)
+            else:
+                self.vendor_search.recorded_retreat(move,now)
+            self.last=self.pending=None
+            self.waiting=''
+            self.after=None
+            self.cross_until=0.
+            self.cross_near=False
+            self.cross_steps=0
+            self.walk_at=None
+            self.walk_still=False
+            self.side_attempt=False
+            self.recover_at=0.
+            self.until=now+.46
+            return True
         if name=='dismiss_card':
             self.notices+=1
             self.last=self.pending=None
             self.until=now+1.5
+            return True
+        if name=='card_refresh':
+            self.refreshed_offers=tuple((o.cid,o.level) for o in self.build.offers or ())
+            self.last=self.pending=None
+            self.card_action=''
+            self.until=now+.9
             return True
         if name=='card_pick':
             self.card=''
@@ -2891,7 +3917,16 @@ class Route:
             self.walk_at=now if move=='walk' else None
             self.walk_still=False
             if move=='walk' and name in DOORS:
-                self.approach_x=self.last[2][0] if self.last[2][1]<168 else None
+                self.approach_x=self.last[2][0] if self.last[2][1]<210 else None
+                self.walk_continue=(name,self.door_id,self.last[2],now)
+                # The crest can leave the top of the frame before the next
+                # screenshot lands.  Treat a verified walk in the last third
+                # of the approach as a committed doorway crossing too.
+                if self.focus_kind and self.focus_kind!=name:self.cross_steps=0
+                self.cross_near=self.last[2][1]<210
+                if not self.cross_near:self.cross_steps=0
+            elif move in ('turn_left','turn_right') and (name in DOORS or name=='threshold'):
+                self.turn_continue=(name,self.door_id,self.last[2],move,now)
             if name in DOORS and move in ('left','right','turn_left','turn_right'):
                 side=move.removeprefix('turn_')
                 if self.corrections and self.corrections[-1][1]==side:
@@ -2953,11 +3988,15 @@ class Route:
                 if self.pillar:self.pillar=(*self.pillar[:2],now)
                 self.align_steps+=1
                 self.after=self.lost_at=self.door_hint=None
-            elif name in ('leaf_clear','leaf_walk','leaf_diagonal'):
+            elif name in ('leaf_clear','leaf_walk','leaf_diagonal','silver_align'):
                 self.leaf_steps+=1
                 self.after=None
                 self.cross_until=0.
-                if name=='leaf_clear':
+                if name=='silver_align':
+                    self.silver_blocked=False
+                    self.recover_at=0.
+                    self.probe_view=None
+                elif name=='leaf_clear':
                     self.recover_at=0.
                     self.cross_until=now+1.85
                 else:
@@ -2968,13 +4007,22 @@ class Route:
                 self.sidesteps+=1
                 self.after=None
                 self.cross_until=0.
+            elif name=='threshold_back':
+                self.threshold_backoffs+=1
+                self.after=self.door_hint=None
+                self.cross_until=0.
+                self.cross_near=False
+                self.cross_steps=0
             elif name=='threshold':
                 self.threshold_turns+=1
                 self.cross_until=0.
             elif name=='cross':
                 self.cross_steps+=1
+                self.walk_at=now
+                self.walk_still=False
                 self.cross_until=0.
                 self.recover_at=now+1.25
+                self.cross_near=True
             elif name=='recover_target':
                 memory=self.target_memory
                 if memory:
@@ -2990,6 +4038,8 @@ class Route:
             elif name in ('retreat','bypass'):
                 self.back_steps+=1
                 self.reposition_steps+=1
+                self.cross_near=False
+                self.cross_steps=0
             else:
                 point=self.last[2]
                 self.after=point,move
@@ -2999,7 +4049,7 @@ class Route:
                     self.walks+=1
                     self.approaching=True
                     self.near_door=point[1]<135
-                    if point[1]<168:self.cross_until=now+1.35
+                    if point[1]<210:self.cross_until=now+3.2
         self.last=self.pending=None
         self.waiting=''
         if name=='card_pick':

@@ -157,7 +157,9 @@ class DailyMenu(unittest.TestCase):
         self.win.GetForegroundWindow.return_value=self.route.h
         self.win.WindowFromPoint.side_effect=OSError('secret')
         self.fg.side_effect=actions.perform
-        def switch(move,release):
+        original=(actions.SCANS['menu'],actions.VIRTUAL['menu'])
+        def switch(move,release,*,binding):
+            self.assertEqual(binding,original)
             self.win.GetForegroundWindow.return_value=876540
         with (patch('actions.w',self.win),patch('actions.down',return_value=False),
               patch('actions.is_game',return_value=True),patch('actions.send',side_effect=switch) as physical,

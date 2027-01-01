@@ -34,6 +34,9 @@ TARGETS=DATA['targets']
 ROLES=DATA['roles']
 BY_ITEM={item:title for title,ids in TARGETS.items() for item in ids}
 CENTRES={'gift':(342,640,938),'cards':(332,640,948)}
+CARD_POLICIES=('balanced','damage','safe')
+_OFFENSIVE_TAGS=('暴击','伤害','攻击','普攻','技能','绝技','高频','破韧','谐振','奇袭技')
+_DEFENSIVE_TAGS=('护盾','治疗','生存','生命','减伤','恢复')
 
 
 def valid_party(team):
@@ -181,8 +184,9 @@ class HotelBuild:
         if self.picked and stage!=self.picked.stage:self.picked=None
         if self.offers and stage!=self.offers[0].stage:self.offers=None
 
-    def choose(self,offers):
-        if not offers:return None
+    def evaluate(self,offers,*,policy='balanced'):
+        if not offers:return None,0
+        if policy not in CARD_POLICIES:policy='balanced'
         traits={}
         for (stage,cid),level in self.buffs.items():
             for tag in DATA['hotel_effects'][stage][cid]:
@@ -212,13 +216,23 @@ class HotelBuild:
             linked=max((traits.get(t,0) for t in tags if t in ('高频','低频','破韧','持续')),default=0)
             if linked:value+=(45+15*linked if card.stage=='gift' else 8*linked)
             if any(t in traits for t in tags if t in ('普攻','技能','绝技','暴击','护盾','治疗')):value+=10
+            if policy=='damage':
+                if any(t in _OFFENSIVE_TAGS for t in tags):value+=12
+                if any(t in _DEFENSIVE_TAGS for t in tags) and not any(t in _OFFENSIVE_TAGS for t in tags):value-=6
+            elif policy=='safe':
+                if any(t in _DEFENSIVE_TAGS for t in tags):value+=16
+                if card.previous:value+=6
             return value
         scores=list(map(score,offers))
-        best=max(range(3),key=lambda i:(scores[i],i==1))
-        return best if scores[best]>0 else None
+        best=max(range(len(offers)),key=lambda i:(scores[i],i==1))
+        return (best,scores[best]) if scores[best]>0 else (None,scores[best])
+
+    def choose(self,offers,*,policy='balanced'):
+        best,_=self.evaluate(offers,policy=policy)
+        return best
 
 
-def card_choice(stage,reader,img,build=None):
+def card_choice(stage,reader,img,build=None,*,policy='balanced'):
     """Return a position only after all three identities have been resolved."""
     build=build or HotelBuild()
     from hdr_compat import read_hotel_offers_hdr
@@ -227,7 +241,7 @@ def card_choice(stage,reader,img,build=None):
         for card in offers:
             if card.previous:build.remember(card,card.previous)
     build.offers=offers
-    best=build.choose(offers)
+    best=build.choose(offers,policy=policy)
     if best is None:return None
     return CENTRES[stage][best],offers[best].title
 

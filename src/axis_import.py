@@ -19,6 +19,10 @@ TYPES = {'BasicAttack': '普攻', 'ChargeAttack': '蓄力攻击', 'SelfSkill': '
          'Ultimate': '绝技', 'ChainSkill': '奇袭技', 'AssistantAttack': '助战', 'Execution': '处决'}
 
 
+class LongSkillRequired(ValueError):
+    """A valid long press needs an explicit duration estimate before conversion."""
+
+
 @dataclass(frozen=True)
 class Preview:
     axis: dict
@@ -192,7 +196,7 @@ def _lab(data, *, include_execution=False, include_long_skill=False):
         elif kind == 'SelfSkill':
             if '_long_' in action or '_hold_' in action:
                 if include_long_skill is not True:
-                    raise ValueError(t('第 {i} 步的动作暂不支持，未导入', i=i))
+                    raise LongSkillRequired(t('第 {i} 步需要长按技能。请勾选估算长按 E 后重新预览。', i=i+1))
                 gap = events[i + 1][0] - tick if i + 1 < len(events) else 8
                 seconds = min(1.8, max(.4, (gap or 8) / 10))
                 parts.append(f'holdE({seconds:g})')

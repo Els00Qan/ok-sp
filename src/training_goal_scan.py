@@ -18,6 +18,18 @@ _ROLE_IDS={r['name']:rid for rid,r in ROLES.items()}
 _EN_TARGET_NAMES={'1502':'gratia'}
 SCROLL_POINT=(640,360)
 MAX_PAGES=32
+MAX_GAP_DIGITS=7
+MAX_GAP=10**MAX_GAP_DIGITS-1
+_DEFAULT_GAP_DIGITS=5
+_LONG_GAP_TARGET='资金筹集'
+_GAP_RE=re.compile(r'[1-9][0-9]{0,%d}'%(MAX_GAP_DIGITS-1))
+_GROUPED_GAP_RE=re.compile(r'[1-9][0-9]{0,2}(?:,[0-9]{3})+')
+
+
+def _gap_digits(name):
+    # Only Funds Gathering may show a six/seven-digit deficit. Other rows
+    # keep the five-digit ceiling used by the rest of the training list.
+    return MAX_GAP_DIGITS if name==_LONG_GAP_TARGET else _DEFAULT_GAP_DIGITS
 
 
 @dataclass(frozen=True)
@@ -119,39 +131,106 @@ def _tier(img,x,y):
     return -1
 
 
-def _corner_digits(reader,img,x,y):
+def _number_text(text,max_digits=MAX_GAP_DIGITS):
+    if not isinstance(text,str):return ''
+    value=clean(text)
+    if ',' in value or '，' in value:
+        grouped=value.replace('，',',')
+        if not _GROUPED_GAP_RE.fullmatch(grouped):return ''
+        value=grouped.replace(',','')
+    if len(value)>max_digits:return ''
+    return value if _GAP_RE.fullmatch(value) else ''
+
+
+def _number_left(img,x,y):
+    # 资金筹集 and other single-material rows leave the slots on the left
+    # empty, so a long deficit can extend there. With an occupied neighbour,
+    # keep the narrow crop; widening it would include that card's number and
+    # could join two unrelated material gaps.
+    if (isinstance(img,np.ndarray) and img.ndim==3 and x>=63
+            and 0<=y and y+29<=img.shape[0] and x+28<=img.shape[1]):
+        # The neighbour's number ends near x-38; x-34 leaves a clear gap
+        # while still giving a seven-digit number enough horizontal room.
+        if _tier(img,x-63,y) is not None:return x-34
+    return x-48
+
+
+def _corner_digits(reader,img,x,y,max_digits=MAX_GAP_DIGITS):
     # The detector sometimes skips a small white "17" against purple. Locate
     # the entire number before using recognition-only OCR. Cutting the left
     # edge of a stack (17 -> 7) would let a different deficit pass twice.
     if not isinstance(img,np.ndarray) or not hasattr(reader,'read_digits'):return
-    corner=img[y+9:y+22,x-24:x+26]
-    if corner.shape!=(13,50,3):return
+    if img.ndim!=3 or y<0 or y+23>img.shape[0] or x+26>img.shape[1]:return
+    crop_left=_number_left(img,x,y) if max_digits>5 else x-24
+    corner=img[y+9:y+22,crop_left:x+26]
+    if corner.shape!=(13,x+26-crop_left,3):return
     _,_,stats,_=cv2.connectedComponentsWithStats(np.uint8(corner.min(axis=2)>130))
     glyphs=sorted((int(u),int(w)) for u,_,w,h,area in stats[1:]
                   if area>=3 and 2<=w<=10 and h>=9)
-    if (not 1<=len(glyphs)<=5 or len(glyphs)!=sum(stats[1:,4]>=3)
-            or not 45<=sum(glyphs[-1])<=49 or glyphs[0][0]<2):return
-    if any(not 1<=u-l-w<=5 for (l,w),(u,_) in zip(glyphs,glyphs[1:])):return
-    left=x-24+glyphs[0][0]
+    if (not 1<=len(glyphs)<=max_digits or len(glyphs)!=sum(stats[1:,4]>=3)
+            or not x+21<=crop_left+glyphs[-1][0]+glyphs[-1][1]<=x+25
+            or glyphs[0][0]<3
+            or any(not 1<=u-l-w<=5 for (l,w),(u,_) in zip(glyphs,glyphs[1:]))):return
+    left=crop_left+glyphs[0][0]
     text=reader.read_digits(img[y+7:y+23,left-2:x+26])
-    if (not isinstance(text,str) or not re.fullmatch('[1-9][0-9]{0,4}',text)
+    if (not isinstance(text,str) or len(text)>max_digits or not _GAP_RE.fullmatch(text)
             or len(text)!=len(glyphs)):return
     if reader.read_digits(img[y+8:y+23,left-1:x+25])==text:return int(text)
 
 
-def _gap(reader,img,x,y):
+def _gap_reading(words,x,y,crop_left,max_digits=MAX_GAP_DIGITS):
+    if any(not isinstance(s,str) or abs(t-y-16)>4 for s,u,t in words):return
+    ordered=sorted(words,key=lambda w:w[1])
+    if len(ordered)==1:
+        s,u,t=ordered[0]
+        value=_number_text(s,max_digits)
+        if not value:return
+        digits=len(value)
+        if digits<=5:
+            half=digits*4.5
+            if (abs(u-(x+25-half))>5
+                    or u-half<crop_left-8 or u+half>x+32):return
+        else:
+            # Long deficits stay right-aligned but the icon font narrows
+            # them to roughly 6 px per digit instead of 9 px. Allow that
+            # compressed span without changing the crop or short-number rules.
+            tight=digits*3.0
+            loose=digits*4.5
+            if (not (x+25-loose-7<=u<=x+25-tight+7)
+                    or u-loose<crop_left-8 or u+tight>x+32):return
+        return int(value)
+    # A 6-7 digit amount can be split into several boxes by the detector.
+    # Only accept a fully numeric, single-baseline split whose combined span
+    # is a long deficit; a pair of ordinary amounts must stay ambiguous.
+    parts=[clean(s) for s,u,t in ordered]
+    if any(not re.fullmatch(r'[0-9]+',part) for part in parts):return
+    value=_number_text(''.join(parts),max_digits)
+    if not value or not 6<=len(value)<=max_digits:return
+    if max(t for _,_,t in ordered)-min(t for _,_,t in ordered)>2:return
+    # Numeric boxes must touch at a plausible digit pitch. Disallow
+    # overlaps and unrelated counters on the same baseline.
+    for (left_word,right_word),(a,b) in zip(zip(ordered,ordered[1:]),zip(parts,parts[1:])):
+        pitch=(right_word[1]-left_word[1])*2/(len(a)+len(b))
+        if not 5.5<=pitch<=10.:return
+    left=ordered[0][1]-len(parts[0])*4.5
+    right=ordered[-1][1]+len(parts[-1])*4.5
+    if (abs((left+right)/2-(x+25-len(value)*4.5))>7
+            or abs(right-(x+25))>7
+            or left<crop_left-8 or right>x+32):return
+    return int(value)
+
+
+def _gap(reader,img,x,y,max_digits=MAX_GAP_DIGITS):
+    crop_left=_number_left(img,x,y) if max_digits>5 else x-24
     values=[]
     for scale in (3,5,6):
-        words=reader.words(img,x-24,y+2,x+28,y+27,.82,scale)
+        words=reader.words(img,crop_left,y+2,x+28,y+27,.82,scale)
         if not words:continue
-        if len(words)!=1:return
-        s,u,t=words[0]
-        value=clean(s)
-        if (not re.fullmatch('[1-9][0-9]{0,4}',value) or abs(t-y-16)>4
-                or abs(u-(x+25-len(value)*4.5))>5):return
-        values.append(int(value))
+        value=_gap_reading(words,x,y,crop_left,max_digits)
+        if value is None:return
+        values.append(value)
         if len(values)==2:return values[0] if values[0]==values[1] else None
-    corner=_corner_digits(reader,img,x,y)
+    corner=_corner_digits(reader,img,x,y,max_digits)
     if not values or values[0]==corner:return corner
 
 
@@ -194,7 +273,7 @@ def _row(reader,img,role,y,*,english=False):
         if tier is None:continue
         if tier<0 or tier>=last or len(amounts)!=j:return
         last=tier
-        gap=_gap(reader,img,x,y)
+        gap=_gap(reader,img,x,y,max_digits=_gap_digits(title))
         if not gap:return
         if len(ids)==1:
             if j or group==WEEKLY and tier!=3:return
@@ -357,10 +436,11 @@ def game_batch(scan,budget,uid=''):
             quota=row.weekly
         elif row.weekly is not None:raise ValueError('培养目标 · 普通本带有周本次数')
         unit=dv.training_unit(group)
+        limit_gap=10**_gap_digits(name)-1
         by_name[name]=set()
         for item,gap in row.amounts:
             if (item not in TARGETS[name] or item in by_name[name]
-                    or type(gap) is not int or not 1<=gap<=99999):
+                    or type(gap) is not int or not 1<=gap<=limit_gap):
                 raise ValueError('培养目标 · 材料或缺口异常')
             by_name[name].add(item)
             if unit>budget or weekly and not quota:continue

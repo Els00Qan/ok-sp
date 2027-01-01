@@ -9,7 +9,11 @@ from queue_ledger import Accounts, BY_BALANCE
 from queue_cycles import Cycles, settings
 
 TASKS={'daily':'每日任务','coffee':'咖啡工坊','hotel':'希尔伯特旅馆','vine':'红藤秘弈'}
+# Manager task names and indices are a stable public interface. Bounty is
+# launched from the UI or through the existing saved-queue task.
+QUEUE_TASKS={**TASKS,'bounty':'悬赏缉录'}
 MODES=('不启用','每天','每周','仅一次')
+MISSING_DAILY_IDENTITY='原游戏身份缺失，无法沿用已记录的进度。请核对账单后跳过当前项或清空待执行项。'
 
 
 def _valid_daily_budget(value):
@@ -29,6 +33,9 @@ def due(mode, anchor, now, last, weekdays=()):
 
 def success(task,text):
     if task=='daily':return text.startswith(('日常结束 ·','已进入大世界 · 任务完成'))
+    if task=='bounty':
+        return (text=='悬赏缉录结束 · 已核对本轮进度'
+                or bool(re.fullmatch(r'悬赏缉录结束 · 共领奖 [0-9]+ 次',text)))
     if task=='hotel':return '已退房并返回大世界' in text
     if task=='coffee':
         return (text=='咖啡工坊 · 保留体力后不足预计消耗，未开局'
@@ -57,7 +64,7 @@ def validate_accounts(entries,*,frozen=False):
             plan=row['plan']
             if not isinstance(plan,dict):raise ValueError('账号方案无效')
             order=plan['order']
-            if (not isinstance(order,list) or not order or any(k not in TASKS for k in order)
+            if (not isinstance(order,list) or not order or any(k not in QUEUE_TASKS for k in order)
                     or len(set(order))!=len(order)):raise ValueError('账号任务顺序无效')
             settings(plan['cycles'])
 
@@ -167,7 +174,7 @@ class Journal:
             extra=raw.get('extra',[])
             if not order or type(order)!=list or type(pending)!=list or type(extra)!=list:raise ValueError
             for items in (order,pending,extra):
-                if any(key not in TASKS for key in items) or len(set(items))!=len(items):raise ValueError
+                if any(key not in QUEUE_TASKS for key in items) or len(set(items))!=len(items):raise ValueError
             if set(extra).intersection(order) or extra and not pending:raise ValueError
             if type(active)!=str:raise ValueError
             if active and (not pending or pending[0]!=active):raise ValueError
@@ -205,7 +212,7 @@ class Journal:
             self.skip_coffee=raw.get('skip_coffee',False)
             self.skip_vine_loss=raw.get('skip_vine_loss',False)
             if type(self.skip_vine_loss)!=bool:raise ValueError
-            if type(self.skip_coffee)!=bool or self.exit_from not in ('','manual',*TASKS):raise ValueError
+            if type(self.skip_coffee)!=bool or self.exit_from not in ('','manual',*QUEUE_TASKS):raise ValueError
             if self.exit_from and (active or not pending):raise ValueError
             self.accounts.load(raw.get('accounts',{}),active)
             # Within one cycle only the currently dispatched task can have
@@ -238,6 +245,9 @@ class Journal:
     def _save(self):
         if self.blocked:raise OSError('队列记录损坏或无法访问，请核对 queue.json')
         self.path.parent.mkdir(exist_ok=True,parents=True)
+        atomic_write_text(self.path,json.dumps(self._data(),ensure_ascii=False,indent=2))
+
+    def _data(self):
         data=dict(order=self.order,mode=self.mode,anchor=self.anchor.isoformat(),
                   last=self.last,paid=self.paid,pending=self.pending,active=self.active,extra=self.extra)
         data.update(accounts=self.accounts.snapshot(),cycles=self.cycles.snapshot(),exit_from=self.exit_from,skip_coffee=self.skip_coffee)
@@ -249,7 +259,48 @@ class Journal:
         if self.weekdays:data['weekdays']=self.weekdays
         if self.timed_rotation is not None:data['timed_rotation']=self.timed_rotation
         if self.rotation:data['rotation']=self.rotation
-        atomic_write_text(self.path,json.dumps(data,ensure_ascii=False,indent=2))
+        return data
+
+    @property
+    def empty_daily(self):
+        # There must be no progress or live reservation to lose. Keep even
+        # zero-cost checkpoints (gifts, claims, etc.) for the normal resume path.
+        if (self.blocked or self.pending!=['daily'] or self.active not in ('','daily')
+                or self.rotation or self.timed_rotation or self.extra or self.exit_from
+                or self.accounts.current or self.accounts.pending or self.has_spending
+                or self.cycles.used or self.cycles.count!=1 or self.cycles.index!=1
+                or self.cycles.until or self.managed_free not in ('','daily')):
+            return False
+        if not self.single_daily and self.order!=['daily']:return False
+        rows=self.accounts.rows
+        if not rows:return True  # before Accounts.open, no task has been run
+        return bool(self.active=='daily' and set(rows)=={'daily'}
+                    and self.single_daily and self.single_daily['identity']
+                    and not self.single_daily['budget']
+                    and not rows['daily']['steps'] and not rows['daily']['spent'])
+
+    def restart_empty_daily(self,*,single=False,budget=0,no_shop=False):
+        # Build and persist the replacement in one write. A crash, failed
+        # preflight or write must never leave an intermediate cleared journal.
+        with self.accounts.lock:
+            saved=Journal(self.path.parent)
+            if (not self.empty_daily or not saved.empty_daily
+                    or self._data()!=saved._data() or not single and self.order!=['daily']):
+                raise ValueError('旧每日队列已变化，保留原记录')
+            # The normal loader is tolerant of older and newer formats. This
+            # operation is destructive, so never discard an unrecognised field.
+            on_disk=json.loads(saved.path.read_text(encoding='utf8'))
+            if on_disk!=json.loads(json.dumps(saved._data())):
+                raise ValueError('旧每日队列包含未核实的记录，保留原记录')
+            saved.pending=[]
+            saved.active=''
+            saved.begin('daily' if single else None,managed_free=single and not budget,
+                        daily_budget=budget if single else None,no_shop=no_shop)
+            self.pending,self.active=saved.pending,saved.active
+            self.managed_free,self.single_daily=saved.managed_free,saved.single_daily
+            self.no_shop=saved.no_shop
+            self.cycles=saved.cycles
+            self.accounts.reset()
 
     def scheduled(self,now):
         if self.blocked or not due(self.mode,self.anchor,now,self.last,self.weekdays):return False
@@ -299,7 +350,7 @@ class Journal:
         """A stopped free dispatch whose journal proves its origin and limits."""
         key=self.managed_free
         if (key not in TASKS or self.blocked or self.accounts.pending or self.accounts.current
-                or self.accounts.vine_loss_pending or self.accounts.coffee_review
+                or self.accounts.vine_loss_pending or self.accounts.coffee_review or self.accounts.gift_review
                 or self.pending!=[key] or self.active not in ('',key)
                 or self.rotation or self.exit_from or self.extra or self.cycles.used or self.has_spending
                 or self.cycles.index!=1 or self.cycles.count!=1):
@@ -307,14 +358,45 @@ class Journal:
         # The process may have stopped between begin, dispatch and ledger open.
         rows=self.accounts.rows
         if rows and (not self.active or set(rows)!={key}):return ''
+        if self.single_daily:
+            # A free marker must not bypass the single-Daily identity, account
+            # rotation and ledger checks. A cold launch may still have no HWND.
+            if (key!='daily' or self.single_daily['budget']
+                    or self.daily_no_spend_problem(allow_unstarted=True)):return ''
+        elif key=='daily' and (self.timed_rotation or self.unidentified_daily_progress):
+            return ''
         return key
 
     def can_resume_managed(self,request):
         return bool(request and request.exit and request.budget==0 and request.task in TASKS
                     and request.task==self.resumable_managed_task)
 
-    def daily_no_spend_problem(self):
-        """Why an explicit single-daily CLI no-spend resume cannot be guaranteed."""
+    @property
+    def can_restart_failed_daily(self):
+        """Only reuse this single dispatch, never clear the ledger or re-authorize it."""
+        if (self.blocked or self.accounts.pending or self.accounts.current
+                or self.accounts.vine_loss_pending or self.accounts.coffee_review or self.accounts.gift_review
+                or self.rotation or self.timed_rotation or self.exit_from or self.extra
+                or self.pending!=['daily'] or self.active not in ('','daily')
+                or self.cycles.index!=1 or self.cycles.count!=1 or self.cycles.used):
+            return False
+        rows=self.accounts.rows
+        if rows and (self.active!='daily' or set(rows)!={'daily'} or any(rows['daily']['spent'].values())):
+            return False
+        if self.single_daily:
+            return not self.daily_no_spend_problem()
+        # A local plan without a process marker can only be restarted from the
+        # UI before the first checkpoint. Other plans require explicit review.
+        return not self.managed_free and self.order==['daily'] and not rows.get('daily',{}).get('steps')
+
+    @property
+    def unidentified_daily_progress(self):
+        row=self.accounts.rows.get('daily')
+        return bool(row and (row['steps'] or any(row['spent'].values()))
+                    and not (self.single_daily and self.single_daily.get('identity')))
+
+    def daily_no_spend_problem(self,*,allow_unstarted=False):
+        """Only a verified, pristine cold launch may acquire its first identity."""
         if self.blocked:return '队列记录损坏或无法访问，不能续跑'
         if not (self.pending or self.active):return '没有未完成的单次每日队列可续跑'
         if self.rotation or self.timed_rotation:
@@ -326,6 +408,7 @@ class Journal:
         if self.cycles.index!=1 or self.cycles.count!=1 or self.cycles.used:
             return '队列不是单次执行或已有前几轮消费，不能单次每日续跑'
         if self.accounts.pending:return '存在未决扣费待核对，请先核对账单后再续跑'
+        if review:=self.accounts.gift_review:return review
         if self.accounts.vine_loss_pending:
             return '存在红藤失败奖励待核对，不能单次每日续跑'
         rows=self.accounts.rows
@@ -334,14 +417,16 @@ class Journal:
         marker=self.single_daily
         if not marker:
             return '原队列缺少单次每日 CLI 与原游戏身份记录，无法核验同一原队列和原身份；请在「计划任务 → 运行与恢复」核对后手动继续'
-        if not marker.get('identity'):
-            return '原队列尚未记录原游戏身份，无法核验同一原身份；请在界面核对后继续'
         row=rows.get('daily')
         if row is not None:
             expected={key:value for key,value in row['caps'].items() if value}
             wanted={'energy':marker['budget']} if marker['budget'] else {}
             if expected!=wanted:
                 return '账本授权的预算与原单次每日 CLI 不一致，不能续跑'
+        if self.unidentified_daily_progress:
+            return MISSING_DAILY_IDENTITY
+        if not marker.get('identity') and not allow_unstarted:
+            return '原队列尚未记录原游戏身份，无法核验同一原身份；请在界面核对后继续'
         return ''
 
     def record_daily_identity(self,identity):
@@ -373,7 +458,7 @@ class Journal:
     def insert_next(self,key):
         # Keep completed additions until the whole queue ends, including on restart.
         if self.rotation:raise ValueError('轮换期间不能插队')
-        if (not self.pending or key not in TASKS or key in self.order or key in self.pending
+        if (not self.pending or key not in QUEUE_TASKS or key in self.order or key in self.pending
                 or key in self.extra or key in self.accounts.rows):
             raise ValueError('每项任务一轮只能执行一次')
         self.extra.append(key)
@@ -395,6 +480,7 @@ class Journal:
     def advance(self,*,skipped=False):
         if not self.active or self.active!=self.pending[0]:raise ValueError('队列顺序不一致')
         if self.accounts.pending:raise ValueError('请先核对账单')
+        if review:=self.accounts.gift_review:raise ValueError(review)
         self.accounts.current=None
         self.pending.pop(0)
         self.managed_free=''

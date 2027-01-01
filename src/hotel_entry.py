@@ -145,6 +145,57 @@ class _Travel:
             return wait_observation(self.route,*args,**kwargs)
 
 
+def needs_travel(img):
+    return img is not None and dv.navigation(img) in ('world','menu',*PASS,*F2)
+
+
+class _TravelStop:
+    """A cancelled trip must never signal the worker's lifetime exit event."""
+
+    def __init__(self,worker,h,version):
+        self.worker,self.h,self.version=worker,h,version
+        self.cancelled=False
+
+    def set(self):
+        self.cancelled=True
+
+    def is_set(self):
+        w=self.worker
+        return (self.cancelled or w.exit.is_set() or not w.live or w.version!=self.version
+                or not w.same_target(self.h) or read_only(self.h))
+
+    def wait(self,seconds):
+        import time
+        from actions import down
+        end=time.monotonic()+seconds
+        while not self.is_set():
+            if down(hotkey_vk()):
+                self.set()
+                break
+            remaining=end-time.monotonic()
+            if remaining<=0:return False
+            if self.worker.exit.wait(min(.04,remaining)):break
+        return True
+
+
+def travel_from_worker(worker,h,cam,vision,cfg,attack,version):
+    from types import SimpleNamespace
+    stop=_TravelStop(worker,h,version)
+    if stop.is_set() or not worker.run_target:
+        raise RuntimeError('旅馆任务或游戏窗口已变化')
+    plan=dv.Plan(launch=True,running_game_only=True,background=bool(cfg.get('background')),
+                 cursor_sync=cfg.get('cursor_sync',True),mouse_guard=cfg.get('mouse_guard',True),
+                 budget=0,rewards=False,coffee=False,consumable=False,auto_combat=False)
+    def note(message):
+        text='希尔伯特旅馆 · 前往旅馆 · '+message
+        worker.status.emit(text)
+        worker.event.emit(text)
+    job=SimpleNamespace(plan=plan,stop=stop,attack=attack,book=Ledger(plan),
+                        progress=SimpleNamespace(emit=note),paused=False,
+                        run_identity=worker.run_target[1])
+    travel(Route(job,h,camera=cam,reader=vision))
+
+
 def travel(route):
     state = route.page('world', 'menu', *PASS, *F2)
     if state in PASS:
@@ -268,7 +319,7 @@ def inspect_chest(note):
         route.wait(.65)
         walks=hits=0
         last=None
-        for i in range(85):
+        for _ in range(85):
             if not route.valid():break
             img=route.frame()
             if room(cv2.cvtColor(img,cv2.COLOR_BGR2GRAY))!='lobby' or not finish_objective(route.reader,img) or not optional_reward(route.reader,img):

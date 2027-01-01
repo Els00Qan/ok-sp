@@ -120,7 +120,13 @@ def before_queue(suite,cli,spend):
     p.window_guard.requested=getattr(cli,'resolution',None) or ''
     first=cli.task if cli and cli.task!='queue' else next(iter(suite.j.order),'')
     if not first or first=='daily':return False
+    # The scheduler restores manual controls while the launcher is busy.
+    # Keep the validated frozen choices for this callback, including old
+    # timers whose original empty snapshot grants no claim permissions.
+    plans=getattr(suite,'plans',None)
+    timed=plans.temporary() if not cli and plans and plans.before_timed is not None else None
     def ready():
         if cli:suite.command(cli)
+        elif timed is not None:suite.start_timed(timed)
         elif not suite.start(spend=spend):p.note('游戏已启动，请检查任务队列')
     return defer(p,ready,cli=cli)

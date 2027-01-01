@@ -4,7 +4,7 @@ import re
 import cv2
 import numpy as np
 import vine_english
-from vine_campaign import VineCampaignPlanner, difficulty_label
+from vine_campaign import difficulty_label
 from vine_roles import ROLE_POLICIES
 from vine_vision import BANK, match, corr
 from spcoffee.coffee_bot import BotError
@@ -79,9 +79,10 @@ def current_from_cards(g):
     return max(1,hits[0]-1) if hits else 0
 
 
-def overview(reader,a,g,hero_hint=None):
+def overview(reader,a,g,hero_hint=None,*,require_actor=False):
     if not character_page_any(g,reader):return
     hero=actor(reader,a,g,True)
+    if not hero and require_actor:return None
     if not hero:hero=current_from_cards(g)
     if not hero and hero_hint:hero=hero_hint
     result=progress(reader,a,g)
@@ -172,7 +173,7 @@ def same_begin(bot,target):
     return target.matches(english_target(bot.v,g))
 
 
-def _open_level(bot,img,hero,index,delay):
+def _open_level(bot,img,hero,index,delay,*,recheck=None):
     if img is None:raise BotError('未确认开始按钮，未开局')
     g=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY) if getattr(img,'ndim',None)==3 else img
     if not match(g,'start'):
@@ -181,9 +182,10 @@ def _open_level(bot,img,hero,index,delay):
                 or target.cleared!=index):
             raise BotError('未核实所选难度、解锁状态和目标，未开始')
         bot._start_point=target.point
-        bot.click(*target.point,delay,entry_check=lambda:same_begin(bot,target))
-        return
-    bot.click(1118,660,delay)
+        sent=bot.click(*target.point,delay,entry_check=lambda:same_begin(bot,target))
+    else:
+        sent=bot.click(1118,660,delay,**({'entry_check':recheck} if recheck else {}))
+    if sent is False:raise BotError('未确认开始按钮，未开局')
 
 
 def _advance_progress(bot,hero,cleared,total):
@@ -286,12 +288,74 @@ def locked(g,i):
     return corr(g[y-41:y+41,36:99],BANK['level_lock'])>.61
 
 
+def _fresh(bot,probe):
+    a=bot.sample()
+    if not isinstance(a,np.ndarray):return False
+    return probe(a,cv2.cvtColor(a,cv2.COLOR_BGR2GRAY) if a.ndim==3 else a)
+
+
+def _campaign_target(bot,info,img):
+    """Observe one lap at most. Card slots rotate and cannot identify the active role."""
+    plan=bot.campaign
+    reader=bot.v
+    counts=bot.campaign_cleared
+    totals=bot.campaign_totals
+    pending=None
+    visited=set()
+    while True:
+        hero,first,total=info
+        if (hero not in plan.roles or hero in visited or not 1<=total<=plan.max_tier
+                or total!=totals.get(hero,total) or not counts.get(hero,0)<=first<=total):
+            raise BotError('角色或关卡进度矛盾，未继续推图')
+        visited.add(hero)
+        totals[hero]=total
+        counts=bot.campaign_cleared=plan.record_clear(counts,hero,first)
+        if plan.verified_complete(counts,totals):
+            bot.report('多角色推图 · 已核实全部角色的通关进度')
+            return None
+
+        # Keep playing the current character until cleared. On a completed
+        # character, return to a known gap before assuming an unseen one.
+        if pending is None or pending.role==hero:
+            target=plan.next_target(counts,{hero},totals=totals)
+            if target:
+                if target.difficulty!=first+1:
+                    raise BotError('角色或关卡进度矛盾，未继续推图')
+                return info,img
+            pending=plan.next_target(counts,set(counts),totals=totals)
+        if len(visited)>=len(plan.roles):
+            raise BotError('尚未核实全部角色的通关进度，已暂停推图')
+        following=plan.roles[(plan.roles.index(hero)+1)%len(plan.roles)]
+        def unchanged(a,g):
+            return (match(g,'role_next') and
+                    overview(reader,a,g,require_actor=True)==info)
+        if bot.click(*arrow_point(),.8,entry_check=lambda:bool(_fresh(bot,unchanged))) is False:
+            raise BotError('角色页已变化，未切换')
+        def arrived(a,g):
+            value=overview(reader,a,g,require_actor=True)
+            if value and value[0]==following:return value
+        value,img=bot.wait(arrived,'未确认下一名角色，尚未核实全部通关',8)
+        if not value:raise BotError('未确认下一名角色，尚未核实全部通关')
+        info=value
+        bot.report(f'多角色推图 · 切换到角色 {following:02d}')
+
+
 def start_next(bot,initial,stage,selected):
     """Return False at the end. first is the next unplayed zero-based difficulty."""
     reader=bot.v
     previous=bot.current_level
     expected=None
     screen=initial
+    campaign=getattr(bot,'campaign',None)
+    if campaign is not None and screen=='start':
+        # Three- and eight-tier tracks share the same difficulty screen.
+        # Count the denominator on the character page before choosing a row.
+        def back(a,g):
+            return stage(g)=='start' and match(g,'level_back')
+        bot.wait(back,'未确认关卡返回按钮')
+        if bot.click(1230,40,.65,entry_check=lambda:bool(_fresh(bot,back))) is False:
+            raise BotError('未确认关卡返回按钮')
+        screen='hero'
     if screen=='start':
         try:
             g=cv2.cvtColor(bot.sample(),cv2.COLOR_BGR2GRAY)
@@ -303,23 +367,22 @@ def start_next(bot,initial,stage,selected):
     for _ in range(6):
         if screen=='hero':
             def menu(a,g):
-                info=overview(reader,a,g,previous[0] if previous else None)
+                info=(overview(reader,a,g,require_actor=True) if campaign is not None else
+                      overview(reader,a,g,previous[0] if previous else None))
                 if not info:return
                 if expected is not None and info[0]!=expected:return
                 if previous and expected is None:
                     if info[0]!=previous[0] or info[1]!=previous[1]+1:return
                 return info
             (hero,first,total),img=bot.wait(menu,'角色或已通关数量未更新，未开局',12)
-            if total!=8:
+            if campaign is not None:
+                choice_page=_campaign_target(bot,(hero,first,total),img)
+                if choice_page is None:return False
+                (hero,first,total),img=choice_page
+            elif total!=8:
                 bot.advance_total=total
                 return _advance_progress(bot,hero,first,total)
-            campaign=getattr(bot,'campaign',None)
-            if campaign is not None and hero in ROLE_POLICIES:
-                bot.campaign_cleared=campaign.record_clear(getattr(bot,'campaign_cleared',{}),hero,first)
-            if first==8:
-                if campaign is not None and campaign.next_target(bot.campaign_cleared) is None:
-                    bot.report('多角色推图 · 全 6 角色难度 I–VIII 已全部通关')
-                    return False
+            elif first==8:
                 def portrait(a,g):
                     if menu(a,g)==(hero,first,total):return next_portrait(g,hero)
                 (next_id,x,y),_=bot.wait(portrait,'未确认下一名可用角色')
@@ -331,9 +394,17 @@ def start_next(bot,initial,stage,selected):
             expected=hero
             point=challenge_point(reader,img)
             if point is None:raise BotError('未确认角色页挑战按钮，未开局')
-            bot.click(*point,.65)
+            if campaign is not None:
+                def same_hero(a,g):
+                    return (overview(reader,a,g,require_actor=True)==(hero,first,total)
+                            and challenge_point(reader,a)==point)
+                if bot.click(*point,.65,entry_check=lambda:bool(_fresh(bot,same_hero))) is False:
+                    raise BotError('角色页已变化，未点击挑战')
+            else:
+                bot.click(*point,.65)
         else:
             first=None
+            total=8
 
         def choice(a,g):
             active=selected(g)
@@ -345,22 +416,28 @@ def start_next(bot,initial,stage,selected):
             if first is not None and count!=first:return
             if previous and who==previous[0] and count!=previous[1]+1:return
             if previous and expected is None and who!=previous[0]:return
-            if count<8 and locked(g,count):return
+            if count>total or (count<total and locked(g,count)):return
             return who,count,active
         (hero,index,active),img=bot.wait(choice,'未能确认下一关已解锁，未开局',10)
-        if index==8:
+        if index==total:
+            if campaign is not None:raise BotError('角色或关卡进度矛盾，未继续推图')
             bot.wait(lambda a,g:choice(a,g)==(hero,index,active) and match(g,'level_back'),
                      '未确认关卡返回按钮')
             bot.click(1230,40,.65)
             expected=hero
             screen='hero'
             continue
-        if active!=index:bot.click(106,level_y(index),.55)
+        def check_level(level):
+            return bool(_fresh(bot,lambda a,g:choice(a,g)==(hero,index,level)))
+        if active!=index:
+            check={'entry_check':lambda:check_level(active)} if campaign is not None else {}
+            if bot.click(106,level_y(index),.55,**check) is False:
+                raise BotError('角色或目标关卡不一致，未开局')
         (_,img)=bot.wait(lambda a,g:choice(a,g)==(hero,index,index),'角色或目标关卡不一致，未开局')
+        roman=difficulty_label(index+1) if 0<=index<8 else str(index+1)
+        bot.report(f'逐关挑战 · 角色 {hero:02d} · 难度 {roman}（{index+1}/{total}）')
+        _open_level(bot,img,hero,index,.5,recheck=(lambda:check_level(index)) if campaign is not None else None)
         bot.current_level=(hero,index)
         bot.difficulty=index
-        roman=difficulty_label(index+1) if 0<=index<8 else str(index+1)
-        bot.report(f'逐关挑战 · 角色 {hero:02d} · 难度 {roman}（{index+1}/8）')
-        _open_level(bot,img,hero,index,.5)
         return True
     raise BotError('没有找到可继续的关卡')

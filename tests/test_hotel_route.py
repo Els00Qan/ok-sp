@@ -60,6 +60,26 @@ class TestRoute(unittest.TestCase):
         with patch('hotel.score',return_value=.60):
             self.assertFalse(door_objective(v,None,None))
 
+    def test_door_objective_survives_occluded_progress_in_foreground(self):
+        from hotel import door_objective, room_objective
+        v=Mock()
+        def words(img,x,y,r,b,th,sc):
+            if x==20:
+                return [('4/12',55,111),('695',85,151),('辉煌岁月层级难度IV',105,171)]
+            if x==33 and y==185:
+                return []
+            if x==33:
+                return [('給商',202,199),('选择一扇门进入下一',115,204)]
+            return []
+        v.words.side_effect=words
+        values={'progress':.442,'level':.809,'exit':.83,'doors':.661,
+                'start_goal':.228,'buy':.386,'start':.402}
+        with patch('hotel.score',side_effect=lambda g,k:values.get(k,0)), \
+                patch('hotel.timed_battle',return_value=''), \
+                patch('hotel.room',return_value=''):
+            self.assertTrue(door_objective(v,None,None))
+            self.assertEqual(room_objective(None,v,None),'doors')
+
     def test_select_only_on_card_pages(self):
         # No blind clicks before the shortcut row is visible.
         g=draw()
@@ -766,6 +786,22 @@ class HotelRecovery(unittest.TestCase):
             rows[20].pop()
             self.assertNotEqual(room_objective(self.g,self.reader,self.img),'start')
 
+    def test_interact_caption_never_falls_back_to_lobby_or_doors(self):
+        from hotel import room_objective
+        rows={32:[('与目标交互后开启战斗',121,204)],
+              596:[('开启战斗',733,375)]}
+        self.reader.words.side_effect=lambda img,x,*a:rows.get(x,[])
+        with patch('hotel.room',return_value='lobby'), \
+             patch('hotel.interaction_badge',return_value=False), \
+             patch('hotel.score',side_effect=lambda g,k: .62 if k=='start' else .0):
+            # The prompt text is visible but the F keycap OCR missed: this is
+            # still an hourglass room, never a next-room door screen.
+            self.assertEqual(room_objective(self.g,self.reader,self.img),'approach')
+            # Template scores conflicting while the caption is readable.
+            with patch('hotel.interaction_label',return_value=''), \
+                 patch('hotel.score',side_effect=lambda g,k: .9 if k=='start' else .8):
+                self.assertEqual(room_objective(self.g,self.reader,self.img),'approach')
+
     def test_prompt_during_brief_timer_loss_in_verified_battle(self):
         h=self.hotel
         h.verified_until=20
@@ -1363,7 +1399,7 @@ class HotelRecovery(unittest.TestCase):
                 self.assertEqual(r.pending,('search','search','reframe','search','search')[i])
                 r.record(s.action,i*1.4+.2)
                 if i!=2:
-                    self.assertEqual(s.point,(1860,400))
+                    self.assertEqual(s.point,(2010,400))
                     self.assertAlmostEqual(r.until,i*1.4+.26)
                 else:
                     self.assertAlmostEqual(r.until,i*1.4+.42)
@@ -1501,9 +1537,15 @@ class HotelRecovery(unittest.TestCase):
         with patch('hotel_route.doorway') as detect:
             for t,x,y,expect in ((0,610,206,False),(2,593,171,True),(4,576,172,False)):
                 detect.return_value=('normal',x,y)
-                for dt in (0,.25):s=r.observe(self.img,g,'doors',t+dt)
+                progress=False
+                for dt in (0,.25):
+                    s=r.observe(self.img,g,'doors',t+dt)
+                    # A foreground walk can now be sent on the first fresh
+                    # frame after a measured rise, so count either frame's
+                    # new-low evidence rather than only the second one.
+                    progress=progress or r.door_progress
                 self.assertEqual(s.action,'walk')
-                self.assertEqual(r.door_progress,expect)
+                self.assertEqual(progress,expect)
                 r.record(s.action,t+.3)
             detect.return_value=None
             with patch('hotel_route.threshold_center',return_value=520):
@@ -1720,6 +1762,13 @@ class HotelRecovery(unittest.TestCase):
             r.stalls=4
             r.sidesteps=3
             for t in (1.3,1.5):self.assertFalse(step(t))
+
+    def test_heal_table_prompt_accepts_ocr_band_variation(self):
+        from hotel_route import healing_prompt
+        v=Mock()
+        for x,y,ok in ((741,350,True),(740,376,True),(587,322,False),(741,420,False)):
+            v.words.return_value=[('恢复生命值',x,y)]
+            self.assertEqual(healing_prompt(self.img,v),ok)
 
     def test_renewal_keeps_candidate_for_slow_navigation_only(self):
         with patch.object(self.hotel.entry,'candidate',return_value=('续订客房',(1020,656))):

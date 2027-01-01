@@ -94,6 +94,25 @@ class HotelDoorLatency(unittest.TestCase):
                 self.assertEqual(actual, (None, 'target_changed') if changed else (1.17, ''))
                 self.assertEqual(grab.call_count, 2)
 
+    def test_never_resume_a_queued_door_walk_over_loading_a_lobby_or_a_timed_fight(self):
+        route = Route()
+        route.floor, route.total = route.confirmed_room = (1, 12)
+        route.door_hint = ('normal', 610, 221)
+        route.pending = 'normal'
+        route.last = ('normal', 'walk', (610, 221))
+        previous = np.repeat(swords([610])[:, :, None], 3, axis=2)
+        reader = RoomText()
+        with patch('worker.room', return_value='doors') as stage, patch('hotel.timed_battle', return_value='') as timer:
+            self.assertTrue(same_door_view(previous, previous, reader, route))
+            for battle in ('normal', 'boss'):
+                timer.return_value = battle
+                self.assertFalse(same_door_view(previous, previous, reader, route))
+            timer.return_value = ''
+            for kind, brightness in (('', 0), ('', 255), ('lobby', 238), ('approach', 18)):
+                with self.subTest(kind=kind, brightness=brightness):
+                    stage.return_value = kind
+                    self.assertFalse(same_door_view(previous, np.full_like(previous, brightness), reader, route))
+
     def test_only_the_same_walk_can_survive_a_wall_animation(self):
         v = RoomText()
         route = Route()

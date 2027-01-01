@@ -1,0 +1,1626 @@
+{
+  "revision": "49d14ff40a69fe4d934da7a639aea72d32422c08",
+  "tutorial": {
+    "100": 102
+  },
+  "effects_resolved": false,
+  "events": [
+    {
+      "id": 101,
+      "name": "天籁之音",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "e12fe432bf51ca9bac60dbf343e70c82",
+      "options": [
+        {
+          "id": 1011,
+          "text": "摩斯密码",
+          "costs": [],
+          "effects": [
+            401
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1012,
+          "text": "实验音乐",
+          "costs": [],
+          "effects": [
+            402
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1013,
+          "text": "现实巧合",
+          "costs": [],
+          "effects": [
+            403
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1010102,
+          "奇妙的律动",
+          "a9bf55ce2773e8271eed17164e042a99",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 102,
+      "name": "地狱厨神",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "地狱厨神",
+      "question": "f88130d4ca93818e973a6d566ac60cb9",
+      "options": [
+        {
+          "id": 1021,
+          "text": "食肉者狂欢",
+          "costs": [],
+          "effects": [
+            404
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1022,
+          "text": "减脂沙拉",
+          "costs": [],
+          "effects": [
+            405
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "name": "爱的告白",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "a4254741a873b409a2e6188dc4c933a2",
+      "options": [
+        {
+          "id": 1031,
+          "text": "呼叫旅馆前台",
+          "costs": [],
+          "effects": [
+            406
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1032,
+          "text": "你的爱人在隔壁",
+          "costs": [],
+          "effects": [
+            407
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1030103,
+          "陷入爱河之人",
+          "f21415a35591ab36da23ea5dec9faeb3",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 104,
+      "name": "失物招领",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "行李寄存处",
+      "question": "39ce03834984872948f64a7582f4d450",
+      "options": [
+        {
+          "id": 1041,
+          "text": "华贵行李箱",
+          "costs": [],
+          "effects": [
+            408
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1042,
+          "text": "破旧行李箱",
+          "costs": [],
+          "effects": [
+            409
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "name": "花香满屋",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "黛芬女士",
+      "question": "516392cf83698fdef1cbb2eadde617be",
+      "options": [
+        {
+          "id": 1051,
+          "text": "委婉拒绝",
+          "costs": [],
+          "effects": [
+            410
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1052,
+          "text": "玫瑰",
+          "costs": [
+            601
+          ],
+          "effects": [
+            411
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1053,
+          "text": "月季",
+          "costs": [
+            602
+          ],
+          "effects": [
+            412
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1050106,
+          "希尔伯特旅馆",
+          "1735d94ff80ddb2bc60663cd78c18a96",
+          1051
+        ]
+      ]
+    },
+    {
+      "id": 106,
+      "name": "不速之客",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "00a106a78e97b1418f1914c40f0f6578",
+      "options": [
+        {
+          "id": 1061,
+          "text": "拒绝开门",
+          "costs": [],
+          "effects": [
+            413
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1062,
+          "text": "配合调查",
+          "costs": [
+            603
+          ],
+          "effects": [
+            414
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1060106,
+          "希尔伯特旅馆",
+          "e21b5ef03de913355cee67fa993574b1",
+          1061
+        ]
+      ]
+    },
+    {
+      "id": 107,
+      "name": "睡眠体验",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "首席睡眠体验官",
+      "question": "c6a8d7d7f26f70edf444cb7d30a029de",
+      "options": [
+        {
+          "id": 1071,
+          "text": "婉言谢绝",
+          "costs": [],
+          "effects": [
+            415
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1072,
+          "text": "软床",
+          "costs": [],
+          "effects": [
+            416
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1073,
+          "text": "硬床",
+          "costs": [],
+          "effects": [
+            417
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "name": "唯有满意",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "d5bd281e3f2b9d7b5c16546190ae80a7",
+      "options": [
+        {
+          "id": 1081,
+          "text": "满意",
+          "costs": [],
+          "effects": [
+            418
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1082,
+          "text": "相当满意",
+          "costs": [],
+          "effects": [
+            419
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1083,
+          "text": "特别满意",
+          "costs": [],
+          "effects": [
+            420
+          ],
+          "can_fail": true,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 109,
+      "name": "维修艺术",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "维修部员工",
+      "question": "144b73af41d488fbbfb01dfaf9b13f37",
+      "options": [
+        {
+          "id": 1091,
+          "text": "修理床铺",
+          "costs": [],
+          "effects": [
+            421
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1092,
+          "text": "修理花洒",
+          "costs": [],
+          "effects": [
+            422
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1093,
+          "text": "修理吊灯",
+          "costs": [],
+          "effects": [
+            423
+          ],
+          "can_fail": true,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "name": "午夜凶铃",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "b168303830f7f0a2c5f93ccc4a1328c5",
+      "options": [
+        {
+          "id": 1101,
+          "text": "躲在窗帘后",
+          "costs": [
+            604
+          ],
+          "effects": [
+            424
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1102,
+          "text": "钻进床底",
+          "costs": [
+            605
+          ],
+          "effects": [
+            425
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 111,
+      "name": "投资顾问",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "50e66046324bf7ed780bd85545cfca82",
+      "options": [
+        {
+          "id": 1111,
+          "text": "低风险的债券",
+          "costs": [],
+          "effects": [
+            426
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1112,
+          "text": "中风险的指数",
+          "costs": [],
+          "effects": [
+            427
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1113,
+          "text": "高风险的期货",
+          "costs": [],
+          "effects": [
+            428
+          ],
+          "can_fail": true,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 112,
+      "name": "你的名字",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "6b85b0ba1476f80b255541447bd81219",
+      "options": [
+        {
+          "id": 1121,
+          "text": "挂断电话",
+          "costs": [],
+          "effects": [
+            429
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1122,
+          "text": "继续拨号",
+          "costs": [],
+          "effects": [
+            430,
+            432,
+            433,
+            431
+          ],
+          "can_fail": true,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 113,
+      "name": "走私风云",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "eaf264bba5ff546994a714eb6c195d53",
+      "options": [
+        {
+          "id": 1131,
+          "text": "搜索书桌",
+          "costs": [],
+          "effects": [
+            435,
+            434
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1132,
+          "text": "翻找浴室",
+          "costs": [],
+          "effects": [
+            436,
+            434
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1133,
+          "text": "看看窗外",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 114,
+      "name": "知识竞赛",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "主持人",
+      "question": "e6b3485ef8b09d93bac6258d26334a98",
+      "options": [
+        {
+          "id": 1141,
+          "text": "参与竞答",
+          "costs": [],
+          "effects": [
+            437,
+            438,
+            440,
+            441
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1142,
+          "text": "反向竞答",
+          "costs": [],
+          "effects": [
+            437,
+            439,
+            440,
+            441
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "name": "一代文豪",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "3ca921cde0f0c247d26cd9b47aec9f65",
+      "options": [
+        {
+          "id": 1151,
+          "text": "撰写诗集",
+          "costs": [],
+          "effects": [
+            442
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1152,
+          "text": "撰写小说",
+          "costs": [],
+          "effects": [
+            443
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1153,
+          "text": "旅游指南",
+          "costs": [],
+          "effects": [
+            444
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "name": "死神保险",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "保险推销员",
+      "question": "c13a61de817725a949d23fbac55ee2e6",
+      "options": [
+        {
+          "id": 1161,
+          "text": "基础保险",
+          "costs": [
+            448
+          ],
+          "effects": [
+            445
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1162,
+          "text": "尊享保险",
+          "costs": [
+            449
+          ],
+          "effects": [
+            446
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1163,
+          "text": "哈哈哈，我不买",
+          "costs": [],
+          "effects": [
+            447
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1160101,
+          "保险推销员",
+          "968bef2955dcd0c01a2c432438ead90c",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 117,
+      "name": "坏水果",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "acb4018aecf76d549302bc194218237d",
+      "options": [
+        {
+          "id": 1171,
+          "text": "告知服务员",
+          "costs": [],
+          "effects": [
+            450
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1172,
+          "text": "闭口不提",
+          "costs": [
+            452
+          ],
+          "effects": [
+            451
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "name": "顾客优惠",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "31ccd3cb19178c217d3bb90f4e142732",
+      "options": [
+        {
+          "id": 1181,
+          "text": "费用减免",
+          "costs": [],
+          "effects": [
+            453
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1182,
+          "text": "礼宾卡",
+          "costs": [],
+          "effects": [
+            454
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1183,
+          "text": "纪念品代金券",
+          "costs": [
+            456
+          ],
+          "effects": [
+            455
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1180101,
+          "旅馆服务员",
+          "34181287631aee189c3dd31d7c42d62e",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 119,
+      "name": "数量与质量",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "狂热的赌徒",
+      "question": "6ad9fd881a3c8393959250ccbf6fd9a9",
+      "options": [
+        {
+          "id": 1191,
+          "text": "多多益善",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": [
+            [
+              1193,
+              901
+            ]
+          ]
+        },
+        {
+          "id": 1192,
+          "text": "有把握的最好",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": [
+            [
+              1194,
+              902
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": 120,
+      "name": "神秘的女人",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "神秘的女声",
+      "question": "1a356d315e40f67167edada42cf986f4",
+      "options": [
+        {
+          "id": 1201,
+          "text": "短暂却快乐",
+          "costs": [],
+          "effects": [
+            459
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1202,
+          "text": "不定却长久",
+          "costs": [],
+          "effects": [
+            460
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 121,
+      "name": "秘密交易",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "鬼鬼祟祟的声音",
+      "question": "69983f74def0b29339d10ee1b31fed34",
+      "options": [
+        {
+          "id": 1211,
+          "text": "古董",
+          "costs": [
+            463
+          ],
+          "effects": [
+            461
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1212,
+          "text": "矿石",
+          "costs": [
+            464
+          ],
+          "effects": [
+            462
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1213,
+          "text": "你找错人了",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 122,
+      "name": "错误的房间",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "旅馆经理",
+      "question": "043e4570158918e2deacff29ea0e9387",
+      "options": [
+        {
+          "id": 1221,
+          "text": "217号",
+          "costs": [],
+          "effects": [
+            465
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1222,
+          "text": "237号",
+          "costs": [],
+          "effects": [
+            466
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "name": "硬币的去向",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "神秘商客",
+      "question": "c6fd5cb028a1b8e445e5a0ce03ad5aa9",
+      "options": [
+        {
+          "id": 1231,
+          "text": "简单的就好",
+          "costs": [],
+          "effects": [
+            467
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1232,
+          "text": "有点挑战性",
+          "costs": [],
+          "effects": [
+            468
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1233,
+          "text": "最高难度",
+          "costs": [],
+          "effects": [
+            469
+          ],
+          "can_fail": true,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1230103,
+          "神秘商客",
+          "3d5df1babb0c531b19c029498e5f587e",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 124,
+      "name": "盲盒",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "礼品商店服务员",
+      "question": "2a39e7e2471f7fd615f22f53f21ce9e0",
+      "options": [
+        {
+          "id": 1241,
+          "text": "贵有贵的道理",
+          "costs": [],
+          "effects": [
+            470
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1242,
+          "text": "便宜的没中也不亏",
+          "costs": [],
+          "effects": [
+            471
+          ],
+          "can_fail": true,
+          "battles": []
+        },
+        {
+          "id": 1243,
+          "text": "正常购物就行了",
+          "costs": [],
+          "effects": [
+            472
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          1240101,
+          "礼品商店服务员",
+          "37e83b337be1f12b4edf6ce5ec6643c0",
+          null
+        ],
+        [
+          1240102,
+          "礼品商店服务员",
+          "d9fc4d3e8d75c137ba15370599a38d29",
+          null
+        ],
+        [
+          1240104,
+          "礼品商店服务员",
+          "3e4ba4e836c2d9fa0df09299b30acd18",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 125,
+      "name": "说客的好处",
+      "themes": [
+        101,
+        102,
+        103
+      ],
+      "speaker": "犹豫不决的富豪",
+      "question": "3fca8a49d8183cce09c1373b548c9388",
+      "options": [
+        {
+          "id": 1251,
+          "text": "罗杰",
+          "costs": [],
+          "effects": [
+            473
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 1252,
+          "text": "戴文",
+          "costs": [],
+          "effects": [
+            474
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 201,
+      "name": "迷路的客人",
+      "themes": [
+        101
+      ],
+      "speaker": "迷路的客人",
+      "question": "b83798b236c05c56bac89cc21896049a",
+      "options": [
+        {
+          "id": 20101,
+          "text": "无能为力",
+          "costs": [],
+          "effects": [
+            475
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20102,
+          "text": "建议住下",
+          "costs": [],
+          "effects": [
+            476
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 202,
+      "name": "回头客",
+      "themes": [
+        101
+      ],
+      "speaker": "回头客",
+      "question": "207fd9d9e4f0f48ba6adb75e22aadbaf",
+      "options": [
+        {
+          "id": 20201,
+          "text": "你走错了",
+          "costs": [],
+          "effects": [
+            477
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20202,
+          "text": "你没走错",
+          "costs": [],
+          "effects": [
+            478
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 203,
+      "name": "暂住客/长住客",
+      "themes": [
+        101
+      ],
+      "speaker": "暂住客",
+      "question": "4dd9a3a27ae4754d2628ead9c25c34b5",
+      "options": [
+        {
+          "id": 20301,
+          "text": "确实奇怪",
+          "costs": [],
+          "effects": [
+            479
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20302,
+          "text": "不奇怪",
+          "costs": [
+            606
+          ],
+          "effects": [
+            480
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 204,
+      "name": "困惑的客人",
+      "themes": [
+        101
+      ],
+      "speaker": "困惑的客人",
+      "question": "bb24e566949346b191598a9bfa6327a1",
+      "options": [
+        {
+          "id": 20401,
+          "text": "其他旅馆都这样",
+          "costs": [],
+          "effects": [
+            481
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20402,
+          "text": "你交过钱了",
+          "costs": [],
+          "effects": [
+            482
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 205,
+      "name": "旅馆的女仆",
+      "themes": [
+        101
+      ],
+      "speaker": "旅馆的女仆",
+      "question": "145edf94cfffa4184aafce7cbb293c3f",
+      "options": [
+        {
+          "id": 20501,
+          "text": "不要回头。",
+          "costs": [],
+          "effects": [
+            483
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20502,
+          "text": "为什么？",
+          "costs": [
+            607
+          ],
+          "effects": [
+            484
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20503,
+          "text": "我偏要回头！",
+          "costs": [
+            608
+          ],
+          "effects": [
+            485
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          2050002,
+          "旅馆的女仆",
+          "3f2d8dbfeda492639ff049558384b536",
+          null
+        ]
+      ]
+    },
+    {
+      "id": 206,
+      "name": "铁腕主战派/和平主义者",
+      "themes": [
+        102
+      ],
+      "speaker": "和平主义者",
+      "question": "83c64bd64fa84d63c821bf2d0eb7699a",
+      "options": [
+        {
+          "id": 20601,
+          "text": "支持和平主义者",
+          "costs": [],
+          "effects": [
+            486
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20602,
+          "text": "支持铁腕主战派",
+          "costs": [],
+          "effects": [
+            487
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 207,
+      "name": "悲观的老者",
+      "themes": [
+        102
+      ],
+      "speaker": "悲观的老者",
+      "question": "712781f627cacc00943eea241df34179",
+      "options": [
+        {
+          "id": 20701,
+          "text": "远行",
+          "costs": [],
+          "effects": [
+            488
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20702,
+          "text": "留守",
+          "costs": [],
+          "effects": [
+            489
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          2070005,
+          "悲观的老者",
+          "c53e935759c4af8a56749ce635b7d73a",
+          20701
+        ]
+      ]
+    },
+    {
+      "id": 208,
+      "name": "自恃的贵族/远虑的贵族",
+      "themes": [
+        102
+      ],
+      "speaker": "自恃的贵族",
+      "question": "d4eb5c04e92d7795bf708c4e4a8f92f0",
+      "options": [
+        {
+          "id": 20801,
+          "text": "我赌女王是对的",
+          "costs": [
+            609
+          ],
+          "effects": [
+            490
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 20802,
+          "text": "我赌女王是错的",
+          "costs": [],
+          "effects": [
+            491
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 209,
+      "name": "破碎的信件",
+      "themes": [
+        102
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "e73fd4a68e4df85894b494fa76f38465",
+      "options": [
+        {
+          "id": 20901,
+          "text": "销毁信件",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": [
+            [
+              20903,
+              903
+            ]
+          ]
+        },
+        {
+          "id": 20902,
+          "text": "保管信件",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": [
+            [
+              20904,
+              904
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": 210,
+      "name": "狂热的崇拜者",
+      "themes": [
+        102
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "10d690ee3e4b0f4766aa64159b793e01",
+      "options": [
+        {
+          "id": 21001,
+          "text": "伟大的玛丽女王",
+          "costs": [
+            610
+          ],
+          "effects": [
+            496
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21002,
+          "text": "别的女王更伟大",
+          "costs": [
+            611
+          ],
+          "effects": [
+            497
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21003,
+          "text": "还是算了",
+          "costs": [],
+          "effects": [],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 211,
+      "name": "中产衣着的绅士",
+      "themes": [
+        103
+      ],
+      "speaker": "中产衣着的绅士",
+      "question": "8bc2d14ee29b706d6724f584ef5d26a0",
+      "options": [
+        {
+          "id": 21101,
+          "text": "感觉不错",
+          "costs": [],
+          "effects": [
+            498
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21102,
+          "text": "不太适应",
+          "costs": [],
+          "effects": [
+            499
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 212,
+      "name": "沉吟的兵刃专家",
+      "themes": [
+        103
+      ],
+      "speaker": "希尔伯特旅馆",
+      "question": "2488daf394236c7f75cc794d14621e27",
+      "options": [
+        {
+          "id": 21201,
+          "text": "建议跳槽",
+          "costs": [],
+          "effects": [
+            500
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21202,
+          "text": "建议保持现状",
+          "costs": [],
+          "effects": [
+            501
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          2120009,
+          "希尔伯特旅馆",
+          "c84b72f8c4c9ced5312c74b20bbb3dc2",
+          21202
+        ]
+      ]
+    },
+    {
+      "id": 213,
+      "name": "畏畏缩缩的工人",
+      "themes": [
+        103
+      ],
+      "speaker": "畏畏缩缩的工人",
+      "question": "a74747c9d8d6a232a8fa311a70550428",
+      "options": [
+        {
+          "id": 21301,
+          "text": "安抚工人",
+          "costs": [
+            612
+          ],
+          "effects": [
+            502
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21302,
+          "text": "尽快离开",
+          "costs": [
+            613
+          ],
+          "effects": [
+            503
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 214,
+      "name": "豪迈的富商",
+      "themes": [
+        103
+      ],
+      "speaker": "豪迈的富商",
+      "question": "3782ea656564c2ebb1cbe1e554579200",
+      "options": [
+        {
+          "id": 21401,
+          "text": "那我试试",
+          "costs": [],
+          "effects": [
+            504
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21402,
+          "text": "我没兴趣",
+          "costs": [],
+          "effects": [
+            505
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ]
+    },
+    {
+      "id": 215,
+      "name": "神志不清的病人",
+      "themes": [
+        103
+      ],
+      "speaker": "神志不清的病人",
+      "question": "cdb2dbd605ff14845f3af3996570f03f",
+      "options": [
+        {
+          "id": 21501,
+          "text": "挂断",
+          "costs": [],
+          "effects": [
+            506
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21502,
+          "text": "求助服务人员",
+          "costs": [
+            614
+          ],
+          "effects": [
+            507
+          ],
+          "can_fail": false,
+          "battles": []
+        },
+        {
+          "id": 21503,
+          "text": "追问",
+          "costs": [
+            615
+          ],
+          "effects": [
+            508
+          ],
+          "can_fail": false,
+          "battles": []
+        }
+      ],
+      "dialogue": [
+        [
+          2150006,
+          "希尔伯特旅馆",
+          "fb2133009c041594de75324076ab9c16",
+          21501
+        ]
+      ]
+    }
+  ]
+}

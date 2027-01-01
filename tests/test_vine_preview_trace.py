@@ -7,7 +7,7 @@ import numpy as np
 
 from tests.test_ui_guard import cards_frame
 from tests.test_vine_takeover import TimedRun, screen
-from vine import core, gray, stage
+from vine import ResumablePageChange, core, gray, match, stage
 from vine_rules import Choice
 from vine_vision import lifted, positions, preview, read_hand
 
@@ -139,3 +139,133 @@ class PreviewTrace(TestCase):
         self.assertIn('红藤提交前核对未通过',output)
         self.assertIn("预览='' 期望='双发'",output)
         self.assertIsNone(b.b.vine_press_check)
+
+    def test_hover_occluded_play_button_in_press_ready_still_submits(self):
+        hovered=self.picked.copy()
+        hovered[448:472,778:822]=245
+        self.assertFalse(match(gray(hovered),'play',.73))
+        b=self.bot(self.picked)
+        sent=[]
+        def click(x,y,delay=.19,**kwargs):
+            entry=kwargs.get('entry_check')
+            self.assertTrue(entry())
+            # Simulate pointer moving onto SUBMIT_POINTS['play']: hover/cursor
+            # alters button pixels before press_ready() runs.
+            b.frames[0]=hovered
+            self.assertTrue(b.b.vine_press_check())
+            sent.append((x,y))
+            return True
+        b.click=click
+        with patch('vine.plan',return_value=('',Choice('双发',PICKS,164))), \
+             patch('vine.preview',return_value='双发'), \
+             patch.object(b,'set_selection',return_value=self.picked):
+            b.play(self.picked)
+        self.assertEqual(sent,[(817,462)])
+        self.assertEqual(b.played['双发'],1)
+        self.assertIsNone(b.b.vine_press_check)
+
+    def test_press_ready_still_refuses_and_logs_when_selection_changes(self):
+        unpicked=branch_frame(picked=())
+        b=self.bot(self.picked)
+        sent=[]
+        def click(x,y,delay=.19,**kwargs):
+            entry=kwargs.get('entry_check')
+            self.assertTrue(entry())
+            # Simulate selection dropping before mouse press.
+            b.frames[0]=unpicked
+            if not b.b.vine_press_check():
+                b.last_play=b.pending_draw=None
+                return False
+            sent.append((x,y))
+            return True
+        b.click=click
+        with patch('vine.plan',return_value=('',Choice('双发',PICKS,164))), \
+             patch('vine.preview',return_value='双发'), \
+             patch.object(b,'set_selection',return_value=self.picked), \
+             self.assertLogs('coffee_bot',level='WARNING') as logs:
+            with self.assertRaisesRegex(core.BotError,'提交前画面变化'):
+                b.play(self.picked)
+        self.assertFalse(sent)
+        output='\n'.join(logs.output)
+        self.assertIn('红藤按下前核对未通过',output)
+        self.assertIn('选中=()',output)
+        self.assertIsNone(b.b.vine_press_check)
+
+    def test_preview_strips_duan_suffix_without_space(self):
+        for raw,expected in (('成对1段','成对'),('成对 1段','成对'),('双发1级','双发')):
+            v=Mock()
+            v.words.return_value=[(raw,620,72)]
+            self.assertEqual(preview(v,self.picked),expected)
+
+    def test_mid_round_takeover_infers_alliance_from_flush_preview(self):
+        # Slots 1,2,3,5,6 in HAND are 8Y,8R,7R,5Y,4Y: without alliance it's 成对,
+        # with alliance (Y+R unified) it's 同族.
+        flush_picks=(1,2,3,5,6)
+        picked_frame=branch_frame(picked=flush_picks)
+        b=self.bot(picked_frame)
+        with patch('vine.plan',return_value=('',Choice('成对',flush_picks,80))), \
+             patch('vine.preview',return_value='同族'), \
+             patch.object(b,'set_selection',return_value=picked_frame):
+            with self.assertRaisesRegex(ResumablePageChange,'同盟'):
+                b.play(picked_frame)
+        self.assertIn('同盟',b.owned)
+        self.assertFalse(b.clicks)
+
+    def test_repeated_identical_preview_mismatch_aborts_instead_of_looping(self):
+        b=self.bot(self.picked)
+        with patch('vine.plan',return_value=('',Choice('双发',PICKS,164))), \
+             patch('vine.preview',return_value='成对'), \
+             patch.object(b,'set_selection',return_value=self.picked):
+            with self.assertRaisesRegex(core.BotError,'未出牌'):
+                b.play(self.picked)
+            with self.assertRaisesRegex(core.AbortRequested,'持续与计算牌型不一致'):
+                b.play(self.picked)
+
+    def test_same_preview_conflict_survives_worker_restart(self):
+        """Each automatic retry builds a fresh bot in Coffee.run."""
+        from coffee import Coffee
+        from vine import VinePlan
+        task=Coffee()
+        end=[]
+        task.finished.connect(end.append)
+        bots=[self.bot(self.picked) for _ in range(3)]
+        for b in bots:
+            b.started=1
+            b.done=0
+            b.deal_stage='playing'
+            b.set_selection=Mock(return_value=self.picked)
+            b.run=Mock(side_effect=lambda b=b:b.play(self.picked))
+        with (patch('coffee.locate',return_value=123),patch('coffee.read_only',return_value=False),
+              patch('coffee.core.load_config'),patch('coffee.Vision'),patch('coffee.Capture'),
+              patch('coffee.Bridge'),patch('coffee.Vine',side_effect=bots) as builds,
+              patch('coffee.pythoncom.CoInitializeEx'),patch('coffee.pythoncom.CoUninitialize'),
+              patch('coffee.resilience.wait_for_retry',side_effect=[True,True,False]) as wait,
+              patch('vine.plan',return_value=('',Choice('双发',PICKS,164))),
+              patch('vine.preview',return_value='成对')):
+            task.run(True,VinePlan())
+        self.assertEqual(builds.call_count,2,(end,wait.call_count))
+        self.assertEqual(wait.call_count,1)
+        self.assertEqual(len(end),1)
+        self.assertIn('持续与计算牌型不一致',end[0])
+        self.assertFalse(any(b.clicks for b in bots))
+
+    def test_new_deal_forgets_previous_conflict(self):
+        b=self.bot(self.picked)
+        with (patch('vine.plan',return_value=('',Choice('双发',PICKS,164))),
+              patch('vine.preview',return_value='成对'),
+              patch.object(b,'set_selection',return_value=self.picked)):
+            with self.assertRaisesRegex(core.BotError,'未出牌'):
+                b.play(self.picked)
+        self.assertIsNotNone(b._preview_mismatch)
+        b.clear_deal()
+        self.assertIsNone(b._preview_mismatch)
+
+    def test_an_ordinary_double_pair_is_not_evidence_of_alliance(self):
+        b=self.bot(self.picked)
+        with (patch('vine.plan',return_value=('',Choice('成对',PICKS,80))),
+              patch('vine.preview',return_value='双发'),
+              patch.object(b,'set_selection',return_value=self.picked)):
+            with self.assertRaisesRegex(core.BotError,'未出牌'):
+                b.play(self.picked)
+        self.assertNotIn('同盟',b.owned)
+        self.assertFalse(b.clicks)

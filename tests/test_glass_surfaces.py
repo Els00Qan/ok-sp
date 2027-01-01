@@ -265,6 +265,31 @@ class GlassSurfaces(unittest.TestCase):
             scroll.viewport(), dialog.notes.rect().center())))
         self.assertEqual(pos, dialog.confirm.mapTo(dialog, dialog.confirm.rect().bottomRight()))
 
+    def test_narrow_rotation_preview_keeps_both_options_and_pinned_actions(self):
+        for lang in ('zh_CN', 'en_US'):
+            with self.subTest(lang=lang), patch.object(AxisImportDialog, 'screen') as screen:
+                i18n.set_language(lang)
+                screen.return_value.availableGeometry.return_value = QRect(0, 0, 640, 432)
+                dialog = AxisImportDialog(self.root)
+                self.show(dialog)
+                dialog.notes.setPlainText('Timing' * 15)
+                dialog.notes.show()
+                dialog.status.setText('Review the hold estimate')
+                self.qt.processEvents()
+                scroll = dialog.findChild(QAbstractScrollArea, 'scroll')
+                self.assertIsNotNone(scroll)
+                for width in (608, 560, 608):
+                    dialog.resize(width, 368)
+                    self.qt.processEvents()
+                    self.assertLessEqual(dialog.height(), 380)
+                    self.assertLessEqual(dialog.width(), 616)
+                    self.assertTrue(dialog.rect().contains(dialog.confirm.mapTo(
+                        dialog,dialog.confirm.rect().bottomRight())))
+                    for option in (dialog.include_execution, dialog.include_long_skill):
+                        self.assertGreaterEqual(option.width(), option.minimumSizeHint().width())
+                    self.assertEqual(dialog.include_long_skill.isChecked(), False)
+                dialog.reject()
+
     def test_workshop_fits_with_presets_and_a_validation_error(self):
         self.root.policies = Policies(self.enterContext(TemporaryDirectory()))
         for language in ('zh_CN', 'en_US'):
