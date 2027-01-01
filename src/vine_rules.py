@@ -853,14 +853,14 @@ def growth_choice(cards,rules):
     """Estimate a five-card 散证. The game preview must still confirm it."""
     if 'orphan' not in rules.informants:return None
     alliance='alliance' in rules.informants
-    scores=[rules.score('散证',[c],[i],extras=4) for i,c in enumerate(cards)]
     choice=None
     for picks in combinations(range(len(cards)),5):
         hand=[cards[i] for i in picks]
         if len({c[0] for c in hand})<5 or pattern(hand,alliance):continue
-        score=max(scores[i] for i in picks)
-        if choice is None or score>choice.score:
-            choice=Choice('散证',picks,score,'孤行成长 · 预计新增 16 可信度')
+        cycled=_cycle(cards,picks,rules)
+        if cycled is None:continue
+        if choice is None or cycled.score>choice.score:
+            choice=Choice('散证',picks,cycled.score,'孤行成长 · 预计新增 16 可信度')
     return choice
 
 

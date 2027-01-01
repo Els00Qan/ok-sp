@@ -2,7 +2,7 @@
 from collections import Counter
 from unittest import TestCase
 
-from vine_rules import Rules,_choices,best,mark_key,pattern,plan,transmute
+from vine_rules import Rules,_choices,_cycle,best,growth_choice,mark_key,pattern,plan,transmute
 
 
 class RecordedCrown(TestCase):
@@ -109,3 +109,13 @@ class RepeatedRankFlush(TestCase):
         self.assertEqual((turn.name,turn.picks,turn.score),('转色',(2,3,4),510))
         illegal='AY AB 2B 3B 4B'.split()
         self.assertIsNone(transmute(illegal,Rules(),300,'B'))
+
+    def test_growth_choice_matches_cycle_highest_rank_scoring(self):
+        cards='AY KG 9B 8R 7Y 6B 4G 2R'.split()
+        rules=Rules(informants=('orphan','even_mult'),discards=0,last_play=True)
+        choice=growth_choice(cards,rules)
+        self.assertIsNotNone(choice)
+        self.assertEqual((choice.name,choice.picks,choice.score),('散证',(3,4,5,6,7),378))
+        front=_cycle(cards,(0,1,2,3,4),rules)
+        self.assertIsNotNone(front)
+        self.assertEqual(front.score,357)
