@@ -26,7 +26,7 @@ from simple_combat import (ARROW_X, EXPANSIONS, Setup, verified_this_run, rememb
                            forget_verified, combat_menu_visible)
 from combat_dispatch import attack_options, refusal
 from vision import Vision, Seen, interaction_label
-from ui_guard import StableRegion, UiOperation, hotel_handoff, note_gesture, trace_ui
+from ui_guard import StableRegion, UiOperation, _GESTURE as _active_gesture, hotel_handoff, note_gesture, trace_ui
 
 clock=time.monotonic
 F2=('roam','training','todo')
@@ -1128,7 +1128,8 @@ class Route:
         return wait_observation(self,check,reason,timeout,retries=retries)
 
     def send(self,move,point=(),delay=.56,*,hotel_button=None,nav_check=None,nav_label='',weekly_reframe=False,
-             page_check=None,click_attempt=None,dropdown_owner=None,training_strip=False,goal_list=False,wait_cursor=False):
+             page_check=None,click_attempt=None,dropdown_owner=None,training_strip=False,goal_list=False,wait_cursor=False,
+             retry_not_sent=False):
         original=vars(self).get('run_identity')
         menu=move=='menu'
         step='menu' if menu else 'input'
@@ -1312,24 +1313,44 @@ class Route:
             if op:op.background=bool(bg)
             if click_attempt is not None:cfg['attempt']=click_attempt
             elif op or menu or move=='click':cfg['attempt']=InputAttempt()
-            try:
-                sent=not stale and dispatch(self.h,move,seen,cfg,self.valid,self.shape)
-            except Exception as exc:
-                if op and cfg['attempt'].pressed:op.dispatch('unknown')
-                if menu:
-                    trace_ui('daily',step,'error_after_down' if cfg['attempt'].pressed else 'error_before_down')
-                    if cfg['attempt'].pressed:
-                        raise roam.ReviewRequired('日常 · 返回键已按下，结果待核对，未重复发送') from None
-                    if isinstance(exc,PermissionError) or getattr(exc,'winerror',None)==5:
-                        trace_ui('daily',step,'access_denied')
-                        raise roam.ReviewRequired(PERMISSION) from None
-                    if isinstance(exc,(OSError,w.error)):
-                        raise RuntimeError('日常 · 系统未发送返回键，请核对游戏窗口') from None
-                raise
-            if op:
-                if stale:op.finish('stale_frame')
-                else:op.delivered(sent,cfg['attempt'])
-            elif move=='click':note_gesture(bg,sent,cfg['attempt'],stale=stale)
+            click_retry_limit=(2 if retry_not_sent and move=='click' and not op and not menu
+                               and click_attempt is None and page_check is None
+                               and _active_gesture.get() is None else 0)
+            click_retries=0
+            while True:
+                try:
+                    sent=not stale and dispatch(self.h,move,seen,cfg,self.valid,self.shape)
+                except Exception as exc:
+                    if op and cfg['attempt'].pressed:op.dispatch('unknown')
+                    if menu:
+                        trace_ui('daily',step,'error_after_down' if cfg['attempt'].pressed else 'error_before_down')
+                        if cfg['attempt'].pressed:
+                            raise roam.ReviewRequired('日常 · 返回键已按下，结果待核对，未重复发送') from None
+                        if isinstance(exc,PermissionError) or getattr(exc,'winerror',None)==5:
+                            trace_ui('daily',step,'access_denied')
+                            raise roam.ReviewRequired(PERMISSION) from None
+                        if isinstance(exc,(OSError,w.error)):
+                            raise RuntimeError('日常 · 系统未发送返回键，请核对游戏窗口') from None
+                    raise
+                if op:
+                    if stale:op.finish('stale_frame')
+                    else:op.delivered(sent,cfg['attempt'])
+                elif move=='click':note_gesture(bg,sent,cfg['attempt'],stale=stale)
+                if sent or click_retries>=click_retry_limit:break
+                attempt=cfg['attempt']
+                if (stale or attempt.pressed or attempt.switched
+                        or attempt.cursor_wait_timeout or attempt.cursor_moved
+                        or not self.valid()):
+                    break
+                click_retries+=1
+                if original:
+                    trace_ui('daily',route_label(),'retry_not_sent')
+                self.wait(.25)
+                if not self.valid():break
+                age=clock()-self.stamp
+                stale=age>1.1
+                if stale:break
+                cfg['attempt']=InputAttempt()
             if not sent:
                 if menu:
                     if stale:
@@ -1373,8 +1394,9 @@ class Route:
                 raise RuntimeError('输入未完成，请检查窗口、手动按键和权限')
         if delay:self.wait(delay)
 
-    def click(self,x,y,*,nav_check=None,nav_label='',wait_cursor=False,page_check=None):
+    def click(self,x,y,*,nav_check=None,nav_label='',wait_cursor=False,page_check=None,retry_not_sent=False):
         self.send('click',(x,y),nav_check=nav_check,nav_label=nav_label,wait_cursor=wait_cursor,
+                  retry_not_sent=retry_not_sent,
                   **({'page_check':page_check} if page_check is not None else {}))
 
     def drag(self,x1,y1,x2,y2,*,steps=20,duration=.45):
@@ -1480,7 +1502,7 @@ class Route:
         if target=='training':
             self.open_training()
         elif state!=target:
-            self.click(244,160)
+            self.click(244,160,retry_not_sent=True)
             self.wait(.37)
             self.page(target)
 
@@ -1503,7 +1525,7 @@ class Route:
     def received(self,source):
         # Character animation can show a transient copy of the event page.
         self.page('got',timeout=23)
-        self.click(640,661)
+        self.click(640,661,retry_not_sent=True)
         self.page(source)
         self.free+=1
 

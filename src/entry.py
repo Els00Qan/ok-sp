@@ -53,6 +53,14 @@ TITLE_CHECK='国服 · 已核实标题和菜单，等待开始提示。若仍未
 TITLE_PROBE='国服 · 唤醒后仍无开始提示，已复核完整标题页并尝试进入一次，等待画面变化'
 TITLE_PENDING='国服 · 已尝试进入，仍在标题页，请手动检查游戏窗口'
 TITLE_TIMEOUT='标题页未能进入游戏，已停止。请手动进入大世界后重新运行任务'
+RETRY_UID_ESC_LIMIT=3
+RETRY_UID_MAX_MISSES=5
+RETRY_UID_DISMISS_STAGES=frozenset({
+    'menu','todo','roam','training','plan','pass_tasks','pass_track',
+    'events','first','opening','estate_city','estate_list','estate_report',
+    'estate_team','city_activity','city_affairs','settings','combat','bag',
+    'map','detail','return_ui',
+})
 ENTRY_TIMEOUT='等待进入游戏超时，已停止。请检查游戏窗口，进入大世界后重新运行任务'
 LOGIN_HINTS={'auth':AUTH,'saved_login':SAVED_LOGIN,
              'server':'请手动确认游戏区服 · 选服完成后自动继续'}
@@ -1005,6 +1013,30 @@ def click(identity,point,shape,stop,valid,background=False,*,idle_cursor=None,mo
             if w.GetForegroundWindow()==h and w.GetCursorPos()==pos:win32api.SetCursorPos(old)
 
 
+def dismiss_resume_menu(identity,stop,valid,background=False):
+    """Send one Escape key to the pinned game window so a sub-menu can return to the world."""
+    h=identity[0]
+    def safe():
+        return (not stop.is_set() and valid(h) and owner(h)==identity and not read_only(h)
+                and (w.GetForegroundWindow()!=h)==background and not w.IsIconic(h) and w.IsWindowEnabled(h)
+                and not down(hotkey_vk()) and (background or not pressed()))
+    try:
+        if not safe():return False
+        if background:
+            scan=1
+            w.PostMessage(h,wc.WM_KEYDOWN,wc.VK_ESCAPE,(scan<<16)|1)
+            try:stop.wait(.06)
+            finally:
+                if w.IsWindow(h) and owner(h)==identity:
+                    w.PostMessage(h,wc.WM_KEYUP,wc.VK_ESCAPE,(1<<31)|(1<<30)|(scan<<16)|1)
+            return True
+        send('menu',False)
+        try:stop.wait(.06)
+        finally:send('menu',True)
+        return True
+    except (OSError,w.error):return False
+
+
 def retry_monthly(identity,cue,layout,stop,refresh,*,cursor_sync=True,mouse_guard=False):
     """Retry a verified monthly page once without taking foreground focus."""
     if cue.kind not in CARDS or not cue.monthly_days or not cue.point:return 'changed'
@@ -1199,6 +1231,8 @@ class Entry(QObject):
         first_uid=''
         uid_rechecks=0
         uid_page=None
+        retry_uid_misses=0
+        retry_uid_escs=0
         monthly_at=None
         monthly_owner=None
         reward_owner=None
@@ -1686,8 +1720,23 @@ class Entry(QObject):
                     if any(value and value!=retry_uid for value in pair):
                         return '重试期间账号已变化，未继续任务'
                     flow.previous=None
+                    retry_uid_misses+=1
+                    if retry_uid_misses>=RETRY_UID_MAX_MISSES:
+                        return '重试期间未能核对原账号 UID，请回到显示 UID 的大世界后重试'
+                    if (cue.kind=='resume' and cue.stage in RETRY_UID_DISMISS_STAGES
+                            and retry_uid_misses>=2
+                            and retry_uid_escs<RETRY_UID_ESC_LIMIT
+                            and now-captured<=INPUT_FRAME_MAX_AGE):
+                        if dismiss_resume_menu(identity,self.stop,is_game,background=bg):
+                            retry_uid_escs+=1
+                            trace_ui('entry','retry_uid','dismiss_resume_menu')
+                            pause('retry_uid','当前界面未显示 UID，已尝试返回大世界后核对原账号')
+                            continue
                     pause('retry_uid','等待核对原账号，未继续任务')
                     continue
+                if retry_uid and uid==retry_uid:
+                    retry_uid_misses=0
+                    retry_uid_escs=0
                 if uid and not self.run_uid:self.run_uid=uid
                 if paused_owner and monthly_uid:
                     if uid and uid!=monthly_uid:
