@@ -219,7 +219,7 @@ class AccountQueue:
                 raise ValueError('账号顺序或任务方案已变更，请重新保存计划')
             identity=screen.game_identity(screen.locate())
             if not identity:
-                if game_start.defer(q.p,self.scheduled_start):
+                if game_start.defer(q.p,self.scheduled_start,window_only=True):
                     return True
                 raise ValueError('游戏未启动且自动启动未生效，请先启动游戏或检查自动启动设置与启动器路径')
             if not self.bind(identity):
