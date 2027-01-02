@@ -12,6 +12,7 @@ from panel_kit import split_row, Button, caption, label, layout, surface, toggle
 from plan_tools import decode
 from task_plan import QUEUE_TASKS as TASKS, validate_accounts
 import screen
+import game_start
 
 
 class AccountQueue:
@@ -217,7 +218,12 @@ class AccountQueue:
             if entries!=q.j.timed_rotation:
                 raise ValueError('账号顺序或任务方案已变更，请重新保存计划')
             identity=screen.game_identity(screen.locate())
-            if not identity or not self.bind(identity):raise ValueError('请先启动并绑定游戏窗口')
+            if not identity:
+                if game_start.defer(q.p,self.scheduled_start):
+                    return True
+                raise ValueError('游戏未启动且自动启动未生效，请先启动游戏或检查自动启动设置与启动器路径')
+            if not self.bind(identity):
+                raise ValueError('游戏窗口已被其他任务占用，无法绑定')
             try:return q.start(rotation=entries,spend=q.j.paid)
             finally:
                 if not q.running:self.release()
