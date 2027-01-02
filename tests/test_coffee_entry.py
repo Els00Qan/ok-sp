@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock,call,patch
 
 import cv2
-from affairs import Affairs,T,counter_ahead,screen_name,core
+from affairs import Affairs,T,counter_ahead,screen_name,core,cafe_entry,last_lesson_selected
 from simple_combat import T as SIMPLE
 from tests.test_vine_entry import canvas,world_frame,paste
 from vine_entry import UI
@@ -41,6 +41,85 @@ class CoffeeEntry(unittest.TestCase):
 
     def feed(self,*frames):
         self.b.grab.side_effect=[g for g in frames for _ in range(2)]
+
+    def test_bill_check_only_refreshes_an_unreadable_frame(self):
+        from screen import StaleFrame
+        from affairs import LeisureLedgerError
+        t=self.task
+        t.check_window=Mock()
+        t.check_account=Mock()
+        t._bill_page=Mock(return_value='claim')
+        charge=object()
+        t._current_bill=Mock(side_effect=[None,charge])
+        t.hud_frame=Mock(side_effect=[StaleFrame(),canvas(),canvas()])
+        self.assertTrue(t.same_bill(charge))
+        t.hud_frame=Mock(return_value=canvas())
+        t._current_bill=Mock(return_value=object())
+        with self.assertRaises(LeisureLedgerError):
+            t.same_bill(charge)
+        self.assertEqual(t.hud_frame.call_count,1)
+        t._bill_page.return_value='receipt'
+        self.assertFalse(t.same_bill(charge))
+        self.assertEqual(t.hud_frame.call_count,2)
+        self.b.click.assert_not_called()
+
+    def test_shifted_header_still_requires_coffee_card(self):
+        g=scene('card')
+        paste(g,T['heading'],85,45)
+        self.assertEqual(cafe_entry(g,None),('',None))
+        reader=Mock()
+        reader.words.return_value=[]
+        self.assertEqual(cafe_entry(g,reader)[0],'affairs')
+        self.assertEqual(cafe_entry(scene('card'),reader),('',None))
+
+    def test_resampled_bill_needs_all_labels(self):
+        scores=dict(complete=.799,claim=.788,chest=.99,fee=.758,skip_exit=.818)
+        def match(g,key,threshold=.80,*args,**kwargs):
+            return scores.get(key,0)>=threshold and not kwargs.get('dimmed')
+        with patch('affairs.visible',side_effect=match):
+            self.assertEqual(screen_name(canvas()),'claim')
+            for key in list(scores):
+                value=scores.pop(key)
+                self.assertNotEqual(screen_name(canvas()),'claim')
+                scores[key]=value
+            scores=dict(complete=.799,retry=.835,obtained=.757,exit=.953)
+            self.assertEqual(screen_name(canvas()),'receipt')
+            scores['claim']=.788
+            self.assertNotEqual(screen_name(canvas()),'receipt')
+
+    def test_lesson_title_must_be_in_details(self):
+        g=scene('last_row')
+        paste(g,T['lesson'],360,151)
+        reader=Mock()
+        reader.words.return_value=[('理论与实践',131,592)]
+        with patch('vision.locate',return_value=None):
+            self.assertFalse(last_lesson_selected(g,reader))
+            reader.words.return_value=[('理论与实践',425,169)]
+            self.assertTrue(last_lesson_selected(g,reader))
+
+    def test_daily_start_fallback_checks_the_button_text(self):
+        self.bot.analyzer.detect_entry.return_value.is_menu=False
+        self.task.v=Mock()
+        g=scene('start','lesson','daily','cafe')
+        with patch.object(self.task,'order_frame',return_value=g):
+            self.task.v.words.return_value=[('开始制作',1112,620)]
+            self.assertTrue(self.task.start_confirmed(g,'daily'))
+            self.assertFalse(self.task.start_confirmed(g,'peak'))
+            self.task.v.words.return_value=[('其他',1112,620)]
+            self.assertFalse(self.task.start_confirmed(g,'daily'))
+
+    def test_three_order_start_needs_fifth_lesson_in_both_places(self):
+        from affairs import Plan
+        self.task.plan=Plan('daily',1,15,quick_finish=True,quick_orders=3)
+        self.bot.analyzer.detect_entry.return_value.is_menu=False
+        self.task.v=Mock()
+        g=scene('start','daily','cafe')
+        row=[('大胆的新尝试',130,440)]
+        title=[('大胆的新尝试',430,168)]
+        with patch.object(self.task,'order_frame',return_value=g):
+            self.task.v.words.side_effect=[row,[],row,title,[('开始制作',1112,620)]]
+            self.assertFalse(self.task.start_confirmed(g,'daily'))
+            self.assertTrue(self.task.start_confirmed(g,'daily'))
 
     def route(self,*frames):
         def current():
