@@ -17,6 +17,24 @@ HELPERS={BOOT,'launcher.exe',LAUNCHER,GLOBAL_LAUNCHER,MONITOR}
 WEB='epicwebhelper.exe'
 CANCELLED='已取消后续清理'
 RESTARTED='游戏已重启，已保留共享进程'
+# Wait ticks (0.1s each): UE clients can take >6s to flush after WM_CLOSE,
+# and TerminateProcess on Windows is asynchronous during kernel/GPU teardown.
+GAME_NATURAL_WAIT_TICKS=200
+GAME_TERMINATE_WAIT_TICKS=50
+HELPER_TERMINATE_WAIT_TICKS=30
+
+
+def _proc_name(proc,default=GAME):
+    info=getattr(proc,'info',None)
+    if isinstance(info,dict):
+        name=info.get('name')
+        if isinstance(name,str) and name:return name
+    try:
+        name=proc.name()
+        if isinstance(name,str) and name:return name
+    except (psutil.Error,AttributeError):
+        pass
+    return default
 
 
 def _session(proc):
@@ -155,9 +173,10 @@ def _terminate(processes,cancel,shared_session=None):
         except psutil.NoSuchProcess:
             continue
         except psutil.AccessDenied:
-            if proc.info['name'] not in failed:failed.append(proc.info['name'])
+            name=_proc_name(proc,'关联进程')
+            if name not in failed:failed.append(name)
     if failed:return '权限不足，未关闭 '+ '、'.join(failed)
-    if _wait(processes,10,cancel):return CANCELLED
+    if _wait(processes,HELPER_TERMINATE_WAIT_TICKS,cancel):return CANCELLED
     if any(p.is_running() for p in processes):return '部分关联进程仍在运行'
     return ''
 
@@ -180,13 +199,15 @@ def _clean_web(web,session,cancel,*,shared=False):
 def cleanup(snapshot,cancel):
     """Called only once the original game window has disappeared."""
     game,session,helpers,web=ExitTargets(*snapshot)
-    if _wait([game],60,cancel):return CANCELLED
+    if _wait([game],GAME_NATURAL_WAIT_TICKS,cancel):return CANCELLED
     if game.is_running():
         if any(_windows([game])):return '游戏仍有窗口，未强制关闭'
         if cancel(0):return CANCELLED
         try:game.terminate()  # psutil checks PID reuse before termination
         except psutil.NoSuchProcess:pass
-        if _wait([game],10,cancel):return CANCELLED
+        except psutil.AccessDenied:
+            return '权限不足，未关闭 '+_proc_name(game,GAME)
+        if _wait([game],GAME_TERMINATE_WAIT_TICKS,cancel):return CANCELLED
         if game.is_running():return '游戏仍在退出，已保留启动器'
 
     # The client's browser is private even if another game uses this install.

@@ -293,6 +293,70 @@ class ExitTests(unittest.TestCase):
             post.assert_called_once_with(123,0x0010,0,0)
             tray.terminate.assert_called_once()
 
+    def test_game_natural_exit_after_six_seconds_succeeds_without_terminate(self):
+        game,launcher,_=self._tree()
+        targets=ge.snapshot(game.pid,None)
+        ticks=0
+        def running():
+            nonlocal ticks
+            ticks+=1
+            return ticks<=80
+        game.is_running.side_effect=running
+        self.assertEqual(ge.cleanup(targets,lambda _:False),'')
+        game.terminate.assert_not_called()
+        launcher.terminate.assert_called_once()
+
+    def test_game_exit_after_terminate_beyond_one_second_succeeds(self):
+        game,launcher,_=self._tree()
+        targets=ge.snapshot(game.pid,None)
+        terminated=False
+        after_ticks=0
+        def slow_terminate():
+            nonlocal terminated
+            terminated=True
+        def running():
+            nonlocal after_ticks
+            if not terminated:return True
+            after_ticks+=1
+            return after_ticks<=25
+        game.terminate.side_effect=slow_terminate
+        game.is_running.side_effect=running
+        self.assertEqual(ge.cleanup(targets,lambda _:False),'')
+        game.terminate.assert_called_once()
+        launcher.terminate.assert_called_once()
+
+    def test_game_still_running_after_terminate_wait_reports_error_and_keeps_launcher(self):
+        game,launcher,_=self._tree()
+        targets=ge.snapshot(game.pid,None)
+        game.terminate.side_effect=lambda:None
+        self.assertIn('游戏仍在退出',ge.cleanup(targets,lambda _:False))
+        game.terminate.assert_called_once()
+        launcher.terminate.assert_not_called()
+
+    def test_game_terminate_access_denied_reports_permission_error_and_keeps_launcher(self):
+        game,launcher,_=self._tree()
+        targets=ge.snapshot(game.pid,None)
+        del game.info
+        game.name.return_value=ge.GAME
+        game.terminate.side_effect=psutil.AccessDenied()
+        note=ge.cleanup(targets,lambda _:False)
+        self.assertIn('权限不足',note)
+        self.assertIn(ge.GAME,note)
+        launcher.terminate.assert_not_called()
+
+    def test_cancel_during_extended_game_wait_stops_immediately(self):
+        game,launcher,_=self._tree()
+        targets=ge.snapshot(game.pid,None)
+        calls=0
+        def cancel(_):
+            nonlocal calls
+            calls+=1
+            return calls>=5
+        self.assertEqual(ge.cleanup(targets,cancel),ge.CANCELLED)
+        self.assertEqual(calls,5)
+        game.terminate.assert_not_called()
+        launcher.terminate.assert_not_called()
+
     def test_real_orphan_is_closed_but_same_binary_from_other_parent_survives(self):
         # Both web processes wait on stdin in the same binary. Only one is ours.
         game,web=self.paths[0],self.client_web
