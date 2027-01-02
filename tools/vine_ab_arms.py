@@ -10,6 +10,43 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT_DIR / 'src'
 SNAPSHOT_DIR = Path(__file__).resolve().parent / 'vine_ab_baseline'
 
+_V1_PLAY_DEFAULTS = {
+    'five_card_shortcut': True,
+    'candidate_cap': 32,
+    'stages': ((32, 99), (96, 8), (192, 4), (384, 2)),
+    'stop_z': 2.5,
+}
+_V1_SHOP_DEFAULTS = {
+    'shop_mode': 'v1',
+    'shop_candidates': 4,
+    'shop_decks': 12,
+    'shop_beta': 0.05,
+    'shop_clue_value': 0.002,
+    'shop_allow_skip': False,
+    'shop_slot_cost': 0.08,
+    'shop_mature_weight': 0.0,
+    'shop_target_scale': False,
+}
+_FINAL_B_CONFIG = {
+    'det_solver': True,
+    'rollout_v2': True,
+    'five_card_shortcut': False,
+    'candidate_cap': 28,
+    'stages': ((32, 99), (96, 5), (192, 2)),
+    'stop_z': 2.0,
+    'shop_v2': True,
+    'shop_mode': 'v2',
+    'shop_allow_skip': True,
+    'shop_decks': 16,
+    'shop_candidates': 6,
+    'shop_beta': 0.60,
+    'shop_clue_value': 0.012,
+    'shop_slot_cost': 0.12,
+    'shop_mature_weight': 0.65,
+    'shop_target_scale': True,
+    'shop_k': 4.0,
+}
+
 ARMS = {
     'A': {
         'kind': 'legacy',
@@ -27,37 +64,67 @@ ARMS = {
         'kind': 'v2',
         'dir': SRC_DIR,
         'description': 'Precision v2: deterministic multi-play solver only',
-        'config': {'det_solver': True, 'rollout_v2': False, 'shop_v2': False},
+        'config': {'det_solver': True, 'rollout_v2': False, 'shop_v2': False, **_V1_PLAY_DEFAULTS, **_V1_SHOP_DEFAULTS},
     },
     'B2': {
         'kind': 'v2',
         'dir': SRC_DIR,
         'description': 'Precision v2: solver + staged paired rollouts',
-        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': False},
+        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': False, **_V1_PLAY_DEFAULTS, **_V1_SHOP_DEFAULTS},
     },
     'B3': {
         'kind': 'v2',
         'dir': SRC_DIR,
-        'description': 'Precision v2: full (solver + rollouts + shop build chooser)',
-        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True},
+        'description': 'Precision v2: solver + rollouts + shop_mode v1',
+        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True, **_V1_PLAY_DEFAULTS, **_V1_SHOP_DEFAULTS},
     },
     'B': {
         'kind': 'v2',
         'dir': SRC_DIR,
-        'description': 'Precision v2: full (alias for B3)',
-        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True},
+        'description': 'Precision v2 final (B4b): solver + noshortcut staged rollouts + mature-baseline shop v2',
+        'config': dict(_FINAL_B_CONFIG),
     },
     'B3-noshortcut': {
         'kind': 'v2',
         'dir': SRC_DIR,
         'description': 'Precision v2 ablation: five_card_shortcut=False',
-        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True, 'five_card_shortcut': False},
+        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True, **_V1_PLAY_DEFAULTS, **_V1_SHOP_DEFAULTS, 'five_card_shortcut': False},
     },
     'B3-cap16': {
         'kind': 'v2',
         'dir': SRC_DIR,
         'description': 'Precision v2 ablation: candidate_cap=16',
-        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True, 'candidate_cap': 16},
+        'config': {'det_solver': True, 'rollout_v2': True, 'shop_v2': True, **_V1_PLAY_DEFAULTS, **_V1_SHOP_DEFAULTS, 'candidate_cap': 16},
+    },
+    'B4': {
+        'kind': 'v2',
+        'dir': SRC_DIR,
+        'description': 'Precision v2.1: noshortcut + tuned stages + shop_mode v2 (bundles/skip/slot-cost)',
+        'config': {
+            'det_solver': True,
+            'rollout_v2': True,
+            'five_card_shortcut': False,
+            'candidate_cap': 28,
+            'stages': ((32, 99), (96, 5), (192, 2)),
+            'stop_z': 2.0,
+            'shop_v2': True,
+            'shop_mode': 'v2',
+            'shop_allow_skip': True,
+            'shop_decks': 16,
+            'shop_candidates': 6,
+            'shop_beta': 0.55,
+            'shop_clue_value': 0.015,
+            'shop_slot_cost': 0.08,
+            'shop_mature_weight': 0.0,
+            'shop_target_scale': False,
+            'shop_k': 4.0,
+        },
+    },
+    'B4b': {
+        'kind': 'v2',
+        'dir': SRC_DIR,
+        'description': 'Precision v2.2: B4 + mature-baseline endgame valuation & target-scaled slot cost',
+        'config': dict(_FINAL_B_CONFIG),
     },
 }
 

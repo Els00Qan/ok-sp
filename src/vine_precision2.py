@@ -27,21 +27,25 @@ class PrecisionConfig:
     det_solver: bool = True
     solver_budget: int = 300_000
     rollout_v2: bool = True
-    five_card_shortcut: bool = True
-    candidate_cap: int = 32
-    stages: tuple = ((32, 99), (96, 8), (192, 4), (384, 2))
-    stop_z: float = 2.5
+    five_card_shortcut: bool = False
+    candidate_cap: int = 28
+    stages: tuple = ((32, 99), (96, 5), (192, 2))
+    stop_z: float = 2.0
     shop_v2: bool = True
-    shop_candidates: int = 4
-    shop_decks: int = 12
+    shop_candidates: int = 6
+    shop_decks: int = 16
     shop_horizon: int = 3
     shop_weights: tuple = (1.0, 0.5, 0.25)
     shop_k: float = 4.0
-    shop_beta: float = 0.05
-    shop_clue_value: float = 0.002
+    shop_beta: float = 0.60
+    shop_clue_value: float = 0.012
     shop_delta: float = 0.01
-    shop_allow_skip: bool = False
+    shop_allow_skip: bool = True
     shop_skip_margin: float = 0.02
+    shop_mode: str = 'v2'
+    shop_slot_cost: float = 0.12
+    shop_mature_weight: float = 0.65
+    shop_target_scale: bool = True
 
 
 DEFAULT_CONFIG = PrecisionConfig()
