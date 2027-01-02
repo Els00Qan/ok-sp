@@ -136,6 +136,17 @@ class Launch(TestCase):
                 self.assertEqual(p._game_boot.detect(None,False,None),entry.Cue('auth'))
         self.callback.assert_not_called()
 
+    def test_explicit_window_only_with_callback_stops_at_window_and_notifies(self):
+        p=self.p
+        self.assertTrue(game_start.defer(p,self.callback,window_only=True))
+        job=p._game_boot
+        self.assertTrue(job.window_only)
+        self.assertTrue(p.entering)
+        self.finish(job)
+        self.callback.assert_called_once_with()
+        self.assertIsNone(p._game_boot)
+        self.assertFalse(p.entering)
+
     def test_manager_resolution_and_deferred_dispatch_keep_budget_and_command(self):
         p=self.p
         args=command(['-t','2','-e','--headless','-r','1600x900','--budget','0'])

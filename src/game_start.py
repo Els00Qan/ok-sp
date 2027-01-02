@@ -48,7 +48,7 @@ def check_window(panel,h):
         pass  # the window closed between enumeration and sizing
 
 
-def defer(p,callback=None,*,cli=None):
+def defer(p,callback=None,*,cli=None,window_only=False):
     """True if the request was stopped or deferred. Never navigate a warm client."""
     if getattr(p,'_game_boot',None):return True
     if (not getattr(p,'window_guard',None) or p.child_mode or p.executor or
@@ -89,7 +89,7 @@ def defer(p,callback=None,*,cli=None):
             # pending-journal and account checks. Never start on a late signal.
             callback()
 
-    job=_GameEntry(p,finish,finish,child=False,window_only=only)
+    job=_GameEntry(p,finish,finish,child=False,window_only=(only or window_only))
     p._game_boot=job
     p.entering=True
     for item in disabled:item.setEnabled(False)
