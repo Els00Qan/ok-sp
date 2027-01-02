@@ -13,6 +13,8 @@ LEGACY_STRATEGIES={'smart':'综合速通','flush':'同色优先','classic':'原�
 PLAY_STRATEGIES={'growth':'孤行成长流（试验）','highscore':'高分稳过（试验）','precision':'智能精算'}
 STRATEGIES={**LEGACY_STRATEGIES,**PLAY_STRATEGIES}
 DEFAULT_STRATEGY='precision'
+# Switch precision engine between enhanced ('v2') and legacy ('v1') for instant rollback.
+PRECISION_ENGINE='v2'
 
 
 def saved_strategy(value):
@@ -932,6 +934,10 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
          save_clues=False,round_target=None,progress=None):
     """Use a seal only for an estimated finish. Replan after every actual draw."""
     if strategy not in STRATEGIES:raise ValueError('未知红藤打法')
+    if strategy=='precision' and PRECISION_ENGINE=='v2':
+        from vine_precision2 import plan2
+        return plan2(cards,rules,needed,plays,discards,stamps,seen=seen,
+                     save_clues=save_clues,round_target=round_target,progress=progress)
     if 'last_stand' in rules.informants and rules.last_play!=(plays==1):
         rules=replace(rules,last_play=plays==1)
     if strategy=='precision':

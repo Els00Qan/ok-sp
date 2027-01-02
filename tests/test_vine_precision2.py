@@ -290,27 +290,29 @@ class SolverPropertyAndFidelityTests(TestCase):
                 self.assertGreaterEqual(solved.total, needed)
 
     def test_plan2_fidelity_when_v2_flags_disabled(self):
+        from unittest.mock import patch
         rng = random.Random(20270104)
         effects_pool = sorted(SUPPORTED_EFFECTS)
-        cfg = PrecisionConfig(det_solver=False, rollout_v2=False, shop_v2=False)
-        for idx in range(300):
-            hand = tuple(sorted(rng.sample(DECK, 8 if idx % 5 else 10), key=display_key))
-            inf = tuple(rng.sample(effects_pool, rng.randint(0, 4)))
-            plays = rng.randint(1, 4)
-            discards = rng.randint(0, 3)
-            rem_cards = [c for c in DECK if c not in hand]
-            seen = set(hand) | set(rng.sample(rem_cards, rng.randint(0, min(20, len(rem_cards)))))
-            stamps = tuple(rng.sample(('rose', 'moon', 'quill', 'gift'), rng.randint(0, 2)))
-            rules = Rules(informants=inf, discards=discards)
-            needed = rng.randint(120, 1800)
-            save_clues = (idx % 6 == 0)
+        cfg = PrecisionConfig(det_solver=False, rollout_v2=False, five_card_shortcut=True, shop_v2=False)
+        with patch('vine_rules.PRECISION_ENGINE', 'v1'):
+            for idx in range(300):
+                hand = tuple(sorted(rng.sample(DECK, 8 if idx % 5 else 10), key=display_key))
+                inf = tuple(rng.sample(effects_pool, rng.randint(0, 4)))
+                plays = rng.randint(1, 4)
+                discards = rng.randint(0, 3)
+                rem_cards = [c for c in DECK if c not in hand]
+                seen = set(hand) | set(rng.sample(rem_cards, rng.randint(0, min(20, len(rem_cards)))))
+                stamps = tuple(rng.sample(('rose', 'moon', 'quill', 'gift'), rng.randint(0, 2)))
+                rules = Rules(informants=inf, discards=discards)
+                needed = rng.randint(120, 1800)
+                save_clues = (idx % 6 == 0)
 
-            k1, m1 = vr.plan(
-                hand, rules, needed, plays, discards, stamps,
-                strategy='precision', seen=seen, save_clues=save_clues, round_target=needed + 100,
-            )
-            k2, m2 = plan2(
-                hand, rules, needed, plays, discards, stamps,
-                seen=seen, save_clues=save_clues, round_target=needed + 100, config=cfg,
-            )
-            self.assertEqual((k2, m2.name, m2.picks, m2.score), (k1, m1.name, m1.picks, m1.score), f'idx={idx}')
+                k1, m1 = vr.plan(
+                    hand, rules, needed, plays, discards, stamps,
+                    strategy='precision', seen=seen, save_clues=save_clues, round_target=needed + 100,
+                )
+                k2, m2 = plan2(
+                    hand, rules, needed, plays, discards, stamps,
+                    seen=seen, save_clues=save_clues, round_target=needed + 100, config=cfg,
+                )
+                self.assertEqual((k2, m2.name, m2.picks, m2.score), (k1, m1.name, m1.picks, m1.score), f'idx={idx}')

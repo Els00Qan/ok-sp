@@ -15,7 +15,7 @@ from screen import CaptureUnavailable,StaleFrame
 from resilience import PauseBackoff
 from ui_guard import ClickHistory, UiOperation, trace_ui
 from vine_rules import BASE,DEFAULT_STRATEGY,STRATEGIES,FACE_CARDS,Rules,best,mark_key,pattern,plan
-from vine_roles import role_policy
+from vine_roles import ROLE_POLICIES,role_policy
 from vine_shop import (COST,SHOP_EFFECTS,SLOTS,SEALS,SUPPORTED_SEALS,INFORMANT_WEIGHTS,
                        LAGERS,CLASSIC_SHOP,route_lagers,GROWTH_PRIORITIES,
                        HIGHSCORE_CARRIES,HIGHSCORE_TRAPS,highscore_core_items,
@@ -1434,7 +1434,9 @@ class Vine:
 
     def _precision_order(self,order,offers,slot_count,img):
         """Re-rank known offers. Slot, price and click checks stay in shop_pick."""
-        from vine_precision_shop import rank_offers
+        from vine_precision_build import choose_purchase
+        from vine_precision_shop import SUPPORTED_EFFECTS, rank_offers
+        import vine_rules
 
         info=self.shop_context
         if not info or not offers or not slot_count or self.pending_levels:return order
@@ -1456,10 +1458,51 @@ class Vine:
         if not hero and moon:hero=6
         context=Rules(self.levels,tuple(known),rhythm_runs=self.rhythm_runs,
                       upgrades=self.upgrades,unscored=self.unscored,moon_feather=moon,cunning=len(self.cunning))
+        difficulty=self.current_level[1] if self.current_level else None
         ranked,reason=rank_offers(order,prices,self.owned,SHOP_EFFECTS,context,
             hero=hero,round_num=current,total_rounds=total,target=target,cap=cap,
-            difficulty=self.current_level[1] if self.current_level else None,
+            difficulty=difficulty,
             progress=lambda done,count:self.pause(0))
+        if (vine_rules.PRECISION_ENGINE=='v2' and type(hero) is int and hero in ROLE_POLICIES
+                and 1<=current<=total and type(target) is int and target>0
+                and not (set(known)-SUPPORTED_EFFECTS)):
+            view={
+                'role':hero,
+                'room':None,
+                'difficulty':difficulty,
+                'round_index':current-1,
+                'total_rounds':total,
+                'target':target,
+                'offers':tuple(o[0] for o in offers),
+                'prices':prices,
+                'clues':cash,
+                'owned':sorted(self.owned),
+                'bought':[],
+                'played':dict(self.played),
+                'levels':{k:tuple(v) for k,v in self.levels.items()},
+                'upgrades':self.upgrades,
+                'rhythm':self.rhythm_runs,
+                'unscored':self.unscored,
+                'cap':cap,
+                'fields':{
+                    'levels':{k:tuple(v) for k,v in self.levels.items()},
+                    'informants':tuple(known),
+                    'discards':3,
+                    'last_play':False,
+                    'rhythm_runs':self.rhythm_runs,
+                    'upgrades':self.upgrades,
+                    'unscored':self.unscored,
+                    'moon_feather':moon,
+                },
+            }
+            pick,v2_reason=choose_purchase(view)
+            self.pause(0)
+            if pick is None:
+                self.report(f'桌边服务 · {v2_reason}')
+                return tuple(n for n in ranked if n in SEALS)
+            v2_order=((pick,)+tuple(n for n in ranked if n!=pick)) if pick in ranked else (pick,)+tuple(ranked)
+            if v2_order!=order:self.report(f'桌边服务 · {v2_reason}')
+            return v2_order
         if ranked!=order:self.report(f'桌边服务 · {reason}')
         return ranked
 

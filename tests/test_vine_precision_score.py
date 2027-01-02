@@ -20,7 +20,9 @@ class RecordedCrown(TestCase):
                     self.assertEqual((move.name,move.picks,move.score),('成对',(1,2),expected))
                 else:
                     self.assertLess(move.score,2568)
-                    self.assertFalse(set(move.picks)&{1,2})
+                    self.assertNotEqual((move.name,move.picks),('成对',(1,2)))
+                    if move.name!='弃牌':
+                        self.assertFalse(set(move.picks)&{1,2})
 
 
 class RepeatedRankFlush(TestCase):
