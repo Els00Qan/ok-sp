@@ -13,6 +13,8 @@ LEGACY_STRATEGIES={'smart':'综合速通','flush':'同色优先','classic':'原�
 PLAY_STRATEGIES={'growth':'孤行成长流（试验）','highscore':'高分稳过（试验）','precision':'智能精算'}
 STRATEGIES={**LEGACY_STRATEGIES,**PLAY_STRATEGIES}
 DEFAULT_STRATEGY='precision'
+# Switch precision engine between enhanced ('v2') and legacy ('v1') for instant rollback.
+PRECISION_ENGINE='v2'
 
 
 def saved_strategy(value):
@@ -853,14 +855,14 @@ def growth_choice(cards,rules):
     """Estimate a five-card 散证. The game preview must still confirm it."""
     if 'orphan' not in rules.informants:return None
     alliance='alliance' in rules.informants
-    scores=[rules.score('散证',[c],[i],extras=4) for i,c in enumerate(cards)]
     choice=None
     for picks in combinations(range(len(cards)),5):
         hand=[cards[i] for i in picks]
         if len({c[0] for c in hand})<5 or pattern(hand,alliance):continue
-        score=max(scores[i] for i in picks)
-        if choice is None or score>choice.score:
-            choice=Choice('散证',picks,score,'孤行成长 · 预计新增 16 可信度')
+        cycled=_cycle(cards,picks,rules)
+        if cycled is None:continue
+        if choice is None or cycled.score>choice.score:
+            choice=Choice('散证',picks,cycled.score,'孤行成长 · 预计新增 16 可信度')
     return choice
 
 
@@ -932,6 +934,10 @@ def plan(cards,rules,needed,plays,discards,stamps=(),*,strategy='classic',seen=(
          save_clues=False,round_target=None,progress=None):
     """Use a seal only for an estimated finish. Replan after every actual draw."""
     if strategy not in STRATEGIES:raise ValueError('未知红藤打法')
+    if strategy=='precision' and PRECISION_ENGINE=='v2':
+        from vine_precision2 import plan2
+        return plan2(cards,rules,needed,plays,discards,stamps,seen=seen,
+                     save_clues=save_clues,round_target=round_target,progress=progress)
     if 'last_stand' in rules.informants and rules.last_play!=(plays==1):
         rules=replace(rules,last_play=plays==1)
     if strategy=='precision':

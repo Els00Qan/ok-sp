@@ -35,6 +35,7 @@ venv/
 /build/
 /site/
 /runtime/
+/results/
 /data/
 /samples.npz
 /settings*.json

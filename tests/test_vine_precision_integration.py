@@ -102,9 +102,26 @@ class PrecisionEntry(TestCase):
 
     def test_made_hand_is_not_split_for_underpowered_pair(self):
         hand = 'AY KY JY 8Y 7Y 7G 5G 2G'.split()
-        item, move = solve(hand, 2250, 4, 3, rules=Rules(moon_feather=True))
-        self.assertEqual((item, move.name), ('', '同族'))
-        self.assertEqual(move.picks, (0, 1, 2, 3, 4))
+        with patch('vine_rules.PRECISION_ENGINE', 'v1'):
+            item, move = solve(hand, 2250, 4, 3, rules=Rules(moon_feather=True))
+            self.assertEqual((item, move.name), ('', '同族'))
+            self.assertEqual(move.picks, (0, 1, 2, 3, 4))
+        # In default v2 engine, may discard non-flush kickers to chase straight flush,
+        # but never splits the made flush to play the underpowered 7Y-7G pair.
+        item2, move2 = solve(hand, 2250, 4, 3, rules=Rules(moon_feather=True))
+        self.assertEqual(item2, '')
+        self.assertNotEqual(move2.picks, (4, 5))
+
+    def test_precision_engine_switch_v1_rollback(self):
+        import vine_rules
+        hand = tuple('KY KG QY QB TY 5R 5G 4R'.split())
+        seen = set('JB AG 7B 2R 9B 6R 4G 9Y 3Y 8Y 4B JR TR'.split()) | set(hand)
+        self.assertEqual(vine_rules.PRECISION_ENGINE, 'v2')
+        _, v2_move = solve(hand, 280, 3, 0, seen=seen, round_target=300)
+        self.assertEqual((v2_move.name, len(v2_move.picks)), ('成对', 2))
+        with patch('vine_rules.PRECISION_ENGINE', 'v1'):
+            _, v1_move = solve(hand, 280, 3, 0, seen=seen, round_target=300)
+            self.assertEqual((v1_move.name, v1_move.picks), ('双发', (0, 1, 5, 6, 7)))
 
     def test_uncertain_multiplication_order_never_claims_rank_order_odds(self):
         from vine_precision_end import final_redraw

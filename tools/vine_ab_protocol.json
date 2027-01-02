@@ -1,0 +1,239 @@
+{
+  "protocol_version": "1.0",
+  "code_commit": "c4b608668b5afffd1f707fd0bbe4fba39b49b5db",
+  "baseline_commit": "39eb92a7c8e6995477896748bf2143cad7ff5e73",
+  "arm_a": "A",
+  "arm_b": "B",
+  "a_digest": "d67342a0044bafb3e2fe40aa68b27cc9371f86ddafd7e62e40492f2366f1cc7b",
+  "b_digest": "89c7b63aaa48dfc0d3a993ccbf23c882e23021f0d25af581ad7c6ed5a98ee94a",
+  "env_digest": "bfe0ec21f34cf412f3391a56ee86f865f18bee20e084d6ef035d12edfa87b689",
+  "b_config": {
+    "det_solver": true,
+    "solver_budget": 300000,
+    "rollout_v2": true,
+    "five_card_shortcut": false,
+    "candidate_cap": 28,
+    "stages": [
+      [
+        32,
+        99
+      ],
+      [
+        96,
+        5
+      ],
+      [
+        192,
+        2
+      ]
+    ],
+    "stop_z": 2.0,
+    "shop_v2": true,
+    "shop_candidates": 6,
+    "shop_decks": 16,
+    "shop_horizon": 3,
+    "shop_weights": [
+      1.0,
+      0.5,
+      0.25
+    ],
+    "shop_k": 4.0,
+    "shop_beta": 0.6,
+    "shop_clue_value": 0.012,
+    "shop_delta": 0.01,
+    "shop_allow_skip": true,
+    "shop_skip_margin": 0.02,
+    "shop_mode": "v2",
+    "shop_slot_cost": 0.12,
+    "shop_mature_weight": 0.65,
+    "shop_target_scale": true
+  },
+  "b_config_digest": "3ddc9926d61feddecc8a0ce1b510af78e7ee93072109f68ad121cf4dac79349a",
+  "seed_rule": "base = 1_000_000 + room * 10_000 + role * 1_000; seeds = base .. base + N - 1 (inclusive); N=250 for rooms 1-7, N=1000 for room 8",
+  "routes_count": 23,
+  "total_pairs": 10250,
+  "routes": [
+    {
+      "room": 1,
+      "role": 1,
+      "seed_start": 1011000,
+      "seed_end": 1011249,
+      "n": 250
+    },
+    {
+      "room": 2,
+      "role": 1,
+      "seed_start": 1021000,
+      "seed_end": 1021249,
+      "n": 250
+    },
+    {
+      "room": 3,
+      "role": 1,
+      "seed_start": 1031000,
+      "seed_end": 1031249,
+      "n": 250
+    },
+    {
+      "room": 4,
+      "role": 1,
+      "seed_start": 1041000,
+      "seed_end": 1041249,
+      "n": 250
+    },
+    {
+      "room": 5,
+      "role": 1,
+      "seed_start": 1051000,
+      "seed_end": 1051249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 1,
+      "seed_start": 1061000,
+      "seed_end": 1061249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 2,
+      "seed_start": 1062000,
+      "seed_end": 1062249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 3,
+      "seed_start": 1063000,
+      "seed_end": 1063249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 4,
+      "seed_start": 1064000,
+      "seed_end": 1064249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 5,
+      "seed_start": 1065000,
+      "seed_end": 1065249,
+      "n": 250
+    },
+    {
+      "room": 6,
+      "role": 6,
+      "seed_start": 1066000,
+      "seed_end": 1066249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 1,
+      "seed_start": 1071000,
+      "seed_end": 1071249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 2,
+      "seed_start": 1072000,
+      "seed_end": 1072249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 3,
+      "seed_start": 1073000,
+      "seed_end": 1073249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 4,
+      "seed_start": 1074000,
+      "seed_end": 1074249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 5,
+      "seed_start": 1075000,
+      "seed_end": 1075249,
+      "n": 250
+    },
+    {
+      "room": 7,
+      "role": 6,
+      "seed_start": 1076000,
+      "seed_end": 1076249,
+      "n": 250
+    },
+    {
+      "room": 8,
+      "role": 1,
+      "seed_start": 1081000,
+      "seed_end": 1081999,
+      "n": 1000
+    },
+    {
+      "room": 8,
+      "role": 2,
+      "seed_start": 1082000,
+      "seed_end": 1082999,
+      "n": 1000
+    },
+    {
+      "room": 8,
+      "role": 3,
+      "seed_start": 1083000,
+      "seed_end": 1083999,
+      "n": 1000
+    },
+    {
+      "room": 8,
+      "role": 4,
+      "seed_start": 1084000,
+      "seed_end": 1084999,
+      "n": 1000
+    },
+    {
+      "room": 8,
+      "role": 5,
+      "seed_start": 1085000,
+      "seed_end": 1085999,
+      "n": 1000
+    },
+    {
+      "room": 8,
+      "role": 6,
+      "seed_start": 1086000,
+      "seed_end": 1086999,
+      "n": 1000
+    }
+  ],
+  "bootstrap": {
+    "method": "stratified whole-pair resampling within each route ordered by (room, role)",
+    "reps": 10000,
+    "seed": 20270102,
+    "percentile_indices": [
+      249,
+      9749
+    ]
+  },
+  "criteria": {
+    "complete_pairs": true,
+    "zero_errors": true,
+    "eq23_ci_lower_gt_0": true,
+    "room8_eq_point_ge_0": true,
+    "play_p95_rule": "B_p95_ms <= max(1.5 * A_p95_ms, A_p95_ms + 100.0)",
+    "shop_p95_rule": "B_p95_ms <= max(1.5 * A_p95_ms, A_p95_ms + 100.0)",
+    "route_drop_review_threshold_pp": -5.0
+  },
+  "workers": 14,
+  "python_version": "3.14.11 (tags/v3.14.11:28de0e3, Dec  8 2026, 12:52:58) [MSC v.1944 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26300-SP0"
+}
