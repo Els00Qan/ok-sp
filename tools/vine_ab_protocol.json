@@ -1,11 +1,11 @@
 {
-  "protocol_version": "1.0",
-  "code_commit": "c4b608668b5afffd1f707fd0bbe4fba39b49b5db",
+  "protocol_version": "1.1",
+  "code_commit": "5ae571a96ff55a56856225773a7b725340128d60",
   "baseline_commit": "39eb92a7c8e6995477896748bf2143cad7ff5e73",
   "arm_a": "A",
   "arm_b": "B",
   "a_digest": "d67342a0044bafb3e2fe40aa68b27cc9371f86ddafd7e62e40492f2366f1cc7b",
-  "b_digest": "89c7b63aaa48dfc0d3a993ccbf23c882e23021f0d25af581ad7c6ed5a98ee94a",
+  "b_digest": "5e7c0425800fa424569394409514b14a4919688b71235c1c84907063d48dfc4c",
   "env_digest": "bfe0ec21f34cf412f3391a56ee86f865f18bee20e084d6ef035d12edfa87b689",
   "b_config": {
     "det_solver": true,
@@ -235,5 +235,26 @@
   },
   "workers": 14,
   "python_version": "3.14.11 (tags/v3.14.11:28de0e3, Dec  8 2026, 12:52:58) [MSC v.1944 64 bit (AMD64)]",
-  "platform": "Windows-11-10.0.26300-SP0"
+  "platform": "Windows-11-10.0.26300-SP0",
+  "protocol_amendment": {
+    "version": "1.1",
+    "date": "2027-01-03",
+    "reason": "b_digest was stale after PR #79 commit 1c51751 enabled PRECISION_ENGINE='v2' by default in src/vine_rules.py; seeds, criteria, b_config and env_digest are unchanged.",
+    "original_code_commit": "c4b608668b5afffd1f707fd0bbe4fba39b49b5db",
+    "original_b_digest": "89c7b63aaa48dfc0d3a993ccbf23c882e23021f0d25af581ad7c6ed5a98ee94a",
+    "evaluated_merge_commit": "41eb0db9107aef9bf1ee99f9647b19eb7a2c96c3",
+    "evaluated_tree": "d9af040344bc42dcd0fdcb2e49893a94e1fce657",
+    "verification": {
+      "python_version": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "logical_cpus": 24,
+      "workers": 14,
+      "started_at": "2027-01-02T21:13:44+08:00",
+      "finished_at": "2027-01-03T00:02:04+08:00",
+      "pairs": 10250,
+      "a_wins": 5624,
+      "b_wins": 7084,
+      "errors": 0
+    }
+  }
 }
