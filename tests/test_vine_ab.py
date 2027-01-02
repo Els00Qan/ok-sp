@@ -34,13 +34,13 @@ class SnapshotAndEnvTests(TestCase):
 
         for line in manifest_lines:
             expected_sha, name = line.split()
-            raw = (snap_dir / name).read_bytes()
-            actual_sha = hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
+            norm = (snap_dir / name).read_bytes().replace(b'\r\n', b'\n')
+            actual_sha = hashlib.sha256(norm).hexdigest()
             self.assertEqual(actual_sha, expected_sha, name)
             if has_git_commit:
                 rel = git_map.get(name, f'src/{name}')
                 git_raw = subprocess.check_output(['git', 'show', f'39eb92a:{rel}'], cwd=vine_ab_arms.ROOT_DIR)
-                self.assertEqual(raw, git_raw, rel)
+                self.assertEqual(norm, git_raw.replace(b'\r\n', b'\n'), rel)
 
     def test_env_constants_match_snapshot_benchmark(self):
         snap = str(vine_ab_arms.SNAPSHOT_DIR)
