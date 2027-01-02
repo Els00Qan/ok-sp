@@ -66,11 +66,32 @@ def selection_page(g):
     if visible(g,'base') and visible(g,'syrup'):return 'step2'
 
 
+def cafe_heading(g,reader,key,title,box):
+    if visible(g,key):
+        return True
+    # Small clients can blur the title after resampling. Require the exact
+    # title inside its own header, independently of the action below it.
+    if reader is None:
+        return False
+    if not visible(g,key,.48,box):
+        return False
+    return bool(named_target(g,reader,title,T[key],box,.80))
+
+
+def last_lesson_selected(g,reader):
+    if visible(g,'lesson'):
+        return True
+    # Only the details pane identifies the selection. The list always
+    # contains this name, even when another lesson is selected.
+    return (reader is not None and visible(g,'last_row') and
+            bool(named_target(g,reader,'理论与实践',T['lesson'],(348,127,522,206),.80)))
+
+
 def cafe_entry(g,reader=None):
-    if visible(g,'heading'):
+    if cafe_heading(g,reader,'heading','万能事务',(55,33,185,81)):
         point=named_target(g,reader,'咖啡工坊',T['card'],(38,441,188,599),.80)
         if point:return 'affairs',point
-    if visible(g,'map'):
+    if cafe_heading(g,reader,'map','咖啡工坊',(892,12,1090,79)):
         point=named_target(g,reader,'快速移动',T['travel'],(950,580,1216,703),.80)
         if point:return 'map',point
     if reader is not None:
@@ -106,6 +127,14 @@ def interaction_key(g,reader=None):
     return False
 
 
+def compact_claim(g):
+    # Resampling weakens the small lettering. Only accept the combination
+    # of the full-size chest and all four labels on a three-button bill.
+    return (visible(g,'chest',.92) and visible(g,'complete',.76)
+            and visible(g,'skip_exit') and visible(g,'claim',.75)
+            and visible(g,'fee',.73,(803,607,885,640)))
+
+
 def service_screen(g,reader=None):
     if visible(g,'cafe'):
         if visible(g,'start') and (visible(g,'daily') or visible(g,'last_row')):
@@ -121,6 +150,12 @@ def service_screen(g,reader=None):
         if visible(g,'exit') and visible(g,'retry') and visible(g,'obtained') and not visible(g,'claim'):
             return 'failed'
         return 'settling'
+    if (visible(g,'complete',.76) and visible(g,'exit',.89) and visible(g,'retry')
+            and visible(g,'obtained',.73) and not visible(g,'claim',.75)
+            and not visible(g,'chest') and not visible(g,'failed',.80)):
+        return 'receipt'
+    if compact_claim(g):
+        return 'settling' if visible(g,'exit') else 'claim'
     if visible(g,'complete'):
         claim=visible(g,'claim')
         # Do not treat overlapping receipt and claim controls as a payable bill.
@@ -136,7 +171,9 @@ def service_screen(g,reader=None):
         return 'settling'
     if visible(g,'complete',dimmed=True) and visible(g,'claim',dimmed=True):
         return 'settling'
-    if visible(g,'counter',.78) and interaction_key(g,reader) and not active(g):
+    if (interaction_key(g,reader) and not active(g)
+            and (visible(g,'counter',.78) or (reader is not None and
+                 named_target(g,reader,'咖啡工坊',T['counter'],(659,345,813,406))))):
         return 'counter'
     return ''
 
@@ -926,7 +963,8 @@ def bill(v,img,mode,expected_cost=None,*,first_clear=False):
     two_buttons=first_clear and mode=='daily' and first_offer(g)
     offset=56 if two_buttons else 0
     if ((not two_buttons and screen_name(g)!='claim')
-            or not visible(g,'fee',.76,(803-offset,607,885-offset,640))):
+            or not visible(g,'fee',.73 if not two_buttons and compact_claim(g) else .76,
+                           (803-offset,607,885-offset,640))):
         return None
     cost=ticket_cost(v,img,g,847-offset,920-offset,
                      single_digit=first_clear and mode=='daily' and expected_cost in (4,6))
@@ -1396,6 +1434,21 @@ class Affairs:
             if self._uid and result[1] is not None:self.check_account(color720(result[1]))
             return result
 
+    def start_confirmed(self,frame,stage):
+        if self.bot.analyzer.detect_entry(self.order_frame(frame)).is_menu:
+            return True
+        if stage!='daily' or self.first_clear or self.v is None:
+            return False
+        g=gray720(frame)
+        if not visible(g,'start'):
+            return False
+        selected=(three_lesson_selected(self.v,color720(frame)) if self.wants_three_cup
+                  else last_lesson_selected(g,self.v))
+        if not selected:
+            return False
+        words=self.v.words(g,1010,585,1210,658,.85,3.)
+        return [t for t,x,y in words if 1060<=x<=1160 and 598<=y<=646]==['开始制作']
+
     def entry_target(self,source):
         from vine_entry import menu_target,affairs_target
         if self.first_clear and source=='daily':
@@ -1407,7 +1460,7 @@ class Affairs:
             page,_,point=_MENU_ACTIONS[source]
             if self._page(g)!=page:return None
             if self.first_clear:self.check_account(color720(frame))
-            if source=='last_lesson' and (not visible(g,'last_row') or visible(g,'lesson')):
+            if source=='last_lesson' and (not visible(g,'last_row') or last_lesson_selected(g,self.v)):
                 return None
             return point
         if source in ('daily','peak'):
@@ -1424,9 +1477,9 @@ class Affairs:
                 elif self.wants_three_cup:
                     if not three_lesson_selected(self.v,color720(frame)):
                         return False
-                elif not visible(g,'lesson'):
+                elif not last_lesson_selected(g,self.v):
                     return False
-            if not self.bot.analyzer.detect_entry(self.order_frame(frame)).is_menu:
+            if not self.start_confirmed(frame,source):
                 return False
             if self.plan.budget:
                 available=balance(self.v,color720(frame),menu=True)
@@ -1869,13 +1922,13 @@ class Affairs:
             elif self.wants_three_cup:
                 frame=self.select_three_lesson(frame)
             else:
-                if not visible(gray720(frame),'lesson'):
+                if not last_lesson_selected(gray720(frame),self.v):
                     if not visible(gray720(frame),'last_row'):
                         raise core.BotError('没有找到末关「理论与实践」')
                     self.menu_action('last_lesson')
                     self.pause(.55)
                     stage,frame = self.wait({'daily'},5,'未能切换日常关卡')
-                if not visible(gray720(frame),'lesson'):
+                if not last_lesson_selected(gray720(frame),self.v):
                     raise core.BotError('未确认选中「理论与实践」')
         if self.plan.budget:
             available = balance(self.v,color720(frame),menu=True)
@@ -1887,7 +1940,7 @@ class Affairs:
                 return 'insufficient'
             if available is None or available-self.plan.reserve < self.minimum:
                 raise core.BotError('空闲行程不足或余额无法识别，未开局')
-        if not self.bot.analyzer.detect_entry(self.order_frame(frame)).is_menu:
+        if not self.start_confirmed(frame,stage):
             if self.plan.daily_activity and stage=='peak':
                 self.pause(.25)
                 fresh=self.hud_frame()
@@ -2023,7 +2076,22 @@ class Affairs:
         return self._page(g) if self.first_clear else screen_name(g)
 
     def same_bill(self,charge):
-        return self.matches_bill(color720(self.hud_frame()),charge)
+        # A transient capture or OCR miss can cancel a press before it
+        # starts. Refresh the check, never the input itself.
+        from screen import CaptureUnavailable,StaleFrame
+        for attempt in range(3):
+            if attempt:
+                self.pause(.12)
+                self.check_window()
+            try:
+                img=color720(self.hud_frame())
+            except (CaptureUnavailable,StaleFrame):
+                continue
+            if self.matches_bill(img,charge):
+                return True
+            if self._bill_page(gray720(img))!='claim':
+                return False
+        return False
 
     def matches_bill(self,img,charge):
         self.check_account(img)
